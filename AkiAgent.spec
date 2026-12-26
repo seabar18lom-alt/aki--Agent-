@@ -7,6 +7,7 @@ root = Path(SPECPATH)
 
 datas = [
     (str(root / "assets"), "assets"),
+    (str(root / "web"), "web"),
     (str(root / "config" / "agent.example.json"), "config"),
     (str(root / "config" / "persona.aki.example.json"), "config"),
 ]
@@ -25,6 +26,8 @@ hiddenimports = [
     "aki_agent.approval",
     "aki_agent.updater",
     "aki_agent.env_check",
+    "aki_agent.job_watcher",
+    "aki_agent.remote_api",
     "edge_tts",
 ]
 

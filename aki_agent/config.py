@@ -90,6 +90,14 @@ class AgentConfig:
     def cmd_access(self) -> dict[str, Any]:
         return self.raw.get("cmd_access", {})
 
+    @property
+    def remote_jobs(self) -> dict[str, Any]:
+        return self.raw.get("remote_jobs", {})
+
+    @property
+    def remote_api(self) -> dict[str, Any]:
+        return self.raw.get("remote_api", {})
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 
@@ -213,6 +221,25 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                     errors.append(
                         f"file_access.allowed_roots에 드라이브/파일시스템 루트 전체는 지정할 수 없습니다: {root}"
                     )
+
+    remote_api = cfg.raw.get("remote_api", {})
+    if isinstance(remote_api, dict) and remote_api:
+        from aki_agent.remote_api import RemoteAPIError, validate_bind_host
+
+        try:
+            validate_bind_host(
+                str(remote_api.get("host", "127.0.0.1") or "127.0.0.1"),
+                allow_tailscale=bool(remote_api.get("allow_tailscale", True)),
+            )
+        except RemoteAPIError as exc:
+            errors.append(str(exc))
+        if "port" in remote_api:
+            try:
+                p_val = int(remote_api["port"])
+                if not (0 <= p_val <= 65535):
+                    errors.append("remote_api.port는 0~65535 사이 정수여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("remote_api.port는 정수여야 합니다.")
 
     if cfg.persona and not cfg.persona.get("confirmed_only", True):
         warnings.append("persona 설정에 confirmed_only=false가 감지되었습니다. 미확정 제안이 섞이지 않도록 확인하세요.")

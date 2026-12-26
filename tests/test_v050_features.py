@@ -105,9 +105,9 @@ class _FakePlaybackProc:
 
 class TestV050VersionAndDefaults(unittest.TestCase):
     def test_version_and_example_defaults_match_v050_contract(self):
-        self.assertEqual(aki_agent.__version__, "0.5.0")
+        self.assertEqual(aki_agent.__version__, "0.6.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "0.5.0")
+        self.assertEqual(cfg.version, aki_agent.__version__)
         self.assertTrue(cfg.updater["enabled"])
         self.assertEqual(
             cfg.updater["manifest_url"],
@@ -571,7 +571,7 @@ class TestV050EnvCheck(unittest.TestCase):
 
         # 통합 리포트에 필수 항목 모두 한국어 출력 확인
         report = format_env_report(base_dir=PKG_ROOT, cfg=cfg, check_remote_updater=False)
-        for token in ("aki-agent v0.5.0", "Python", "Ollama", "GPT-SoVITS", "18_ref_cut.wav", "GEMINI_API_KEY", "업데이트 채널"):
+        for token in (f"aki-agent v{aki_agent.__version__}", "Python", "Ollama", "GPT-SoVITS", "18_ref_cut.wav", "GEMINI_API_KEY", "업데이트 채널"):
             self.assertIn(token, report)
 
         # check_env.py re-export 확인

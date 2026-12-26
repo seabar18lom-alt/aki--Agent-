@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -192,6 +192,26 @@
     "comment_check_video_ids": [],
     "speak_notifications": false,
     "windows_toast": true
+  },
+  "remote_jobs": {
+    "enabled": false,
+    "remote_jobs_dir": "",
+    "poll_interval_sec": 5,
+    "allow_shutdown": true,
+    "skydive_url": "http://127.0.0.1:8766",
+    "skydive_task_path": "/task",
+    "skydive_timeout_sec": 30,
+    "allowed_apps": {},
+    "allowed_repos": {},
+    "note": "Google Drive 동기화 폴더 경로를 remote_jobs_dir에 지정하고 enabled=true로 켜면 inbox/*.json을 폴링합니다. 화이트리스트 6종 action만 1회 실행하며 임의 셸/결제/영구삭제/비밀번호 열람은 즉시 failed/로 거부됩니다."
+  },
+  "remote_api": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8765,
+    "token_env": "AKI_REMOTE_TOKEN",
+    "allow_tailscale": true,
+    "note": "폰용 경량 PWA 리모컨 서버입니다. 기본 바인딩은 127.0.0.1이며 Tailscale IP(100.64.0.0/10)만 추가 허용합니다(0.0.0.0 거부). 공유 토큰은 설정 파일에 적지 말고 환경 변수 AKI_REMOTE_TOKEN으로만 지정하세요."
   },
   "youtube": {
     "expected_channel_id": "UC0ddYeG_lC9uwZ_mRhClB-g",

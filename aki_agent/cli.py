@@ -360,6 +360,133 @@ def cmd_automation(args: argparse.Namespace, cfg: AgentConfig) -> int:
     return 1
 
 
+def _build_remote_handlers(cfg: AgentConfig):
+    brain, voice, *_ = build_components(cfg)
+
+    def _status_provider() -> dict:
+        return {
+            "agent_name": cfg.agent_name,
+            "version": cfg.version,
+            "voice_enabled": bool(cfg.voice.get("enabled", True)),
+            "voice_provider": str(cfg.voice.get("provider", "gpt_sovits")),
+        }
+
+    def _say_handler(text: str, play: bool) -> dict:
+        res = voice.speak(text, play=play)
+        return {
+            "adapter": res.adapter_name,
+            "used_fallback": res.used_fallback,
+            "played": res.played,
+            "audio_file": str(res.output_path) if res.output_path else "",
+            "detail": res.detail,
+        }
+
+    def _chat_handler(text: str, speak: bool) -> dict:
+        reply = brain.chat(text)
+        audio_file = ""
+        voice_status = "음성 미요청"
+        if speak and bool(cfg.voice.get("enabled", True)):
+            res = voice.speak(reply.text, play=False)
+            if res.output_path and Path(res.output_path).exists():
+                audio_file = str(res.output_path)
+            voice_status = f"{res.adapter_name} (fallback={res.used_fallback})"
+        return {
+            "reply": reply.text,
+            "provider": reply.provider,
+            "model": reply.model,
+            "voice_status": voice_status,
+            "audio_file": audio_file,
+        }
+
+    return _status_provider, _say_handler, _chat_handler
+
+
+def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    import time
+
+    from aki_agent.job_watcher import JobWatcher
+
+    jobs_cfg = dict(cfg.remote_jobs or {})
+    if args.dir:
+        jobs_cfg["remote_jobs_dir"] = args.dir
+        jobs_cfg["enabled"] = True
+    if args.interval is not None:
+        jobs_cfg["poll_interval_sec"] = float(args.interval)
+
+    status_provider, say_handler, _ = _build_remote_handlers(cfg)
+    watcher = JobWatcher(
+        jobs_cfg,
+        base_dir=cfg.base_dir,
+        status_provider=status_provider,
+        say_handler=say_handler,
+    )
+    if watcher.jobs_dir is None:
+        print("[안내] remote_jobs.remote_jobs_dir 경로가 비어 있습니다. 설정 파일 또는 --dir로 지정하세요.")
+        return 1
+    if args.once:
+        results = watcher.poll_once()
+        print(f"[원격 작업 1회 폴링 완료] 처리 {len(results)}건")
+        for r in results:
+            print(f"- [{r.status}] {r.request_id} | {r.action} | {r.error or 'ok'}")
+        return 0
+    watcher.enabled = True
+    watcher.start()
+    print(f"[원격 작업 워처 실행 중] {watcher.inbox_dir} (Ctrl+C로 종료)")
+    try:
+        while watcher.is_running:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n[원격 작업 워처 종료 중...]")
+    finally:
+        watcher.stop()
+    return 0
+
+
+def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    import time
+
+    from aki_agent.job_watcher import JobWatcher
+    from aki_agent.remote_api import RemoteAPIServer
+
+    api_cfg = dict(cfg.remote_api or {})
+    api_cfg["enabled"] = True
+    if args.host:
+        api_cfg["host"] = args.host
+    if args.port is not None:
+        api_cfg["port"] = int(args.port)
+
+    status_provider, say_handler, chat_handler = _build_remote_handlers(cfg)
+    watcher = JobWatcher(
+        cfg.remote_jobs,
+        base_dir=cfg.base_dir,
+        status_provider=status_provider,
+        say_handler=say_handler,
+    )
+    server = RemoteAPIServer(
+        api_cfg,
+        base_dir=cfg.base_dir,
+        audio_dir=cfg.audio_output_dir,
+        job_watcher=watcher,
+        status_provider=status_provider,
+        chat_handler=chat_handler,
+    )
+    if not server.resolve_token():
+        print(f"[경고] 환경 변수 {server.token_env}가 비어 있어 모든 /api/* 요청이 401로 차단됩니다.")
+    if watcher.enabled and watcher.jobs_dir is not None:
+        watcher.start()
+    url = server.start()
+    print(f"[원격 PWA 리모컨 실행 중] {url} (Ctrl+C로 종료)")
+    try:
+        while server.is_running:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n[원격 PWA 리모컨 종료 중...]")
+    finally:
+        server.stop()
+        watcher.stop()
+    return 0
+
+
 def _interactive_file(cfg: AgentConfig) -> None:
     print("파일 작업 형식: list [경로] | read <경로> | search <검색어> | write <경로> <내용> | delete <경로>")
     line = input("파일> ").strip()
@@ -582,6 +709,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch = sub.add_parser("watch", help="곡 소스 폴더/댓글 주기 감시")
     p_watch.add_argument("--interval", type=float, default=None)
 
+    p_rjobs = sub.add_parser("watch-jobs", help="Google Drive 동기화 폴더 원격 작업(inbox/*.json) 감시")
+    p_rjobs.add_argument("--dir", default=None, help="원격 작업 폴더 경로 (remote_jobs_dir 덮어쓰기)")
+    p_rjobs.add_argument("--once", action="store_true", help="1회만 폴링 후 종료")
+    p_rjobs.add_argument("--interval", type=float, default=None, help="폴링 주기(초)")
+
+    p_rapi = sub.add_parser("remote-api", help="폰용 경량 PWA 리모컨 HTTP 서버 실행 (127.0.0.1 / Tailscale IP 전용)")
+    p_rapi.add_argument("--host", default=None, help="바인딩 호스트 (127.0.0.1 또는 Tailscale IP만 허용, 0.0.0.0 거부)")
+    p_rapi.add_argument("--port", type=int, default=None, help="포트 번호 (기본 8765)")
+
     return parser
 
 
@@ -609,6 +745,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_youtube(args, cfg)
         if args.command in ("run-once", "watch"):
             return cmd_automation(args, cfg)
+        if args.command == "watch-jobs":
+            return cmd_watch_jobs(args, cfg)
+        if args.command == "remote-api":
+            return cmd_remote_api(args, cfg)
     except Exception as exc:
         print(f"[오류] {exc}")
         return 1

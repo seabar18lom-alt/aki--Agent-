@@ -25,6 +25,8 @@ from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, load_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights
+from aki_agent.job_watcher import JobWatcher
+from aki_agent.remote_api import RemoteAPIServer
 from aki_agent.updater import (
     UpdateError,
     UpdateInfo,
@@ -287,6 +289,8 @@ class TrayController:
         update_performer: Callable[..., dict[str, Any]] | None = None,
         playback: AudioPlaybackController | None = None,
         app_version: str | None = None,
+        job_watcher: JobWatcher | None = None,
+        remote_api: RemoteAPIServer | None = None,
     ) -> None:
         self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
         self.cfg = cfg or load_config(base_dir=self.base_dir, ensure_dirs=True)
@@ -302,7 +306,10 @@ class TrayController:
         self.last_server_status: ServerStatus | None = None
         self.last_voice_status: str = "대기 중"
         self.last_update_status: str = ""
+        self.last_remote_status: str = "원격 비활성"
         self.last_audio_path: Path | None = None
+        self.job_watcher: JobWatcher | None = job_watcher
+        self.remote_api: RemoteAPIServer | None = remote_api
 
     @property
     def app_version(self) -> str:
@@ -329,6 +336,115 @@ class TrayController:
             playback=self.playback,
         )
 
+    def _remote_status_snapshot(self) -> dict[str, Any]:
+        return {
+            "version": self.app_version,
+            "voice_status": self.last_voice_status,
+            "badges": self.model_badges(),
+            "remote_status": self.last_remote_status,
+        }
+
+    def _remote_say(self, text: str, play: bool) -> dict[str, Any]:
+        if not bool(self.cfg.voice.get("enabled", True)):
+            return {"spoken": False, "detail": "설정에 따라 음성 출력이 꺼져 있습니다."}
+        voice = self._voice_factory(self.cfg)
+        res = voice.speak(text, play=play)
+        if res.output_path and Path(res.output_path).exists():
+            self.last_audio_path = Path(res.output_path)
+        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
+        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+        return {
+            "spoken": True,
+            "adapter": res.adapter_name,
+            "used_fallback": res.used_fallback,
+            "played": res.played,
+            "audio_file": str(res.output_path) if res.output_path else "",
+            "detail": reason,
+        }
+
+    def _remote_chat(self, text: str, speak: bool) -> dict[str, Any]:
+        brain = self._brain_factory(self.cfg)
+        try:
+            reply = brain.chat(text)
+        except BrainError as exc:
+            return {"reply": f"[안내] {exc}", "provider": "error", "model": "", "voice_status": "응답 실패", "audio_file": ""}
+        audio_file = ""
+        voice_status = "음성 미요청"
+        if speak and bool(self.cfg.voice.get("enabled", True)):
+            try:
+                voice = self._voice_factory(self.cfg)
+                # 폰 리모컨 채팅은 PC 스피커 대신 폰에서 재생할 수 있도록 파일만 생성한다.
+                res = voice.speak(reply.text, play=False)
+                if res.output_path and Path(res.output_path).exists():
+                    audio_file = str(res.output_path)
+                    self.last_audio_path = Path(res.output_path)
+                reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
+                voice_status = f"{res.adapter_name} · {reason}"
+                self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+            except Exception as exc:
+                voice_status = f"음성 오류: {exc}"
+        return {
+            "reply": reply.text,
+            "provider": reply.provider,
+            "model": reply.model,
+            "voice_status": voice_status,
+            "audio_file": audio_file,
+        }
+
+    def start_remote_services(self) -> dict[str, bool]:
+        started = {"job_watcher": False, "remote_api": False}
+        jobs_cfg = self.cfg.remote_jobs if isinstance(self.cfg.remote_jobs, dict) else {}
+        api_cfg = self.cfg.remote_api if isinstance(self.cfg.remote_api, dict) else {}
+
+        if self.job_watcher is None and (bool(jobs_cfg.get("enabled", False)) or bool(api_cfg.get("enabled", False))):
+            self.job_watcher = JobWatcher(
+                jobs_cfg,
+                base_dir=self.base_dir,
+                status_provider=self._remote_status_snapshot,
+                say_handler=self._remote_say,
+            )
+        if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
+            try:
+                started["job_watcher"] = self.job_watcher.start()
+            except Exception as exc:
+                self.last_remote_status = f"워처 시작 실패: {exc}"
+
+        if self.remote_api is None and bool(api_cfg.get("enabled", False)):
+            try:
+                self.remote_api = RemoteAPIServer(
+                    api_cfg,
+                    base_dir=self.base_dir,
+                    audio_dir=self.cfg.audio_output_dir,
+                    job_watcher=self.job_watcher,
+                    status_provider=self._remote_status_snapshot,
+                    chat_handler=self._remote_chat,
+                )
+            except Exception as exc:
+                self.last_remote_status = f"원격 API 설정 오류: {exc}"
+        if self.remote_api is not None and bool(api_cfg.get("enabled", False)):
+            try:
+                url = self.remote_api.start()
+                started["remote_api"] = True
+                self.last_remote_status = f"리모컨 실행 중 ({url})"
+            except Exception as exc:
+                self.last_remote_status = f"리모컨 시작 실패: {exc}"
+
+        if started["job_watcher"] and not started["remote_api"]:
+            self.last_remote_status = "원격 작업 워처 실행 중"
+        return started
+
+    def stop_remote_services(self) -> None:
+        if self.remote_api is not None:
+            try:
+                self.remote_api.stop()
+            except Exception:
+                pass
+        if self.job_watcher is not None:
+            try:
+                self.job_watcher.stop()
+            except Exception:
+                pass
+
     def startup(self) -> ServerStatus:
         self.last_server_status = self.server.ensure_running()
         if not self.last_server_status.running:
@@ -342,6 +458,7 @@ class TrayController:
                 self.last_voice_status = wmsg if ok else f"가중치 오류: {wmsg}"
             else:
                 self.last_voice_status = "GPT-SoVITS 준비됨"
+        self.start_remote_services()
         return self.last_server_status
 
     def check_update_detailed(self) -> tuple[UpdateInfo | None, str]:
@@ -483,6 +600,7 @@ class TrayController:
             return (proc.stdout + "\n" + proc.stderr).strip()
 
     def shutdown(self) -> bool:
+        self.stop_remote_services()
         self.playback.stop()
         if self.server.stop_on_exit:
             return self.server.stop()

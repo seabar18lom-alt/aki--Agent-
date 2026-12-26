@@ -1,0 +1,17 @@
+{
+  "name": "Aki Remote",
+  "short_name": "Aki Remote",
+  "description": "aki-agent 경량 모바일 원격 리모컨 (Tailscale / 로컬 전용)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

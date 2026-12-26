@@ -1,0 +1,734 @@
+"""aki-agent v0.6.0 원격 작업 워처 (Google Drive 동기화 폴더 inbox/*.json 폴링).
+
+보안 원칙:
+- 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
+- 화이트리스트 6개 action만 1회 실행:
+  1. `system.status`
+  2. `system.shutdown` (`require_confirm=true` 필수)
+  3. `agent.say`
+  4. `app.launch` (설정의 `allowed_apps` 별칭만 허용, 셸 실행기 차단)
+  5. `git.pull_and_build` (설정의 `allowed_repos` 허용 저장소만 허용)
+  6. `skydive.task` (`127.0.0.1:8766` 로컬 루프백 경유만 허용)
+- 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿 열람은 절대 거부하고 `failed/`로 이동.
+- `request_id` 중복 실행 방지(`processed_ids.json`) 및 결과 JSON을 `done/` 또는 `failed/`에 원자 기록.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import platform
+import re
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import requests
+
+from aki_agent import __version__ as PACKAGE_VERSION
+
+logger = logging.getLogger("aki_agent.job_watcher")
+
+CREATE_NO_WINDOW = 0x08000000
+DEFAULT_SKYDIVE_URL = "http://127.0.0.1:8766"
+
+ALLOWED_ACTIONS: frozenset[str] = frozenset(
+    {
+        "system.status",
+        "system.shutdown",
+        "agent.say",
+        "app.launch",
+        "git.pull_and_build",
+        "skydive.task",
+    }
+)
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+_BLOCKED_EXECUTABLES: frozenset[str] = frozenset(
+    {
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "bash",
+        "bash.exe",
+        "sh",
+        "zsh",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+        "mshta",
+        "mshta.exe",
+        "reg",
+        "reg.exe",
+        "rundll32",
+        "rundll32.exe",
+    }
+)
+
+_FORBIDDEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "forbidden_shell_exec",
+        re.compile(
+            r"(?:\b(?:cmd|powershell|pwsh|shell|exec|eval|bash|sh|run_command|system\.exec|os\.system)\b|cmd\.exe|powershell\.exe)",
+            re.IGNORECASE,
+        ),
+        "임의 cmd/powershell/exec 실행은 보안 정책상 절대 허용되지 않습니다.",
+    ),
+    (
+        "forbidden_payment",
+        re.compile(
+            r"(?:\b(?:pay|payment|purchase|checkout|billing|transfer|wire|bank|refund)\b|결제|송금|이체|계좌이체|카드결제)",
+            re.IGNORECASE,
+        ),
+        "결제·송금 관련 작업은 원격 실행이 절대 허용되지 않습니다.",
+    ),
+    (
+        "forbidden_delete",
+        re.compile(
+            r"(?:\b(?:delete|rm\s+-rf|rmdir|wipe|format|purge|erase|shred|destroy)\b|영구\s*삭제|파일\s*삭제|디스크\s*포맷)",
+            re.IGNORECASE,
+        ),
+        "영구 삭제·포맷 관련 작업은 원격 실행이 절대 허용되지 않습니다.",
+    ),
+    (
+        "forbidden_secret_access",
+        re.compile(
+            r"(?:\b(?:password|passwd|secret|credential|api_key|access_token|dump_env|read_secret|keychain)\b|비밀번호|비번\s*열람|토큰\s*열람|키\s*열람)",
+            re.IGNORECASE,
+        ),
+        "비밀번호·API 키·토큰 열람 요청은 보안 정책상 절대 거부됩니다.",
+    ),
+)
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class JobWatcherError(RuntimeError):
+    """원격 작업 설정·검증·실행 오류."""
+
+
+@dataclass(slots=True)
+class JobResult:
+    request_id: str
+    action: str
+    status: str  # done | failed
+    started_at: str
+    finished_at: str
+    result: dict[str, Any] = field(default_factory=dict)
+    error_code: str = ""
+    error: str = ""
+    record_path: str = ""
+    source: str = "inbox"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "action": self.action,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "result": self.result,
+            "error_code": self.error_code,
+            "error": self.error,
+            "source": self.source,
+        }
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(path))
+    return path
+
+
+def _validate_loopback_url(url: str) -> str:
+    clean = str(url or "").strip().rstrip("/")
+    parsed = urlparse(clean)
+    if parsed.scheme not in ("http", "https"):
+        raise JobWatcherError(f"허용되지 않은 URL 스킴입니다: {clean}")
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise JobWatcherError(
+            f"skydive.task는 로컬 루프백(127.0.0.1) 주소만 허용합니다(거부됨: {host or 'empty'})."
+        )
+    return clean
+
+
+def _check_forbidden_text(text: str) -> tuple[str, str] | None:
+    if not text:
+        return None
+    for code, pat, msg in _FORBIDDEN_RULES:
+        if pat.search(text):
+            return code, msg
+    return None
+
+
+def _flatten_strings(obj: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            out.append(str(k))
+            out.extend(_flatten_strings(v))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            out.extend(_flatten_strings(item))
+    return out
+
+
+class ProcessedRequestStore:
+    """request_id 1회 실행 보장을 위한 영속 중복 방지 저장소."""
+
+    def __init__(self, store_file: Path) -> None:
+        self.store_file = Path(store_file)
+        self._lock = threading.Lock()
+        self._ids: dict[str, dict[str, str]] = self._load()
+
+    def _load(self) -> dict[str, dict[str, str]]:
+        if not self.store_file.exists():
+            return {}
+        try:
+            data = json.loads(self.store_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+        return {}
+
+    def _save(self) -> None:
+        _atomic_write_json(self.store_file, self._ids)
+
+    def has(self, request_id: str) -> bool:
+        with self._lock:
+            return request_id in self._ids
+
+    def claim(self, request_id: str, action: str) -> bool:
+        """아직 처리되지 않은 request_id면 선점 후 True, 중복이면 False를 반환한다."""
+        with self._lock:
+            if request_id in self._ids:
+                return False
+            self._ids[request_id] = {
+                "action": action,
+                "status": "in_progress",
+                "ts": _utc_now(),
+            }
+            self._save()
+            return True
+
+    def mark(self, request_id: str, status: str, action: str) -> None:
+        with self._lock:
+            self._ids[request_id] = {
+                "action": action,
+                "status": status,
+                "ts": _utc_now(),
+            }
+            self._save()
+
+
+class JobWatcher:
+    """Google Drive 동기화 폴더(inbox/ -> done/ | failed/) 폴링 및 화이트리스트 실행 엔진."""
+
+    def __init__(
+        self,
+        jobs_cfg: dict[str, Any] | None,
+        base_dir: Path | None = None,
+        *,
+        status_provider: Callable[[], dict[str, Any]] | None = None,
+        say_handler: Callable[[str, bool], dict[str, Any]] | None = None,
+        shutdown_runner: Callable[[int], dict[str, Any]] | None = None,
+        app_launcher: Callable[[list[str]], dict[str, Any]] | None = None,
+        subprocess_runner: Callable[..., Any] | None = None,
+        http_post: Callable[..., Any] | None = None,
+    ) -> None:
+        cfg = dict(jobs_cfg or {})
+        self.cfg = cfg
+        self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+        self.enabled = bool(cfg.get("enabled", False))
+        raw_dir = str(cfg.get("remote_jobs_dir") or "").strip()
+        if raw_dir:
+            p = Path(os.path.expanduser(raw_dir))
+            self.jobs_dir: Path | None = p.resolve() if p.is_absolute() else (self.base_dir / p).resolve()
+        else:
+            self.jobs_dir = None
+
+        self.poll_interval_sec = max(0.5, float(cfg.get("poll_interval_sec", 5.0) or 5.0))
+        self.allow_shutdown = bool(cfg.get("allow_shutdown", True))
+        self.skydive_url = str(cfg.get("skydive_url") or DEFAULT_SKYDIVE_URL).strip().rstrip("/")
+        self.skydive_task_path = "/" + str(cfg.get("skydive_task_path") or "/task").lstrip("/")
+        self.skydive_timeout_sec = float(cfg.get("skydive_timeout_sec", 30.0) or 30.0)
+        self.allowed_apps: dict[str, Any] = dict(cfg.get("allowed_apps") or {})
+        self.allowed_repos: dict[str, Any] = dict(cfg.get("allowed_repos") or {})
+
+        self._status_provider = status_provider
+        self._say_handler = say_handler
+        self._shutdown_runner = shutdown_runner or self._default_shutdown
+        self._app_launcher = app_launcher or self._default_launch_app
+        self._subprocess_runner = subprocess_runner or subprocess.run
+        self._http_post = http_post or requests.post
+
+        # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
+        effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
+        self.storage_dir = effective_root
+        self.inbox_dir = effective_root / "inbox"
+        self.done_dir = effective_root / "done"
+        self.failed_dir = effective_root / "failed"
+        self.store = ProcessedRequestStore(effective_root / "processed_ids.json")
+
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def ensure_dirs(self) -> None:
+        self.inbox_dir.mkdir(parents=True, exist_ok=True)
+        self.done_dir.mkdir(parents=True, exist_ok=True)
+        self.failed_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> bool:
+        """설정이 활성(`enabled=true` & `remote_jobs_dir` 지정)일 때만 백그라운드 폴링을 시작한다."""
+        if not self.enabled or self.jobs_dir is None:
+            return False
+        if self.is_running:
+            return True
+        self.ensure_dirs()
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            logger.info("[JobWatcher] 원격 작업 폴링 시작: %s (주기 %.1fs)", self.inbox_dir, self.poll_interval_sec)
+            while not self._stop_event.is_set():
+                try:
+                    self.poll_once()
+                except Exception:
+                    logger.exception("[JobWatcher] 폴링 중 예기치 않은 오류")
+                self._stop_event.wait(self.poll_interval_sec)
+
+        self._thread = threading.Thread(target=_loop, daemon=True, name="aki-job-watcher")
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+        self._thread = None
+
+    # --- 검증 및 정책 --------------------------------------------------
+    def _validate_job_security(self, action: str, payload: dict[str, Any]) -> tuple[str, str] | None:
+        # 1) 금지 액션 패턴 검사 (화이트리스트 여부와 무관하게 명확한 거부 사유 기록)
+        act_forb = _check_forbidden_text(action)
+        if act_forb is not None:
+            return act_forb
+
+        # 2) 화이트리스트 엄격 확인
+        if action not in ALLOWED_ACTIONS:
+            return "action_not_whitelisted", f"허용된 화이트리스트 action이 아닙니다: {action}"
+
+        # 3) 페이로드 내 임의 명령 실행 키 차단
+        for bad_key in ("cmd", "command", "powershell", "shell", "exec", "eval", "script", "build_cmd"):
+            if bad_key in payload and payload.get(bad_key) not in (None, ""):
+                return "forbidden_shell_exec", f"페이로드에 허용되지 않는 실행 필드('{bad_key}')가 포함되어 거부했습니다."
+
+        # 4) 페이로드 텍스트의 금지 작업(결제/영구삭제/비밀번호 열람/임의 셸) 검사
+        if action != "agent.say":
+            joined = " ".join(_flatten_strings(payload))
+            forb = _check_forbidden_text(joined)
+            if forb is not None:
+                return forb
+        else:
+            # agent.say라도 비밀번호/토큰 열람·결제·임의 실행 지시는 거부
+            say_text = str(payload.get("text") or "")
+            for code, pat, msg in _FORBIDDEN_RULES:
+                if code in ("forbidden_secret_access", "forbidden_shell_exec") and pat.search(say_text):
+                    return code, msg
+
+        return None
+
+    # --- 화이트리스트 액션 실행기 ---------------------------------------
+    def _handle_system_status(self, payload: dict[str, Any]) -> dict[str, Any]:
+        del payload
+        extra = self._status_provider() if self._status_provider else {}
+        return {
+            "version": PACKAGE_VERSION,
+            "platform": platform.system(),
+            "release": platform.release(),
+            "python": platform.python_version(),
+            "timestamp": _utc_now(),
+            "allowed_apps": sorted(self.allowed_apps.keys()),
+            "allowed_repos": sorted(self.allowed_repos.keys()),
+            "extra": extra if isinstance(extra, dict) else {},
+        }
+
+    def _default_shutdown(self, delay_sec: int) -> dict[str, Any]:
+        if sys.platform != "win32":
+            raise JobWatcherError("system.shutdown은 Windows 환경에서만 실행할 수 있습니다.")
+        proc = self._subprocess_runner(
+            ["shutdown", "/s", "/t", str(delay_sec)],
+            capture_output=True,
+            text=True,
+            check=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if getattr(proc, "returncode", 1) != 0:
+            raise JobWatcherError(f"종료 명령 실패(exit={getattr(proc, 'returncode', 1)}): {getattr(proc, 'stderr', '')}")
+        return {"scheduled": True, "delay_sec": delay_sec}
+
+    def _handle_system_shutdown(self, payload: dict[str, Any], raw_job: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_shutdown:
+            raise JobWatcherError("설정(remote_jobs.allow_shutdown=false)에 의해 종료 명령이 비활성화되어 있습니다.")
+        req_confirm = payload.get("require_confirm", raw_job.get("require_confirm"))
+        if req_confirm is not True:
+            raise JobWatcherError("system.shutdown은 require_confirm=true 확인이 필수입니다.")
+        if payload.get("confirm") is False or raw_job.get("confirm") is False:
+            raise JobWatcherError("system.shutdown 확인(confirm)이 취소되어 실행하지 않았습니다.")
+        delay_raw = payload.get("delay_sec", 30)
+        try:
+            delay_sec = max(5, min(300, int(delay_raw)))
+        except (TypeError, ValueError) as exc:
+            raise JobWatcherError("delay_sec는 5~300 사이 정수여야 합니다.") from exc
+        return self._shutdown_runner(delay_sec)
+
+    def _handle_agent_say(self, payload: dict[str, Any]) -> dict[str, Any]:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise JobWatcherError("agent.say에는 비어 있지 않은 text가 필요합니다.")
+        if len(text) > 500:
+            raise JobWatcherError("agent.say 텍스트는 500자를 넘길 수 없습니다.")
+        play = bool(payload.get("play", True))
+        if self._say_handler is None:
+            raise JobWatcherError("agent.say 음성 엔진 핸들러가 연결되어 있지 않습니다.")
+        return self._say_handler(text, play)
+
+    @staticmethod
+    def _default_launch_app(argv: list[str]) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        proc = subprocess.Popen(argv, shell=False, **kwargs)
+        return {"launched": True, "pid": getattr(proc, "pid", None), "executable": Path(argv[0]).name}
+
+    def _handle_app_launch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        alias = str(payload.get("alias") or payload.get("app") or "").strip()
+        if not alias:
+            raise JobWatcherError("app.launch에는 허용된 앱 별칭(alias)이 필요합니다.")
+        if alias not in self.allowed_apps:
+            raise JobWatcherError(f"허용되지 않은 앱 별칭입니다: {alias}")
+        target = self.allowed_apps[alias]
+        if isinstance(target, str):
+            argv = [target]
+        elif isinstance(target, list) and target and all(isinstance(x, str) and x.strip() for x in target):
+            argv = list(target)
+        else:
+            raise JobWatcherError(f"allowed_apps['{alias}'] 설정 형식이 올바르지 않습니다.")
+        exe_name = Path(argv[0]).name.lower()
+        if exe_name in _BLOCKED_EXECUTABLES:
+            raise JobWatcherError(f"셸/스크립트 실행기({exe_name})는 app.launch로 실행할 수 없습니다.")
+        res = self._app_launcher(argv)
+        return {"alias": alias, **(res if isinstance(res, dict) else {"launched": True})}
+
+    def _handle_git_pull_and_build(self, payload: dict[str, Any]) -> dict[str, Any]:
+        repo_alias = str(payload.get("repo") or payload.get("alias") or "").strip()
+        if not repo_alias:
+            raise JobWatcherError("git.pull_and_build에는 허용된 저장소 별칭(repo)이 필요합니다.")
+        if repo_alias not in self.allowed_repos:
+            raise JobWatcherError(f"허용되지 않은 저장소 별칭입니다: {repo_alias}")
+
+        entry = self.allowed_repos[repo_alias]
+        build_argv: list[str] | None = None
+        if isinstance(entry, str):
+            raw_path = entry
+        elif isinstance(entry, dict):
+            raw_path = str(entry.get("path") or "").strip()
+            raw_build = entry.get("build_cmd")
+            if raw_build is not None:
+                if not isinstance(raw_build, list) or not raw_build or not all(isinstance(x, str) for x in raw_build):
+                    raise JobWatcherError(f"allowed_repos['{repo_alias}'].build_cmd는 문자열 배열이어야 합니다.")
+                if Path(raw_build[0]).name.lower() in _BLOCKED_EXECUTABLES:
+                    raise JobWatcherError("allowed_repos.build_cmd에 셸 실행기는 지정할 수 없습니다.")
+                build_argv = list(raw_build)
+        else:
+            raise JobWatcherError(f"allowed_repos['{repo_alias}'] 설정 형식이 올바르지 않습니다.")
+
+        if not raw_path or ".." in Path(raw_path).parts:
+            raise JobWatcherError(f"허용되지 않은 저장소 경로입니다: {raw_path}")
+        repo_path = Path(os.path.expanduser(raw_path))
+        if not repo_path.is_absolute():
+            repo_path = (self.base_dir / repo_path).resolve()
+        if not repo_path.exists() or not (repo_path / ".git").exists():
+            raise JobWatcherError(f"Git 저장소를 찾을 수 없습니다: {repo_alias}")
+
+        run_kwargs: dict[str, Any] = {
+            "cwd": str(repo_path),
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 120,
+            "check": False,
+        }
+        if sys.platform == "win32":
+            run_kwargs["creationflags"] = CREATE_NO_WINDOW
+
+        pull_proc = self._subprocess_runner(["git", "pull", "--ff-only"], **run_kwargs)
+        pull_rc = int(getattr(pull_proc, "returncode", 1))
+        pull_out = str(getattr(pull_proc, "stdout", "") or "").strip()[:1000]
+        pull_err = str(getattr(pull_proc, "stderr", "") or "").strip()[:1000]
+        if pull_rc != 0:
+            raise JobWatcherError(f"git pull 실패(exit={pull_rc}): {pull_err or pull_out}")
+
+        result: dict[str, Any] = {
+            "repo": repo_alias,
+            "git_pull_ok": True,
+            "git_pull_output": pull_out,
+        }
+        if build_argv is not None:
+            build_proc = self._subprocess_runner(build_argv, **run_kwargs)
+            build_rc = int(getattr(build_proc, "returncode", 1))
+            build_out = str(getattr(build_proc, "stdout", "") or "").strip()[:1000]
+            build_err = str(getattr(build_proc, "stderr", "") or "").strip()[:1000]
+            if build_rc != 0:
+                raise JobWatcherError(f"빌드 명령 실패(exit={build_rc}): {build_err or build_out}")
+            result["build_ok"] = True
+            result["build_output"] = build_out
+        return result
+
+    def _handle_skydive_task(self, request_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        task_name = str(payload.get("task") or payload.get("prompt") or "").strip()
+        if not task_name:
+            raise JobWatcherError("skydive.task에는 비어 있지 않은 task가 필요합니다.")
+        base_url = _validate_loopback_url(self.skydive_url)
+        endpoint = f"{base_url}{self.skydive_task_path}"
+        body = {
+            "request_id": request_id,
+            "task": task_name,
+            "params": payload.get("params") if isinstance(payload.get("params"), dict) else {},
+        }
+        try:
+            resp = self._http_post(endpoint, json=body, timeout=self.skydive_timeout_sec)
+            resp.raise_for_status()
+            try:
+                data = resp.json()
+            except Exception:
+                data = {"raw": str(getattr(resp, "text", ""))[:500]}
+        except Exception as exc:
+            raise JobWatcherError(f"skydive 로컬 브리지({endpoint}) 호출 실패: {exc}") from exc
+        return {"endpoint": endpoint, "response": data}
+
+    # --- 통합 실행 및 기록 ---------------------------------------------
+    def _write_record(self, res: JobResult, stem_hint: str = "") -> Path:
+        self.ensure_dirs()
+        folder = self.done_dir if res.status == "done" else self.failed_dir
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", res.request_id or stem_hint or "unknown")[:80]
+        target = folder / f"{safe_id}_{_utc_stamp()}.json"
+        _atomic_write_json(target, res.to_dict())
+        res.record_path = str(target)
+        return target
+
+    def execute_job_dict(self, raw_job: Any, *, source: str = "inbox", stem_hint: str = "") -> JobResult:
+        """단일 작업 딕셔너리를 검증·중복차단·1회 실행하고 done/ 또는 failed/에 기록한다."""
+        started = _utc_now()
+        if not isinstance(raw_job, dict):
+            res = JobResult(
+                request_id="",
+                action="",
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code="invalid_job_schema",
+                error="작업 파일 최상위 구조가 JSON 객체(dict)가 아닙니다.",
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        request_id = str(raw_job.get("request_id") or "").strip()
+        action = str(raw_job.get("action") or "").strip()
+        payload = raw_job.get("payload")
+        if payload is None:
+            payload = {}
+        if not isinstance(payload, dict):
+            res = JobResult(
+                request_id=request_id,
+                action=action,
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code="invalid_payload",
+                error="payload는 JSON 객체(dict)여야 합니다.",
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        if not request_id or not _REQUEST_ID_RE.match(request_id):
+            res = JobResult(
+                request_id=request_id,
+                action=action,
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code="invalid_request_id",
+                error="유효한 request_id(영문·숫자·._-, 1~128자)가 필요합니다.",
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        # 중복 request_id 선점 및 차단
+        if not self.store.claim(request_id, action):
+            res = JobResult(
+                request_id=request_id,
+                action=action,
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code="duplicate_request_id",
+                error=f"이미 처리된 request_id입니다(중복 실행 차단): {request_id}",
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        # 보안·화이트리스트 검사
+        violation = self._validate_job_security(action, payload)
+        if violation is not None:
+            err_code, err_msg = violation
+            self.store.mark(request_id, "failed", action)
+            res = JobResult(
+                request_id=request_id,
+                action=action,
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code=err_code,
+                error=err_msg,
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        # 화이트리스트 액션 실행
+        try:
+            if action == "system.status":
+                out = self._handle_system_status(payload)
+            elif action == "system.shutdown":
+                out = self._handle_system_shutdown(payload, raw_job)
+            elif action == "agent.say":
+                out = self._handle_agent_say(payload)
+            elif action == "app.launch":
+                out = self._handle_app_launch(payload)
+            elif action == "git.pull_and_build":
+                out = self._handle_git_pull_and_build(payload)
+            elif action == "skydive.task":
+                out = self._handle_skydive_task(request_id, payload)
+            else:  # 방어적 안전망
+                raise JobWatcherError(f"허용되지 않은 action입니다: {action}")
+        except Exception as exc:
+            self.store.mark(request_id, "failed", action)
+            res = JobResult(
+                request_id=request_id,
+                action=action,
+                status="failed",
+                started_at=started,
+                finished_at=_utc_now(),
+                error_code="execution_failed",
+                error=str(exc),
+                source=source,
+            )
+            self._write_record(res, stem_hint=stem_hint)
+            return res
+
+        self.store.mark(request_id, "done", action)
+        res = JobResult(
+            request_id=request_id,
+            action=action,
+            status="done",
+            started_at=started,
+            finished_at=_utc_now(),
+            result=out,
+            source=source,
+        )
+        self._write_record(res, stem_hint=stem_hint)
+        return res
+
+    def poll_once(self) -> list[JobResult]:
+        """inbox/*.json 파일을 스캔해 1회 처리하고 원본을 제거한 뒤 done/ 또는 failed/에 기록한다."""
+        if self.jobs_dir is None:
+            return []
+        self.ensure_dirs()
+        results: list[JobResult] = []
+        for path in sorted(self.inbox_dir.glob("*.json")):
+            if not path.is_file():
+                continue
+            started = _utc_now()
+            try:
+                raw_text = path.read_text(encoding="utf-8")
+                parsed = json.loads(raw_text)
+            except Exception as exc:
+                res = JobResult(
+                    request_id="",
+                    action="",
+                    status="failed",
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    error_code="invalid_json",
+                    error=f"잘못된 JSON 파일({path.name}): {exc}",
+                    source="inbox",
+                )
+                self._write_record(res, stem_hint=path.stem)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                results.append(res)
+                continue
+
+            res = self.execute_job_dict(parsed, source="inbox", stem_hint=path.stem)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("[JobWatcher] inbox 파일 삭제 실패: %s", path.name)
+            results.append(res)
+        return results
+
+    def recent_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        """done/ 및 failed/에 기록된 최근 원격 작업 로그를 최신순으로 반환한다."""
+        cap = max(1, min(200, int(limit)))
+        entries: list[tuple[float, dict[str, Any]]] = []
+        for folder in (self.done_dir, self.failed_dir):
+            if not folder.exists():
+                continue
+            for fp in folder.glob("*.json"):
+                try:
+                    mtime = fp.stat().st_mtime
+                    data = json.loads(fp.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        data.setdefault("file", fp.name)
+                        entries.append((mtime, data))
+                except Exception:
+                    continue
+        entries.sort(key=lambda item: (str(item[1].get("finished_at", "")), item[0]), reverse=True)
+        return [item[1] for item in entries[:cap]]
