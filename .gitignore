@@ -1,0 +1,44 @@
+# Credentials & OAuth tokens (NEVER commit)
+client_secrets.json
+token.json
+*.pem
+*.key
+.env
+.env.*
+
+# Local runtime config (copy from config/*.example.json)
+config/agent.json
+config/persona.aki.json
+
+# Runtime state & outputs
+memory/*.json
+memory/*.jsonl
+memory/*.md
+!memory/.gitkeep
+outputs/audio/*
+!outputs/audio/.gitkeep
+outputs/video/*
+!outputs/video/.gitkeep
+outputs/ledger/*.json
+!outputs/ledger/.gitkeep
+workspace/*
+!workspace/.gitkeep
+!workspace/README.txt
+pending_actions.json
+upload_ledger.json
+api_usage.json
+
+# Python / venv / caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+*.log
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store

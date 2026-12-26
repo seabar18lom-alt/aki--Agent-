@@ -1,0 +1,20 @@
+# aki-agent v0.4.0 lightweight dependencies (no heavy CUDA/PyTorch)
+# Python 3.11+ recommended (Windows 11 Pro)
+
+# TTS fallback (lightweight, zero GPU VRAM; pinned to avoid 403 issue in 7.0.0)
+edge-tts==7.4.2
+
+# HTTP client (Ollama local API, GPT-SoVITS server, optional fallback API)
+requests>=2.31.0,<3.0.0
+
+# YouTube Data API v3 & OAuth 2.0
+google-api-python-client>=2.120.0,<3.0.0
+google-auth>=2.29.0,<3.0.0
+google-auth-oauthlib>=1.2.0,<2.0.0
+
+# Testing (optional for dev)
+pytest>=8.0.0,<9.0.0
+
+# Tray UI & Windows .exe build (install via build_exe.bat or manually on Windows)
+# PySide6>=6.6
+# pyinstaller>=6.6

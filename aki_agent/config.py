@@ -1,0 +1,388 @@
+"""설정 로드 및 경로 검증 모듈."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_EXPECTED_CHANNEL_ID = "UC0ddYeG_lC9uwZ_mRhClB-g"
+DEFAULT_SIZE = "가로 FHD · 1920×1080"
+DEFAULT_SCOPES = (
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
+)
+
+
+class ConfigError(ValueError):
+    """설정 누락 또는 검증 실패 예외."""
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def resolve_path(raw: str | Path, base_dir: Path) -> Path:
+    path = Path(os.path.expanduser(str(raw)))
+    if path.is_absolute():
+        return path.resolve()
+    return (base_dir / path).resolve()
+
+
+@dataclass(slots=True)
+class AgentConfig:
+    base_dir: Path
+    raw: dict[str, Any]
+    persona: dict[str, Any] = field(default_factory=dict)
+    migrations: list[str] = field(default_factory=list)
+
+    @property
+    def agent_name(self) -> str:
+        return str(self.raw.get("agent_name", "aki-agent"))
+
+    @property
+    def version(self) -> str:
+        return str(self.raw.get("version", "0.4.2"))
+
+    @property
+    def paths(self) -> dict[str, Any]:
+        return self.raw.get("paths", {})
+
+    @property
+    def brain(self) -> dict[str, Any]:
+        return self.raw.get("brain", {})
+
+    @property
+    def voice(self) -> dict[str, Any]:
+        return self.raw.get("voice", {})
+
+    @property
+    def video(self) -> dict[str, Any]:
+        return self.raw.get("video", {})
+
+    @property
+    def automation(self) -> dict[str, Any]:
+        return self.raw.get("automation", {})
+
+    @property
+    def updater(self) -> dict[str, Any]:
+        return self.raw.get("updater", {})
+
+    @property
+    def youtube(self) -> dict[str, Any]:
+        return self.raw.get("youtube", {})
+
+    @property
+    def file_access(self) -> dict[str, Any]:
+        return self.raw.get("file_access", {})
+
+    @property
+    def cmd_access(self) -> dict[str, Any]:
+        return self.raw.get("cmd_access", {})
+
+    def path(self, key: str, default: str) -> Path:
+        return resolve_path(self.paths.get(key, default), self.base_dir)
+
+    @property
+    def memory_dir(self) -> Path:
+        return self.path("memory_dir", "memory")
+
+    @property
+    def watch_dir(self) -> Path:
+        return self.path("watch_dir", "inputs/songs")
+
+    @property
+    def audio_output_dir(self) -> Path:
+        return self.path("audio_output_dir", "outputs/audio")
+
+    @property
+    def video_output_dir(self) -> Path:
+        return self.path("video_output_dir", "outputs/video")
+
+    @property
+    def ledger_file(self) -> Path:
+        return self.path("ledger_file", "outputs/ledger/upload_ledger.json")
+
+    @property
+    def processed_sources_file(self) -> Path:
+        return self.path("processed_sources_file", "outputs/ledger/processed_sources.json")
+
+    @property
+    def pending_actions_file(self) -> Path:
+        return self.path("pending_actions_file", "pending_actions.json")
+
+    @property
+    def api_usage_file(self) -> Path:
+        return self.path("api_usage_file", "api_usage.json")
+
+    @property
+    def video_repo_path(self) -> Path:
+        return resolve_path(self.video.get("repo_path", "../audio-video-program-"), self.base_dir)
+
+    @property
+    def client_secrets_file(self) -> Path:
+        return resolve_path(self.youtube.get("client_secrets_file", "client_secrets.json"), self.base_dir)
+
+    @property
+    def token_file(self) -> Path:
+        return resolve_path(self.youtube.get("token_file", "token.json"), self.base_dir)
+
+    def ensure_runtime_dirs(self) -> None:
+        for folder in (
+            self.memory_dir,
+            self.watch_dir,
+            self.audio_output_dir,
+            self.video_output_dir,
+            self.ledger_file.parent,
+            self.processed_sources_file.parent,
+            self.pending_actions_file.parent,
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+
+
+def validate_config(cfg: AgentConfig) -> list[str]:
+    """필수 안전 규칙 및 설정 값 검증. 오류가 있으면 ConfigError를 발생시킨다."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    yt = cfg.youtube
+    channel_id = str(yt.get("expected_channel_id", "")).strip()
+    if not channel_id:
+        errors.append("youtube.expected_channel_id가 비어 있습니다.")
+
+    privacy = str(yt.get("default_privacy_status", "private")).strip().lower()
+    if privacy not in ("private", "unlisted", "public"):
+        errors.append(f"유효하지 않은 youtube.default_privacy_status: {privacy}")
+    elif privacy != "private":
+        warnings.append(f"보안 권장: 기본 업로드 공개 상태가 '{privacy}'입니다. 'private' 유지를 권장합니다.")
+
+    if bool(yt.get("default_made_for_kids", False)):
+        errors.append("안전 정책 위반: youtube.default_made_for_kids는 false여야 합니다.")
+
+    if not bool(yt.get("require_approval", True)):
+        errors.append("안전 정책 위반: youtube.require_approval은 true여야 합니다.")
+
+    fb = cfg.brain.get("fallback_api", {})
+    limit = fb.get("daily_cost_limit_usd", 0.5)
+    try:
+        limit_val = float(limit)
+        if limit_val < 0:
+            errors.append("brain.fallback_api.daily_cost_limit_usd는 0 이상이어야 합니다.")
+    except (TypeError, ValueError):
+        errors.append("brain.fallback_api.daily_cost_limit_usd는 숫자여야 합니다.")
+
+    hybrid = cfg.brain.get("hybrid", {})
+    if isinstance(hybrid, dict):
+        for key in ("min_chars", "keyword_min_chars", "multi_step_min_lines", "multi_question_min_count"):
+            if key in hybrid:
+                try:
+                    if int(hybrid[key]) < 0:
+                        errors.append(f"brain.hybrid.{key}는 0 이상의 정수여야 합니다.")
+                except (TypeError, ValueError):
+                    errors.append(f"brain.hybrid.{key}는 정수여야 합니다.")
+        if "keywords" in hybrid and not isinstance(hybrid["keywords"], list):
+            errors.append("brain.hybrid.keywords는 문자열 배열이어야 합니다.")
+
+    file_cfg = cfg.raw.get("file_access", {})
+    if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
+        roots = file_cfg.get("allowed_roots", ["workspace"])
+        if isinstance(roots, str):
+            roots = [roots]
+        if not isinstance(roots, list) or not roots:
+            errors.append("file_access.allowed_roots는 비어 있지 않은 문자열 배열이어야 합니다.")
+        else:
+            for root in roots:
+                s = str(root or "").strip()
+                if not s:
+                    errors.append("file_access.allowed_roots에 빈 경로가 있습니다.")
+                    continue
+                normalized = s.replace("/", "\\").strip("\\").lower()
+                if normalized in ("", ".") or (
+                    len(normalized) == 2 and normalized[1] == ":" and normalized[0].isalpha()
+                ):
+                    errors.append(
+                        f"file_access.allowed_roots에 드라이브/파일시스템 루트 전체는 지정할 수 없습니다: {root}"
+                    )
+
+    if cfg.persona and not cfg.persona.get("confirmed_only", True):
+        warnings.append("persona 설정에 confirmed_only=false가 감지되었습니다. 미확정 제안이 섞이지 않도록 확인하세요.")
+
+    if not cfg.video_repo_path.exists():
+        warnings.append(f"audio-video-program- 경로가 아직 존재하지 않습니다: {cfg.video_repo_path}")
+
+    if errors:
+        raise ConfigError("; ".join(errors))
+    return warnings
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"JSON 파싱 실패 ({path}): {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"JSON 최상위 구조가 객체(dict)여야 합니다: {path}")
+    return data
+
+
+# v0.2.1 예시 설정의 기본값 — v0.2.x 사용자 agent.json을 덮어쓰기만 해도 v0.3 기능이 켜지도록
+# "예전 기본값 그대로"인 항목만 v0.3 기본값으로 자동 이전한다(사용자가 직접 바꾼 값은 유지).
+_LEGACY_V021_DEFAULTS: dict[tuple[str, ...], Any] = {
+    ("brain", "ollama_model"): "qwen2.5:7b-instruct",
+    ("brain", "fallback_api", "enabled"): False,
+    ("brain", "fallback_api", "provider"): "openai_compatible",
+    ("brain", "fallback_api", "base_url"): "https://api.openai.com/v1",
+    ("brain", "fallback_api", "model"): "gpt-4o-mini",
+    ("brain", "fallback_api", "api_key_env"): "AKI_FALLBACK_API_KEY",
+    ("brain", "fallback_api", "estimated_cost_per_1k_input_usd"): 0.00015,
+    ("brain", "fallback_api", "estimated_cost_per_1k_output_usd"): 0.0006,
+    ("voice", "provider"): "edge_tts",
+}
+
+
+def _parse_version(raw: Any) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in str(raw or "0").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    return tuple(nums) or (0,)
+
+
+def _get_nested(data: dict[str, Any], path: tuple[str, ...]) -> Any:
+    cur: Any = data
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
+def _set_nested(data: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
+    cur = data
+    for key in path[:-1]:
+        nxt = cur.get(key)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[key] = nxt
+        cur = nxt
+    cur[path[-1]] = value
+
+
+_LEGACY_V030_DEFAULTS: dict[tuple[str, ...], Any] = {
+    ("voice", "gpt_sovits", "text_split_method"): "cut5",
+    ("voice", "gpt_sovits", "prompt_text"): "안녕하세요 오늘도 좋은 아침이에요 지금 시각은 아침 여덟 시 십 분입니다",
+    ("voice", "gpt_sovits", "extra_params"): {},
+}
+
+
+def _apply_v04_migrations(
+    merged: dict[str, Any],
+    user_data: dict[str, Any],
+    example_data: dict[str, Any],
+) -> list[str]:
+    """v0.3.x 기본값 그대로인 확정 변경 항목(cut5->cut1, prompt_text, temperature=1)만 v0.4로 안전 이전한다."""
+    if _parse_version(user_data.get("version", "0.0.0")) >= (0, 4, 0):
+        return []
+    migrated: list[str] = []
+    for path, old_default in _LEGACY_V030_DEFAULTS.items():
+        if _get_nested(user_data, path) != old_default:
+            continue
+        new_default = _get_nested(example_data, path)
+        if new_default is None or new_default == old_default:
+            continue
+        _set_nested(merged, path, new_default)
+        migrated.append(".".join(path))
+    return migrated
+
+
+def _apply_v03_migrations(
+    merged: dict[str, Any],
+    user_data: dict[str, Any],
+    example_data: dict[str, Any],
+) -> list[str]:
+    """v0.2.x 사용자 설정을 v0.3 기본값으로 안전하게 이전한다. 이전한 항목 경로 목록을 반환."""
+    if _parse_version(user_data.get("version", "0.0.0")) >= (0, 3, 0):
+        return []
+    migrated: list[str] = []
+    for path, old_default in _LEGACY_V021_DEFAULTS.items():
+        if _get_nested(user_data, path) != old_default:
+            continue
+        new_default = _get_nested(example_data, path)
+        if new_default is None or new_default == old_default:
+            continue
+        _set_nested(merged, path, new_default)
+        migrated.append(".".join(path))
+    return migrated
+
+
+def load_config(
+    base_dir: str | Path | None = None,
+    config_path: str | Path | None = None,
+    persona_path: str | Path | None = None,
+    ensure_dirs: bool = False,
+) -> AgentConfig:
+    """config/agent.json (없으면 agent.example.json)과 persona 설정을 로드·검증한다."""
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+
+    example_path = root / "config" / "agent.example.json"
+    base_data: dict[str, Any] = _read_json(example_path) if example_path.exists() else {}
+
+    chosen_cfg: Path | None
+    if config_path is not None:
+        chosen_cfg = resolve_path(config_path, root)
+        if not chosen_cfg.exists():
+            raise ConfigError(f"지정한 설정 파일을 찾을 수 없습니다: {chosen_cfg}")
+    else:
+        local_cfg = root / "config" / "agent.json"
+        chosen_cfg = local_cfg if local_cfg.exists() else None
+
+    if chosen_cfg is not None:
+        user_data = _read_json(chosen_cfg)
+        merged = _deep_merge(base_data, user_data)
+        migrations = _apply_v03_migrations(merged, user_data, base_data) + _apply_v04_migrations(merged, user_data, base_data)
+    else:
+        merged = dict(base_data)
+        migrations = []
+
+    yt = merged.setdefault("youtube", {})
+    yt.setdefault("expected_channel_id", DEFAULT_EXPECTED_CHANNEL_ID)
+    yt.setdefault("default_privacy_status", "private")
+    yt.setdefault("default_made_for_kids", False)
+    yt.setdefault("require_approval", True)
+    yt.setdefault("scopes", list(DEFAULT_SCOPES))
+
+    video = merged.setdefault("video", {})
+    video.setdefault("cli_module", "lyricsync.cli")
+    video.setdefault("default_encoder", "auto")
+    video.setdefault("default_size", DEFAULT_SIZE)
+
+    persona_data: dict[str, Any] = {}
+    if persona_path is not None:
+        p_path = resolve_path(persona_path, root)
+        if not p_path.exists():
+            raise ConfigError(f"지정한 페르소나 파일을 찾을 수 없습니다: {p_path}")
+        persona_data = _read_json(p_path)
+    else:
+        cfg_persona = resolve_path(
+            merged.get("paths", {}).get("persona_file", "config/persona.aki.json"),
+            root,
+        )
+        example_persona = root / "config" / "persona.aki.example.json"
+        if cfg_persona.exists():
+            persona_data = _read_json(cfg_persona)
+        elif example_persona.exists():
+            persona_data = _read_json(example_persona)
+
+    cfg = AgentConfig(base_dir=root, raw=merged, persona=persona_data, migrations=migrations)
+    validate_config(cfg)
+    if ensure_dirs:
+        cfg.ensure_runtime_dirs()
+    return cfg

@@ -1,0 +1,616 @@
+"""aki-agent v0.3.0 통합 대화형 CLI 및 서브커맨드 진입점."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from aki_agent.approval import ApprovalQueue
+from aki_agent.automation import AutomationLoop, ProcessedSourceStore
+from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
+from aki_agent.cmd_worker import CmdBlockedError, CmdWorker
+from aki_agent.config import AgentConfig, load_config
+from aki_agent.file_worker import FileWorker
+from aki_agent.video_worker import RenderRequest, VideoWorker
+from aki_agent.voice import VoiceEngine
+from aki_agent.youtube_worker import UploadLedger, YouTubeSafetyError, YouTubeWorker
+
+
+def build_components(cfg: AgentConfig):
+    cfg.ensure_runtime_dirs()
+    memory = LocalMemory(
+        memory_dir=cfg.memory_dir,
+        max_history=int(cfg.brain.get("max_history_messages", 20)),
+        auto_summarize_after=int(cfg.brain.get("auto_summarize_after", 16)),
+    )
+    fb_limit = float(cfg.brain.get("fallback_api", {}).get("daily_cost_limit_usd", 0.5))
+    cost_tracker = DailyCostTracker(cfg.api_usage_file, fb_limit)
+    brain = Brain(cfg.brain, cfg.persona, memory, cost_tracker)
+    voice = VoiceEngine(cfg.voice, cfg.audio_output_dir, base_dir=cfg.base_dir)
+    video = VideoWorker(cfg.video, cfg.video_repo_path)
+    approvals = ApprovalQueue(cfg.pending_actions_file)
+    ledger = UploadLedger(cfg.ledger_file)
+    youtube = YouTubeWorker(
+        yt_cfg=cfg.youtube,
+        ledger=ledger,
+        approval_queue=approvals,
+        client_secrets_file=cfg.client_secrets_file,
+        token_file=cfg.token_file,
+    )
+    file_worker = FileWorker(cfg.file_access, cfg.base_dir, approval_queue=approvals)
+    cmd_worker = CmdWorker(cfg.cmd_access, cfg.base_dir, file_worker, approval_queue=approvals)
+    return brain, voice, video, approvals, ledger, youtube, file_worker, cmd_worker
+
+
+def _resolve_opt(value: str | None) -> Path | None:
+    if not value:
+        return None
+    return Path(value).expanduser().resolve()
+
+
+def _format_route(reply) -> str:
+    flags = []
+    if getattr(reply, "escalated", False):
+        flags.append("외부 API 에스컬레이션")
+    if getattr(reply, "used_fallback", False):
+        flags.append("폴백")
+    flag_text = f", {', '.join(flags)}" if flags else ""
+    reason = getattr(reply, "routing_reason", "")
+    return f"[두뇌] {reply.provider}/{reply.model}{flag_text}" + (f" ({reason})" if reason else "")
+
+
+def cmd_chat(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    brain, voice, *_ = build_components(cfg)
+    speak_enabled = bool(args.speak)
+    if args.message:
+        reply = brain.chat(args.message)
+        print(f"아키> {reply.text}")
+        print(_format_route(reply))
+        if speak_enabled:
+            res = voice.speak(reply.text, play=True)
+            print(
+                f"[음성] {res.output_path} ({res.adapter_name}, fallback={res.used_fallback}, 재생={res.played})"
+            )
+            if res.detail:
+                print(f"[상세] {res.detail}")
+        return 0
+
+    mode_label = "음성 출력 ON" if speak_enabled else "음성 출력 OFF"
+    print(f"대화 모드를 시작합니다 ({mode_label}, 텍스트 입력 / STT 마이크 입력은 선택·스캐폴딩).")
+    print("종료하려면 'exit' 또는 'quit'을 입력하세요.")
+    while True:
+        try:
+            user_input = input("나> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if user_input.lower() in ("exit", "quit", "종료"):
+            break
+        if not user_input:
+            continue
+        try:
+            reply = brain.chat(user_input)
+            print(f"아키> {reply.text}")
+            if reply.provider != "ollama" or reply.escalated:
+                print(_format_route(reply))
+            if speak_enabled:
+                res = voice.speak(reply.text, play=True)
+                print(f"[음성] {res.output_path} ({res.adapter_name}, 재생={res.played})")
+                if res.detail:
+                    print(f"[상세] {res.detail}")
+        except Exception as exc:
+            print(f"[오류] {exc}")
+    return 0
+
+
+def cmd_tts(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    _, voice, *_ = build_components(cfg)
+    out = _resolve_opt(args.output)
+    play_flag = True if args.play else None
+    res = voice.speak(args.text, output_path=out, play=play_flag)
+    print(f"[완료] 파일: {res.output_path}")
+    print(f"[어댑터] {res.adapter_name} / fallback={res.used_fallback} / 재생={res.played}")
+    if res.detail:
+        print(f"[상세] {res.detail}")
+    return 0
+
+
+def cmd_video(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    _, _, video, *_ = build_components(cfg)
+    req = RenderRequest(
+        audio_path=Path(args.audio).expanduser().resolve(),
+        output_path=Path(args.output).expanduser().resolve(),
+        lyrics_path=_resolve_opt(args.lyrics),
+        background_path=_resolve_opt(args.background),
+        size=args.size or str(cfg.video.get("default_size", "가로 FHD · 1920×1080")),
+        encoder=args.encoder or str(cfg.video.get("default_encoder", "auto")),
+        title=args.title,
+        artist=args.artist,
+        template=args.template,
+        color_theme=args.color_theme,
+        dim=args.dim,
+        accent=args.accent,
+        lyrics_offset=args.lyrics_offset,
+        preview_path=_resolve_opt(args.preview),
+        preview_time=args.preview_time,
+        dry_run=bool(args.dry_run),
+        json_output=bool(args.dry_run),
+    )
+    if args.dry_run:
+        parsed = video.dry_run_validate(req)
+        print(json.dumps(parsed, ensure_ascii=False, indent=2))
+        return 0
+    if req.preview_path is not None:
+        video.render(req, verify_probe=False)
+        print(f"[대표 프레임 1장 미리보기 저장] {req.preview_path}")
+        return 0
+    probe = video.render(req, verify_probe=True)
+    if probe:
+        print(
+            f"[렌더 완료] {probe.path} | {probe.width}x{probe.height} | "
+            f"{probe.duration_sec:.1f}초 | {probe.video_codec}/{probe.audio_codec} | {probe.size_bytes:,} bytes"
+        )
+    return 0
+
+
+def _execute_pending_action(item, approvals: ApprovalQueue, youtube: YouTubeWorker, file_worker: FileWorker, cmd_worker: CmdWorker):
+    """승인된 작업 유형별 실행. 실행 결과 dict를 반환한다."""
+    if item.action_type == "youtube_upload":
+        return youtube.execute_approved_upload(item.action_id).execution_result
+    if item.action_type == "youtube_reply_comment":
+        return youtube.execute_approved_reply(item.action_id).execution_result
+    if item.action_type == "file_overwrite":
+        return approvals.execute_approved(item.action_id, file_worker.execute_approved_overwrite).execution_result
+    if item.action_type == "file_delete":
+        return approvals.execute_approved(item.action_id, file_worker.execute_approved_delete).execution_result
+    if item.action_type == "cmd_execute":
+        return approvals.execute_approved(item.action_id, cmd_worker.execute_approved).execution_result
+    raise RuntimeError(f"알 수 없는 작업 유형: {item.action_type}")
+
+
+def cmd_approvals(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    _, _, _, approvals, _, youtube, file_worker, cmd_worker = build_components(cfg)
+    sub = args.action
+    if sub == "list":
+        items = approvals.list_actions(status=args.status)
+        if not items:
+            print("승인 대기/기록 항목이 없습니다.")
+            return 0
+        for item in items:
+            print(f"- [{item.status}] {item.action_id} | {item.action_type} | {item.summary}")
+        return 0
+    if sub == "approve":
+        item = approvals.approve(args.id, note=args.note or "")
+        print(f"[승인됨] {item.action_id}: {item.summary}")
+        if args.execute:
+            try:
+                result = _execute_pending_action(item, approvals, youtube, file_worker, cmd_worker)
+            except Exception as exc:
+                print(f"[실행 오류] {exc}")
+                return 1
+            print(f"[실행 완료] {item.action_id} -> {json.dumps(result, ensure_ascii=False)}")
+        return 0
+    if sub == "reject":
+        item = approvals.reject(args.id, note=args.note or "")
+        print(f"[거부됨] {item.action_id}: {item.summary}")
+        return 0
+    if sub == "execute":
+        item = approvals.get(args.id)
+        try:
+            result = _execute_pending_action(item, approvals, youtube, file_worker, cmd_worker)
+        except Exception as exc:
+            print(f"[실행 오류] {exc}")
+            return 1
+        print(f"[실행 완료] {item.action_id} -> {json.dumps(result, ensure_ascii=False)}")
+        return 0
+    return 1
+
+
+def cmd_file(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    *_, file_worker, _cmd_worker = build_components(cfg)
+    sub = args.file_action
+    try:
+        if sub == "list":
+            entries = file_worker.list_dir(args.path or ".", include_hidden=bool(args.all))
+            if not entries:
+                print("(폴더가 비어 있습니다)")
+                return 0
+            for e in entries:
+                kind = "DIR " if e["type"] == "dir" else "FILE"
+                print(f"{kind} {e['size']:>10,}  {e['modified']}  {e['name']}")
+            return 0
+        if sub == "read":
+            res = file_worker.read_text(args.path, max_bytes=args.max_bytes)
+            print(f"[파일] {res.path} ({res.size_bytes:,} bytes, {res.encoding})")
+            print("-" * 50)
+            print(res.text)
+            return 0
+        if sub == "search":
+            hits = file_worker.search_text(args.query, root=args.root, max_results=args.max_results)
+            if not hits:
+                print("검색 결과가 없습니다.")
+                return 0
+            for h in hits:
+                print(f"{h.path}:{h.line_no}: {h.line}")
+            return 0
+        if sub == "write":
+            content = args.text
+            if content is None and args.from_file:
+                content = file_worker.read_text(args.from_file).text
+            if content is None:
+                print("[오류] --text 또는 --from-file로 쓸 내용을 지정하세요.")
+                return 1
+            overwrite = True if args.overwrite else None
+            res = file_worker.write_text(args.path, content, overwrite=overwrite)
+            print(f"[{res.status}] {res.path} ({res.bytes_written:,} bytes) {res.message}")
+            if res.action_id:
+                print(f"[승인 대기] ID={res.action_id} → run.bat approvals approve {res.action_id} --execute")
+            return 0
+        if sub == "delete":
+            res = file_worker.delete(args.path)
+            print(f"[{res.status}] {res.path} {res.message}")
+            if res.action_id:
+                print(f"[승인 대기] ID={res.action_id} → run.bat approvals approve {res.action_id} --execute")
+            return 0
+    except Exception as exc:
+        print(f"[파일 오류] {exc}")
+        return 1
+    return 1
+
+
+def print_cmd_result(result) -> None:
+    if result.status == "needs_approval":
+        print(f"[승인 대기] ID={result.action_id} | {result.command} | 사유: {result.reason}")
+        print(f"→ 실행하려면: run.bat approvals approve {result.action_id} --execute")
+        return
+    print(f"[명령 {result.status}] {result.command} (cwd={result.cwd}, exit={result.exit_code})")
+    if result.stdout:
+        print("--- stdout ---")
+        print(result.stdout.rstrip())
+    if result.stderr:
+        print("--- stderr ---")
+        print(result.stderr.rstrip())
+    if result.reason:
+        print(f"[상세] {result.reason}")
+
+
+def cmd_cmd(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    *_, _file_worker, cmd_worker = build_components(cfg)
+    try:
+        result = cmd_worker.run(args.cmdline, cwd=args.cwd, timeout_sec=args.timeout)
+    except CmdBlockedError as exc:
+        print(f"[차단] {exc}")
+        return 2
+    except Exception as exc:
+        print(f"[명령 오류] {exc}")
+        return 1
+    print_cmd_result(result)
+    return 0
+
+
+def cmd_youtube(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    _, _, _, _, ledger, youtube, *_ = build_components(cfg)
+    sub = args.yt_action
+    try:
+        if sub == "queue-upload":
+            tags = [t.strip() for t in (args.tags or "").split(",") if t.strip()]
+            action = youtube.queue_upload(
+                video_path=Path(args.file),
+                title=args.title,
+                description=args.description,
+                tags=tags,
+                privacy_status=args.privacy,
+            )
+            print(f"[승인 대기 등록] ID={action.action_id} | {action.summary}")
+            print("실제 업로드하려면 approvals approve <ID> --execute 를 실행하세요.")
+            return 0
+        if sub == "comments":
+            comments = youtube.fetch_comments(args.video_id, max_results=args.max_results)
+            if not comments:
+                print("조회된 댓글이 없습니다.")
+                return 0
+            for c in comments:
+                print(f"- ({c.comment_id}) {c.author}: {c.text}")
+            return 0
+        if sub == "queue-reply":
+            action = youtube.queue_comment_reply(args.comment_id, args.text)
+            print(f"[승인 대기 등록] ID={action.action_id} | {action.summary}")
+            return 0
+        if sub == "ledger":
+            rows = ledger.list_uploads()
+            if not rows:
+                print("업로드 원장이 비어 있습니다.")
+                return 0
+            for r in rows:
+                print(f"- {r['uploaded_at']} | {r['video_id']} | {r['privacy_status']} | {r['title']}")
+            return 0
+    except YouTubeSafetyError as exc:
+        print(f"[YouTube 오류] {exc}")
+        return 1
+    return 1
+
+
+def cmd_automation(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    brain, voice, video, _, _, youtube, *_ = build_components(cfg)
+    store = ProcessedSourceStore(cfg.processed_sources_file)
+    loop = AutomationLoop(
+        watch_dir=cfg.watch_dir,
+        video_output_dir=cfg.video_output_dir,
+        video_worker=video,
+        youtube_worker=youtube,
+        brain=brain,
+        voice=voice,
+        store=store,
+        auto_cfg=cfg.automation,
+    )
+    if args.command == "run-once":
+        report = loop.run_once(check_comments=not args.skip_comments)
+        print(
+            f"[1회 실행 완료] 렌더+승인대기 {len(report.rendered_and_queued)}건 / "
+            f"댓글답글대기 {len(report.comment_replies_queued)}건 / 오류 {len(report.errors)}건"
+        )
+        for err in report.errors:
+            print(f"- [오류] {err}")
+        return 0 if not report.errors else 1
+    if args.command == "watch":
+        loop.watch(poll_interval_sec=args.interval)
+        return 0
+    return 1
+
+
+def _interactive_file(cfg: AgentConfig) -> None:
+    print("파일 작업 형식: list [경로] | read <경로> | search <검색어> | write <경로> <내용> | delete <경로>")
+    line = input("파일> ").strip()
+    if not line:
+        return
+    parts = line.split(" ", 2)
+    action = parts[0].lower()
+    try:
+        if action == "list":
+            ns = argparse.Namespace(file_action="list", path=(parts[1] if len(parts) > 1 else "."), all=False)
+        elif action == "read":
+            ns = argparse.Namespace(file_action="read", path=parts[1], max_bytes=None)
+        elif action == "search":
+            ns = argparse.Namespace(file_action="search", query=parts[1], root=None, max_results=None)
+        elif action == "write":
+            if len(parts) < 3:
+                print("형식: write <경로> <내용>")
+                return
+            ns = argparse.Namespace(file_action="write", path=parts[1], text=parts[2], from_file=None, overwrite=False)
+        elif action == "delete":
+            ns = argparse.Namespace(file_action="delete", path=parts[1])
+        else:
+            print("알 수 없는 파일 작업입니다.")
+            return
+        cmd_file(ns, cfg)
+    except Exception as exc:
+        print(f"[파일 오류] {exc}")
+
+
+def _interactive_cmd(cfg: AgentConfig) -> None:
+    command = input("명령 (안전 목록은 즉시, 나머지는 승인 대기)> ").strip()
+    if not command:
+        return
+    ns = argparse.Namespace(cmdline=command, cwd=None, timeout=None)
+    cmd_cmd(ns, cfg)
+
+
+def interactive_menu(cfg: AgentConfig) -> int:
+    while True:
+        print("\n=== aki-agent v0.3.0 (로컬 보이스·하이브리드·파일/명령 보조) ===")
+        print("1. 대화하기 (로컬 Ollama 기본 + 복합 요청 시 외부 API, 음성 출력 선택 가능)")
+        print("2. 음성 테스트 (GPT-SoVITS 우선 → 서버 꺼짐 시 edge-tts 자동 폴백)")
+        print("3. 영상 렌더 (dry-run / 대표 프레임 1장 미리보기 / render)")
+        print("4. 승인 대기 목록 확인")
+        print("5. YouTube 업로드 원장 보기")
+        print("6. 환경 점검 (check_env.py)")
+        print("7. 자동화 1회 실행 (소스 폴더 -> 렌더 -> 승인 큐 -> 댓글 초안)")
+        print("8. 로컬 파일 작업 (workspace 목록·읽기·검색·쓰기·삭제)")
+        print("9. 명령 실행 (안전 목록 즉시 실행 / 그 외 승인 대기)")
+        print("0. 종료")
+        try:
+            choice = input("선택> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+
+        if choice == "0":
+            return 0
+        if choice == "1":
+            ans = input("응답을 음성으로 재생할까요? (y/N)> ").strip().lower()
+            ns = argparse.Namespace(message=None, speak=(ans == "y"))
+            cmd_chat(ns, cfg)
+        elif choice == "2":
+            text = input("읽을 문장> ").strip() or "안녕하세요, 아키 음성 테스트입니다."
+            ans = input("바로 재생할까요? (Y/n)> ").strip().lower()
+            ns = argparse.Namespace(text=text, output=None, play=(ans != "n"))
+            cmd_tts(ns, cfg)
+        elif choice == "3":
+            audio = input("오디오 경로> ").strip()
+            output = input("출력 MP4 경로> ").strip()
+            if not audio or not output:
+                print("[안내] 오디오/출력 경로가 필요합니다.")
+                continue
+            mode = input("모드 (dry-run/preview/render) [dry-run]> ").strip().lower() or "dry-run"
+            preview_path = None
+            preview_time = None
+            if mode == "preview":
+                preview_path = input("대표 프레임 PNG 저장 경로 [outputs/video/preview.png]> ").strip() or "outputs/video/preview.png"
+                t_raw = input("추출 시각(초) [선택, 엔터=기본]> ").strip()
+                preview_time = float(t_raw) if t_raw else None
+            title = input("곡 제목 [선택]> ").strip() or None
+            artist = input("아티스트 [선택]> ").strip() or None
+            ns = argparse.Namespace(
+                audio=audio,
+                output=output,
+                lyrics=None,
+                background=None,
+                size=None,
+                encoder="auto",
+                title=title,
+                artist=artist,
+                template=None,
+                color_theme=None,
+                dim=None,
+                accent=None,
+                lyrics_offset=None,
+                preview=preview_path,
+                preview_time=preview_time,
+                dry_run=(mode == "dry-run"),
+            )
+            try:
+                cmd_video(ns, cfg)
+            except Exception as exc:
+                print(f"[오류] {exc}")
+        elif choice == "4":
+            ns = argparse.Namespace(action="list", status=None)
+            cmd_approvals(ns, cfg)
+        elif choice == "5":
+            ns = argparse.Namespace(yt_action="ledger")
+            cmd_youtube(ns, cfg)
+        elif choice == "6":
+            import subprocess
+
+            subprocess.run([sys.executable, str(cfg.base_dir / "check_env.py")], check=False)
+        elif choice == "7":
+            ns = argparse.Namespace(command="run-once", skip_comments=False)
+            cmd_automation(ns, cfg)
+        elif choice == "8":
+            _interactive_file(cfg)
+        elif choice == "9":
+            _interactive_cmd(cfg)
+        else:
+            print("올바른 번호를 선택해 주세요.")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="aki-agent", description="로컬 보이스·하이브리드 개인용 작업 에이전트 v0.3.0")
+    parser.add_argument("--config", default=None, help="사용자 설정 JSON 경로")
+    sub = parser.add_subparsers(dest="command")
+
+    p_chat = sub.add_parser("chat", help="로컬 Ollama와 대화 (복합 요청은 외부 API 에스컬레이션 가능)")
+    p_chat.add_argument("-m", "--message", default=None, help="단발 메시지")
+    p_chat.add_argument("--speak", action="store_true", help="응답을 TTS WAV 저장 후 실제 재생")
+
+    p_tts = sub.add_parser("tts", help="TTS 음성 테스트 및 WAV 저장")
+    p_tts.add_argument("text", help="음성으로 변환할 텍스트")
+    p_tts.add_argument("-o", "--output", default=None, help="출력 파일 경로")
+    p_tts.add_argument("--play", action="store_true", help="로컬 재생 시도")
+
+    p_file = sub.add_parser("file", help="안전한 로컬 파일 작업 (허용 폴더 화이트리스트)")
+    file_sub = p_file.add_subparsers(dest="file_action", required=True)
+    p_fl = file_sub.add_parser("list", help="폴더 목록")
+    p_fl.add_argument("path", nargs="?", default=".")
+    p_fl.add_argument("--all", action="store_true", help="숨김 파일 포함")
+    p_fr = file_sub.add_parser("read", help="텍스트 파일 읽기 (기본 200KB 상한)")
+    p_fr.add_argument("path")
+    p_fr.add_argument("--max-bytes", type=int, default=None)
+    p_fs = file_sub.add_parser("search", help="허용 폴더 내 텍스트 검색")
+    p_fs.add_argument("query")
+    p_fs.add_argument("--root", default=None)
+    p_fs.add_argument("--max-results", type=int, default=None)
+    p_fw = file_sub.add_parser("write", help="새 파일 쓰기 / 기존 파일 덮어쓰기(기본 승인 대기)")
+    p_fw.add_argument("path")
+    p_fw.add_argument("--text", default=None, help="쓸 내용")
+    p_fw.add_argument("--from-file", default=None, help="허용 폴더 안 기존 텍스트 파일 내용으로 쓰기")
+    p_fw.add_argument("--overwrite", action="store_true", help="기존 파일을 승인 없이 명시적으로 덮어쓰기")
+    p_fd = file_sub.add_parser("delete", help="파일 삭제 승인 요청 (allow_delete=true일 때)")
+    p_fd.add_argument("path")
+
+    p_cmd = sub.add_parser("cmd", help="안전한 로컬 명령 실행 (안전 목록 즉시 / 그 외 승인 대기)")
+    p_cmd.add_argument("cmdline", help="실행할 명령 문자열")
+    p_cmd.add_argument("--cwd", default=None, help="작업 디렉터리 (허용 폴더 안만)")
+    p_cmd.add_argument("--timeout", type=float, default=None, help="타임아웃 초 (기본 30)")
+
+    p_vid = sub.add_parser("video", help="audio-video-program- CLI 렌더 래퍼")
+    p_vid.add_argument("--audio", required=True)
+    p_vid.add_argument("--output", required=True)
+    p_vid.add_argument("--lyrics", default=None)
+    p_vid.add_argument("--background", default=None)
+    p_vid.add_argument("--size", default=None)
+    p_vid.add_argument("--encoder", default="auto")
+    p_vid.add_argument("--title", default=None)
+    p_vid.add_argument("--artist", default=None)
+    p_vid.add_argument("--template", default=None)
+    p_vid.add_argument("--color-theme", default=None)
+    p_vid.add_argument("--dim", type=int, default=None, metavar="0-90", help="배경 어둡기 퍼센트 (0~90 정수)")
+    p_vid.add_argument("--accent", default=None)
+    p_vid.add_argument("--lyrics-offset", type=float, default=None)
+    p_vid.add_argument("--preview", default=None, help="대표 프레임 1장 미리보기 PNG 저장 경로")
+    p_vid.add_argument("--preview-time", type=float, default=None, help="대표 프레임 추출 시각(초)")
+    p_vid.add_argument("--dry-run", action="store_true")
+
+    p_app = sub.add_parser("approvals", help="승인 대기 큐 관리")
+    app_sub = p_app.add_subparsers(dest="action", required=True)
+    p_app_list = app_sub.add_parser("list")
+    p_app_list.add_argument("--status", default=None)
+    p_app_ok = app_sub.add_parser("approve")
+    p_app_ok.add_argument("id")
+    p_app_ok.add_argument("--note", default="")
+    p_app_ok.add_argument("--execute", action="store_true")
+    p_app_no = app_sub.add_parser("reject")
+    p_app_no.add_argument("id")
+    p_app_no.add_argument("--note", default="")
+    p_app_ex = app_sub.add_parser("execute")
+    p_app_ex.add_argument("id")
+
+    p_yt = sub.add_parser("youtube", help="YouTube 안전 연동 (승인 게이트 필수)")
+    yt_sub = p_yt.add_subparsers(dest="yt_action", required=True)
+    p_yt_up = yt_sub.add_parser("queue-upload")
+    p_yt_up.add_argument("--file", required=True)
+    p_yt_up.add_argument("--title", required=True)
+    p_yt_up.add_argument("--description", default="")
+    p_yt_up.add_argument("--tags", default="")
+    p_yt_up.add_argument("--privacy", default="private")
+    p_yt_cm = yt_sub.add_parser("comments")
+    p_yt_cm.add_argument("--video-id", required=True)
+    p_yt_cm.add_argument("--max-results", type=int, default=100)
+    p_yt_rp = yt_sub.add_parser("queue-reply")
+    p_yt_rp.add_argument("--comment-id", required=True)
+    p_yt_rp.add_argument("--text", required=True)
+    yt_sub.add_parser("ledger")
+
+    p_once = sub.add_parser("run-once", help="자동화 루프 1회 실행")
+    p_once.add_argument("--skip-comments", action="store_true")
+
+    p_watch = sub.add_parser("watch", help="곡 소스 폴더/댓글 주기 감시")
+    p_watch.add_argument("--interval", type=float, default=None)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cfg = load_config(config_path=args.config, ensure_dirs=True)
+
+    try:
+        if args.command is None:
+            return interactive_menu(cfg)
+        if args.command == "chat":
+            return cmd_chat(args, cfg)
+        if args.command == "tts":
+            return cmd_tts(args, cfg)
+        if args.command == "file":
+            return cmd_file(args, cfg)
+        if args.command == "cmd":
+            return cmd_cmd(args, cfg)
+        if args.command == "video":
+            return cmd_video(args, cfg)
+        if args.command == "approvals":
+            return cmd_approvals(args, cfg)
+        if args.command == "youtube":
+            return cmd_youtube(args, cfg)
+        if args.command in ("run-once", "watch"):
+            return cmd_automation(args, cfg)
+    except Exception as exc:
+        print(f"[오류] {exc}")
+        return 1
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

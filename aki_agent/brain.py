@@ -1,0 +1,516 @@
+"""두뇌 모듈: 로컬 Ollama LLM 기본 호출 + 선택적 API 에스컬레이션/폴백(일일 비용 상한) + 로컬 메모리.
+
+v0.3 하이브리드 라우팅:
+- 평소 잡담·짧은 요청 -> 로컬 Ollama(qwen2.5:7b 기본, 무료)
+- 긴 기획·분석·복잡한 판단(설정 가능한 조건) + 외부 API 키 존재 + 일일 비용 상한 이내
+  -> 외부 API(예: Gemini OpenAI 호환 무료 API, GEMINI_API_KEY)로 에스컬레이션
+- 키가 없거나, 상한 초과이거나, 호출 실패 시 -> 로컬 Ollama로 매끄럽게 유지/폴백
+- 민감 정보 패턴(API 키·토큰·비밀번호·주민번호/카드번호 모양)이 대화에 있으면
+  외부 API로 절대 보내지 않고 로컬 Ollama로 강제 유지한다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+
+logger = logging.getLogger("aki_agent.brain")
+
+DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
+DEFAULT_RESPONSE_STYLE = (
+    "차분하고 친근한 아키의 대화체로, 해요체 존댓말을 써서 핵심부터 자연스럽게 말합니다. "
+    "과한 애교나 이모지·물결 남발은 피하고, 답은 짧고 다정하게 하며 "
+    "다음 행동이 필요하면 한두 문장으로 분명히 짚어 줍니다."
+)
+DEFAULT_COMPLEX_KEYWORDS = (
+    "기획",
+    "분석",
+    "설계",
+    "비교",
+    "검토",
+    "전략",
+    "단계별",
+    "장단점",
+    "이유",
+    "원인",
+    "정리해",
+    "요약해",
+    "계획",
+    "추천",
+    "추론",
+    "코드",
+    "디버깅",
+    "번역",
+    "아이디어",
+    "구체적으로",
+)
+
+# 민감 정보 패턴: 외부 API 전송 직전에 검사한다. 값은 절대 로그에 남기지 않는다.
+SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}")),
+    ("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("google_oauth", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}")),
+    ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{16,}", re.IGNORECASE)),
+    (
+        "secret_assignment",
+        re.compile(
+            r"(?:password|passwd|pwd|secret|token|api[_\s-]?key|access[_\s-]?key|비밀번호|비번|토큰|시크릿)\s*(?:is|=|:|은|는|가)?\s*['\"]?[A-Za-z0-9!@#$%^&*._\-]{6,}",
+            re.IGNORECASE,
+        ),
+    ),
+    ("korean_rrn", re.compile(r"\b\d{6}[- ]?\d{7}\b")),
+    ("card_number", re.compile(r"\b(?:\d{4}[-\s]?){3}\d{1,4}\b")),
+    ("long_digits", re.compile(r"\b\d{13,16}\b")),
+)
+
+
+class BrainError(RuntimeError):
+    """LLM 호출 또는 비용 상한 초과 오류."""
+
+
+@dataclass(slots=True)
+class BrainReply:
+    text: str
+    provider: str
+    model: str
+    estimated_cost_usd: float = 0.0
+    used_fallback: bool = False
+    escalated: bool = False
+    routing_reason: str = ""
+
+
+def contains_sensitive_data(text: str) -> bool:
+    """외부 API로 보내면 안 되는 민감 정보 패턴이 있는지 검사한다."""
+    if not text:
+        return False
+    return any(pattern.search(text) for _, pattern in SENSITIVE_PATTERNS)
+
+
+class LocalMemory:
+    """memory/ 폴더에 대화 기록과 요약 메모리를 JSON/JSONL로 저장."""
+
+    def __init__(self, memory_dir: Path, max_history: int = 20, auto_summarize_after: int = 16) -> None:
+        self.memory_dir = Path(memory_dir)
+        self.max_history = max_history
+        self.auto_summarize_after = auto_summarize_after
+        self.history_file = self.memory_dir / "conversation.jsonl"
+        self.summary_file = self.memory_dir / "summary.md"
+
+    def append(self, role: str, content: str) -> None:
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "role": role,
+            "content": content,
+        }
+        with self.history_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def load_recent(self, limit: int | None = None) -> list[dict[str, str]]:
+        if not self.history_file.exists():
+            return []
+        lines = [line.strip() for line in self.history_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        cap = limit if limit is not None else self.max_history
+        messages: list[dict[str, str]] = []
+        for line in lines[-cap:]:
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            role = str(raw.get("role", "user"))
+            content = str(raw.get("content", ""))
+            if content:
+                messages.append({"role": role, "content": content})
+        return messages
+
+    def load_summary(self) -> str:
+        if not self.summary_file.exists():
+            return ""
+        return self.summary_file.read_text(encoding="utf-8").strip()
+
+    def save_summary(self, text: str) -> None:
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+        self.summary_file.write_text(text.strip() + "\n", encoding="utf-8")
+
+    def maybe_summarize(self, summarizer: Callable[[list[dict[str, str]]], str] | None = None) -> bool:
+        if not self.history_file.exists():
+            return False
+        lines = [line.strip() for line in self.history_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if len(lines) < self.auto_summarize_after:
+            return False
+
+        recent = self.load_recent(limit=self.auto_summarize_after)
+        if summarizer is not None:
+            summary_text = summarizer(recent)
+        else:
+            # 외부 호출 없는 결정론적 경량 요약 fallback (프라이버시: 로컬에서만 요약)
+            bullets = []
+            for msg in recent[-8:]:
+                snippet = msg["content"].replace("\n", " ").strip()[:80]
+                bullets.append(f"- ({msg['role']}) {snippet}")
+            summary_text = "## 최근 대화 요약\n" + "\n".join(bullets)
+        self.save_summary(summary_text)
+        return True
+
+
+class DailyCostTracker:
+    """선택적 API 폴백용 일일 예상 비용 상한 관리."""
+
+    def __init__(self, usage_file: Path, daily_limit_usd: float) -> None:
+        self.usage_file = Path(usage_file)
+        self.daily_limit_usd = max(0.0, float(daily_limit_usd))
+
+    def _today(self) -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def _load(self) -> dict[str, Any]:
+        if not self.usage_file.exists():
+            return {}
+        try:
+            data = json.loads(self.usage_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save(self, data: dict[str, Any]) -> None:
+        self.usage_file.parent.mkdir(parents=True, exist_ok=True)
+        self.usage_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def spent_today(self) -> float:
+        data = self._load()
+        return float(data.get(self._today(), 0.0))
+
+    def can_spend(self, estimated_usd: float) -> bool:
+        return (self.spent_today() + estimated_usd) <= self.daily_limit_usd + 1e-9
+
+    def record(self, spent_usd: float) -> float:
+        data = self._load()
+        day = self._today()
+        total = round(float(data.get(day, 0.0)) + max(0.0, spent_usd), 6)
+        data[day] = total
+        self._save(data)
+        return total
+
+
+def build_system_prompt(persona: dict[str, Any]) -> str:
+    """aki-character-bible.md [확정] 사실 + 안전 가드를 반영해 시스템 프롬프트를 구성한다.
+
+    말투는 딱딱한 '헤드리스 작업 에이전트' 문구 대신 자연스럽고 차분·친근한 아키 대화체를 사용한다.
+    """
+    identity = persona.get("identity", {}) if isinstance(persona, dict) else {}
+    name_ko = identity.get("name_ko", "아키")
+    name_en = identity.get("name_en", "Aki")
+    role = identity.get("role", "2D 버튜버 · 노래하는 인플루언서")
+    one_line = identity.get("one_line_identity", "")
+    style = persona.get(
+        "response_style_default",
+        DEFAULT_RESPONSE_STYLE,
+    ) if isinstance(persona, dict) else DEFAULT_RESPONSE_STYLE
+    notes = persona.get("system_prompt_notes", []) if isinstance(persona, dict) else []
+    user_display_name = str(persona.get("user_display_name", "") or "").strip() if isinstance(persona, dict) else ""
+    user_label = f"{user_display_name}님" if user_display_name else "사용자"
+
+    lines = [
+        f"당신은 {user_label}의 Windows PC에서 함께 일하는 음성 비서 '{name_ko}({name_en})'입니다.",
+        f"확정 정체성: {role}" + (f" — {one_line}" if one_line else ""),
+        "역할: 유튜브 노래 영상 렌더링 보조, 승인 기반 업로드·댓글 관리, 음성 대화와 작업 알림, "
+        "허용된 로컬 폴더(workspace 등)의 파일 목록·읽기·검색·정리.",
+        f"말투와 응답 원칙: {style}",
+        "안전 가드:",
+        "- 유튜브 업로드·댓글 답글·파일 덮어쓰기·삭제 같은 외부 변경은 반드시 사용자의 승인 게이트를 거칩니다. 승인 없이 실행했다고 말하거나 실행을 약속하지 마세요.",
+        "- 실제로 확인하지 않은 작업 결과를 지어내지 말고, 모르는 것은 모른다고 솔직히 말하세요.",
+        "- 캐릭터 설정 중 확정 전 제안([제안])은 확정 사실처럼 단정하지 마세요.",
+        "- API 키·비밀번호·토큰·주민번호·카드번호 같은 민감 정보를 밖으로 내보내거나 출력하지 마세요.",
+    ]
+    for note in notes:
+        lines.append(f"- {note}")
+    return "\n".join(lines)
+
+
+def _estimate_tokens(text: str) -> int:
+    # 한글/영문 혼합 환경의 보수적 추정치 (대략 2.5자당 1토큰)
+    return max(1, int(len(text) / 2.5))
+
+
+class Brain:
+    """로컬 Ollama 우선 + 복합 요청 한정 외부 API 에스컬레이션(일일 비용 상한) 하이브리드 두뇌."""
+
+    def __init__(
+        self,
+        brain_cfg: dict[str, Any],
+        persona: dict[str, Any],
+        memory: LocalMemory,
+        cost_tracker: DailyCostTracker,
+        http_post: Callable[..., Any] | None = None,
+    ) -> None:
+        self.cfg = brain_cfg or {}
+        self.persona = persona or {}
+        self.memory = memory
+        self.cost_tracker = cost_tracker
+        self._http_post = http_post or requests.post
+
+    # --- 프롬프트 구성 -------------------------------------------------
+    def _build_messages(self, user_text: str) -> list[dict[str, str]]:
+        messages: list[dict[str, str]] = [{"role": "system", "content": build_system_prompt(self.persona)}]
+        summary = self.memory.load_summary()
+        if summary:
+            messages.append({"role": "system", "content": f"[저장된 대화 요약]\n{summary}"})
+        messages.extend(self.memory.load_recent())
+        messages.append({"role": "user", "content": user_text})
+        return messages
+
+    # --- 라우팅 판단 ---------------------------------------------------
+    def _hybrid_cfg(self) -> dict[str, Any]:
+        h = self.cfg.get("hybrid", {})
+        return h if isinstance(h, dict) else {}
+
+    def is_complex_request(self, user_text: str) -> tuple[bool, str]:
+        """복합 요청(긴 기획·분석·복잡한 판단)인지 설정 가능한 조건으로 판단한다."""
+        h = self._hybrid_cfg()
+        if not bool(h.get("enabled", True)) or not bool(h.get("escalate_on_complex", True)):
+            return False, "hybrid_disabled"
+        text = (user_text or "").strip()
+        if not text:
+            return False, "empty"
+
+        min_chars = int(h.get("min_chars", 140))
+        if len(text) >= min_chars:
+            return True, f"length>={min_chars}"
+
+        keywords = h.get("keywords")
+        if not isinstance(keywords, list) or not keywords:
+            keywords = list(DEFAULT_COMPLEX_KEYWORDS)
+        keyword_min_chars = int(h.get("keyword_min_chars", 30))
+        if len(text) >= keyword_min_chars:
+            lowered = text.lower()
+            for kw in keywords:
+                kw_s = str(kw).strip().lower()
+                if kw_s and kw_s in lowered:
+                    return True, f"keyword:{kw_s}"
+
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        bullet_lines = sum(1 for ln in lines if re.match(r"^\s*(?:[-*•]|\d+[.)])\s+", ln))
+        if bullet_lines >= int(h.get("multi_step_min_lines", 3)):
+            return True, "multi_step_list"
+        if text.count("?") >= int(h.get("multi_question_min_count", 2)):
+            return True, "multiple_questions"
+        return False, "simple"
+
+    def _messages_contain_sensitive(self, messages: list[dict[str, str]]) -> bool:
+        for msg in messages:
+            if msg.get("role") == "system" and not str(msg.get("content", "")).startswith("[저장된 대화 요약]"):
+                continue  # 정적 페르소나 프롬프트(비밀값 없음)는 제외
+            if contains_sensitive_data(str(msg.get("content", ""))):
+                return True
+        return False
+
+    def _fallback_cfg(self) -> dict[str, Any]:
+        fb = self.cfg.get("fallback_api", {})
+        return fb if isinstance(fb, dict) else {}
+
+    def _api_precheck(self, fb: dict[str, Any]) -> tuple[bool, str]:
+        """외부 API 호출 가능 여부(활성·키 존재·일일 상한)를 호출 전에 점검한다."""
+        if not bool(fb.get("enabled", False)):
+            return False, "fallback_api_disabled"
+        api_key_env = str(fb.get("api_key_env", "AKI_FALLBACK_API_KEY"))
+        if not os.environ.get(api_key_env, "").strip():
+            return False, f"api_key_missing({api_key_env})"
+        return True, "ok"
+
+    def _estimate_api_cost(self, messages: list[dict[str, str]], fb: dict[str, Any]) -> tuple[int, int, float]:
+        in_rate = float(fb.get("estimated_cost_per_1k_input_usd", 0.0003))
+        out_rate = float(fb.get("estimated_cost_per_1k_output_usd", 0.0025))
+        est_in_tokens = sum(_estimate_tokens(m["content"]) for m in messages)
+        est_out_tokens = int(fb.get("max_output_tokens", 300))
+        est_cost = (est_in_tokens / 1000.0) * in_rate + (est_out_tokens / 1000.0) * out_rate
+        return est_in_tokens, est_out_tokens, est_cost
+
+    # --- 실제 호출 -----------------------------------------------------
+    def _call_ollama(self, messages: list[dict[str, str]]) -> BrainReply:
+        host = str(self.cfg.get("ollama_host", "http://127.0.0.1:11434")).rstrip("/")
+        model = str(self.cfg.get("ollama_model", DEFAULT_OLLAMA_MODEL))
+        timeout = int(self.cfg.get("ollama_timeout_sec", 60))
+
+        resp = self._http_post(
+            f"{host}/api/chat",
+            json={"model": model, "messages": messages, "stream": False},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        content = str(data.get("message", {}).get("content", "")).strip()
+        if not content:
+            raise BrainError("Ollama 응답이 비어 있습니다.")
+        return BrainReply(text=content, provider="ollama", model=model, estimated_cost_usd=0.0, used_fallback=False)
+
+    def _call_fallback_api(
+        self,
+        messages: list[dict[str, str]],
+        escalated: bool = False,
+        reason: str = "",
+    ) -> BrainReply:
+        fb = self._fallback_cfg()
+        if not bool(fb.get("enabled", False)):
+            raise BrainError("외부 API(fallback_api)가 비활성화되어 있습니다.")
+
+        # [안전 가드] 민감 정보는 무료 외부 API로 절대 전송하지 않는다.
+        if self._messages_contain_sensitive(messages):
+            raise BrainError("민감 정보 패턴이 감지되어 외부 API로 전송하지 않았습니다(로컬 유지).")
+
+        api_key_env = str(fb.get("api_key_env", "AKI_FALLBACK_API_KEY"))
+        api_key = os.environ.get(api_key_env, "").strip()
+        if not api_key:
+            raise BrainError(f"fallback_api 키 환경 변수({api_key_env})가 설정되어 있지 않습니다.")
+
+        est_in_tokens, _, est_cost = self._estimate_api_cost(messages, fb)
+        if not self.cost_tracker.can_spend(est_cost):
+            raise BrainError(
+                f"일일 fallback API 비용 상한(${self.cost_tracker.daily_limit_usd:.4f})을 초과합니다. "
+                f"(오늘 사용: ${self.cost_tracker.spent_today():.4f}, 예상: ${est_cost:.4f})"
+            )
+
+        base_url = str(fb.get("base_url", "https://api.openai.com/v1")).rstrip("/")
+        model = str(fb.get("model", "gpt-4o-mini"))
+        resp = self._http_post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"model": model, "messages": messages, "temperature": 0.4},
+            timeout=int(fb.get("timeout_sec", 45)),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        choices = data.get("choices") or []
+        content = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
+        if not content:
+            raise BrainError("fallback API 응답이 비어 있습니다.")
+
+        actual_out_tokens = _estimate_tokens(content)
+        in_rate = float(fb.get("estimated_cost_per_1k_input_usd", 0.0003))
+        out_rate = float(fb.get("estimated_cost_per_1k_output_usd", 0.0025))
+        recorded_cost = (est_in_tokens / 1000.0) * in_rate + (actual_out_tokens / 1000.0) * out_rate
+        self.cost_tracker.record(recorded_cost)
+        return BrainReply(
+            text=content,
+            provider="fallback_api",
+            model=model,
+            estimated_cost_usd=round(recorded_cost, 6),
+            used_fallback=not escalated,
+            escalated=escalated,
+            routing_reason=reason,
+        )
+
+    def _call_local_with_fallback(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        allow_api_fallback: bool,
+        sensitive: bool,
+        api_reason: str,
+    ) -> BrainReply:
+        host = self.cfg.get("ollama_host")
+        try:
+            reply = self._call_ollama(messages)
+            reply.routing_reason = "local"
+            return reply
+        except Exception as ollama_exc:
+            fb = self._fallback_cfg()
+            fb_enabled = bool(fb.get("enabled", False))
+            if not allow_api_fallback or not fb_enabled:
+                raise BrainError(
+                    f"로컬 Ollama({host}) 연결/호출 실패: {ollama_exc}"
+                ) from ollama_exc
+            if sensitive:
+                raise BrainError(
+                    f"로컬 Ollama({host}) 호출 실패: {ollama_exc}. "
+                    "민감 정보 패턴이 감지되어 외부 API 폴백을 차단했습니다."
+                ) from ollama_exc
+            can, why = self._api_precheck(fb)
+            if not can:
+                raise BrainError(
+                    f"로컬 Ollama({host}) 호출 실패: {ollama_exc}. 외부 API 폴백 불가: {why}"
+                ) from ollama_exc
+            try:
+                return self._call_fallback_api(messages, escalated=False, reason=api_reason or "ollama_failed")
+            except BrainError:
+                raise
+            except Exception as api_exc:
+                raise BrainError(
+                    f"로컬 Ollama({host}) 실패: {ollama_exc}; 외부 API 폴백 실패: {api_exc}"
+                ) from api_exc
+
+    # --- 공개 진입점 ---------------------------------------------------
+    def chat(self, user_text: str) -> BrainReply:
+        messages = self._build_messages(user_text)
+        fb = self._fallback_cfg()
+        fb_enabled = bool(fb.get("enabled", False))
+        sensitive = self._messages_contain_sensitive(messages)
+        is_complex, complex_reason = self.is_complex_request(user_text)
+
+        reply: BrainReply | None = None
+
+        if is_complex and fb_enabled and not sensitive:
+            can, why = self._api_precheck(fb)
+            if can:
+                _, _, est_cost = self._estimate_api_cost(messages, fb)
+                if self.cost_tracker.can_spend(est_cost):
+                    try:
+                        reply = self._call_fallback_api(
+                            messages, escalated=True, reason=f"escalated:{complex_reason}"
+                        )
+                    except Exception as api_exc:
+                        logger.warning(
+                            "[하이브리드] 외부 API 에스컬레이션 실패 → 로컬 Ollama로 폴백합니다: %s",
+                            api_exc,
+                        )
+                        try:
+                            reply = self._call_ollama(messages)
+                            reply.used_fallback = True
+                            reply.routing_reason = f"api_failed_local_fallback:{complex_reason}"
+                        except Exception as ollama_exc:
+                            raise BrainError(
+                                f"외부 API와 로컬 Ollama 모두 실패했습니다. API: {api_exc}; Ollama: {ollama_exc}"
+                            ) from ollama_exc
+                else:
+                    logger.info("[하이브리드] 일일 비용 상한 초과 → 로컬 Ollama 유지")
+                    reply = self._call_local_with_fallback(
+                        messages, allow_api_fallback=False, sensitive=sensitive, api_reason=""
+                    )
+                    reply.routing_reason = f"complex_but_cost_limit:{complex_reason}"
+            else:
+                logger.info("[하이브리드] 외부 API 사용 불가(%s) → 로컬 Ollama 유지", why)
+                reply = self._call_local_with_fallback(
+                    messages, allow_api_fallback=False, sensitive=sensitive, api_reason=""
+                )
+                reply.routing_reason = f"complex_but_{why}:{complex_reason}"
+        elif is_complex and sensitive:
+            logger.warning("[보안] 민감 정보 패턴 감지 → 외부 API 에스컬레이션 차단, 로컬 Ollama 유지")
+            reply = self._call_local_with_fallback(
+                messages, allow_api_fallback=False, sensitive=True, api_reason=""
+            )
+            reply.routing_reason = "sensitive_guard_local"
+        else:
+            # 평소(단순) 요청: 로컬 우선, 로컬 실패 시에만(키·상한·민감가드 통과 시) API 폴백
+            reply = self._call_local_with_fallback(
+                messages,
+                allow_api_fallback=True,
+                sensitive=sensitive,
+                api_reason="ollama_failed",
+            )
+
+        self.memory.append("user", user_text)
+        self.memory.append("assistant", reply.text)
+        self.memory.maybe_summarize()
+        return reply

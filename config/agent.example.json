@@ -1,0 +1,209 @@
+{
+  "agent_name": "aki-agent",
+  "version": "0.4.2",
+  "paths": {
+    "memory_dir": "memory",
+    "watch_dir": "inputs/songs",
+    "audio_output_dir": "outputs/audio",
+    "video_output_dir": "outputs/video",
+    "ledger_file": "outputs/ledger/upload_ledger.json",
+    "processed_sources_file": "outputs/ledger/processed_sources.json",
+    "pending_actions_file": "pending_actions.json",
+    "api_usage_file": "api_usage.json",
+    "persona_file": "config/persona.aki.json"
+  },
+  "brain": {
+    "provider": "ollama",
+    "ollama_host": "http://127.0.0.1:11434",
+    "ollama_model": "qwen2.5:7b",
+    "ollama_timeout_sec": 60,
+    "hybrid": {
+      "enabled": true,
+      "escalate_on_complex": true,
+      "min_chars": 140,
+      "keyword_min_chars": 30,
+      "keywords": [
+        "기획",
+        "분석",
+        "설계",
+        "비교",
+        "검토",
+        "전략",
+        "단계별",
+        "장단점",
+        "이유",
+        "원인",
+        "정리해",
+        "요약해",
+        "계획",
+        "추천",
+        "추론",
+        "코드",
+        "디버깅",
+        "번역",
+        "아이디어",
+        "구체적으로"
+      ],
+      "multi_step_min_lines": 3,
+      "multi_question_min_count": 2
+    },
+    "fallback_api": {
+      "enabled": true,
+      "provider": "gemini_openai_compatible",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.5-flash",
+      "api_key_env": "GEMINI_API_KEY",
+      "daily_cost_limit_usd": 0.5,
+      "estimated_cost_per_1k_input_usd": 0.0003,
+      "estimated_cost_per_1k_output_usd": 0.0025,
+      "max_output_tokens": 300,
+      "timeout_sec": 45,
+      "note": "API 키는 코드/설정 파일에 넣지 말고 Windows 환경 변수 GEMINI_API_KEY로만 지정하세요. 다른 OpenAI 호환 API를 쓰려면 base_url/model/api_key_env만 바꾸면 됩니다."
+    },
+    "max_history_messages": 20,
+    "auto_summarize_after": 16
+  },
+  "voice": {
+    "enabled": true,
+    "provider": "gpt_sovits",
+    "gpt_sovits": {
+      "enabled": true,
+      "api_url": "http://127.0.0.1:9880",
+      "tts_path": "/tts",
+      "ref_audio_path": "assets/18_ref_cut.wav",
+      "prompt_text": "창문을 열어 보니까 바람이 차갑고 공기가 아주 맑더라고요. 오전에는 밀린 일을 정리하고, 점심에는 따뜻한 국밥을 먹었어요.",
+      "sovits_weights_path": "",
+      "gpt_weights_path": "",
+      "text_lang": "ko",
+      "prompt_lang": "ko",
+      "text_split_method": "cut1",
+      "speed_factor": 1.0,
+      "media_type": "wav",
+      "timeout_sec": 120,
+      "connect_timeout_sec": 2.0,
+      "fallback_to_edge_tts": true,
+      "extra_params": {
+        "temperature": 1
+      },
+      "server": {
+        "auto_start": true,
+        "install_dir": "",
+        "python_exe": "runtime/python.exe",
+        "yaml": "GPT_SoVITS/configs/tts_infer.yaml",
+        "host": "127.0.0.1",
+        "port": 9880,
+        "startup_timeout_sec": 90,
+        "health_check_timeout_sec": 2.0,
+        "log_file": "outputs/logs/gpt_sovits_server.log",
+        "stop_on_exit": true
+      }
+    },
+    "edge_tts": {
+      "voice": "ko-KR-SunHiNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz",
+      "volume": "+0%"
+    },
+    "custom_plugin": {
+      "module": "",
+      "class_name": "",
+      "options": {}
+    },
+    "stt": {
+      "enabled": false,
+      "note": "마이크 음성 입력(STT)은 선택/스캐폴딩 상태입니다. 기본은 텍스트 CLI/트레이 입력입니다."
+    },
+    "auto_play": false,
+    "save_wav": true,
+    "offline_fallback_enabled": true
+  },
+  "updater": {
+    "enabled": true,
+    "manifest_url": "https://api.github.com/repos/seabar18lom-alt/aki--Agent-/releases/latest",
+    "auto_apply": false,
+    "timeout_sec": 10,
+    "backup_dir": ".backup_prev",
+    "note": "GitHub Releases API latest에서 새 버전을 확인합니다. auto_apply=false이면 적용 전 Yes/No 확인을 거치고, 내려받은 zip은 SHA-256 검증을 통과해야만 적용됩니다."
+  },
+  "file_access": {
+    "enabled": true,
+    "allowed_roots": [
+      "workspace"
+    ],
+    "max_read_bytes": 204800,
+    "max_write_bytes": 524288,
+    "max_search_results": 50,
+    "max_list_entries": 500,
+    "overwrite_requires_approval": true,
+    "allow_delete": false,
+    "never_send_to_external_api": true,
+    "note": "allowed_roots 안에서만 목록·읽기·검색·쓰기가 가능합니다. 민감 파일(.env, token.json, *.key 등)은 차단되고, 덮어쓰기는 승인 대기, 삭제는 기본 비활성입니다."
+  },
+  "cmd_access": {
+    "enabled": true,
+    "cwd_root": "",
+    "allow_auto_safe": true,
+    "safe_prefixes": [
+      "dir",
+      "echo",
+      "type",
+      "python --version",
+      "python -V",
+      "python3 --version",
+      "py --version",
+      "node -v",
+      "node --version",
+      "npm -v",
+      "pip --version",
+      "git status",
+      "git log -n",
+      "git branch",
+      "git diff",
+      "where",
+      "whoami",
+      "hostname",
+      "ver",
+      "vol",
+      "date /t",
+      "time /t"
+    ],
+    "blocked_patterns": [],
+    "timeout_sec": 30,
+    "max_output_chars": 8000,
+    "pass_sensitive_env": false,
+    "note": "cwd는 allowed_roots 안(기본 workspace)으로 고정됩니다. 안전 목록만 즉시 실행, 나머지는 승인 대기, 파괴적/원격실행 패턴은 승인과 무관하게 차단됩니다."
+  },
+  "video": {
+    "repo_path": "../audio-video-program-",
+    "python_executable": "",
+    "cli_module": "lyricsync.cli",
+    "default_encoder": "auto",
+    "default_size": "가로 FHD · 1920×1080",
+    "default_template": "",
+    "default_color_theme": "",
+    "default_dim": null,
+    "default_accent": "",
+    "default_lyrics_offset": 0.0,
+    "timeout_sec": 1800
+  },
+  "automation": {
+    "poll_interval_sec": 60,
+    "comment_poll_interval_sec": 900,
+    "comment_check_video_ids": [],
+    "speak_notifications": false,
+    "windows_toast": true
+  },
+  "youtube": {
+    "expected_channel_id": "UC0ddYeG_lC9uwZ_mRhClB-g",
+    "client_secrets_file": "client_secrets.json",
+    "token_file": "token.json",
+    "scopes": [
+      "https://www.googleapis.com/auth/youtube.upload",
+      "https://www.googleapis.com/auth/youtube.force-ssl"
+    ],
+    "default_privacy_status": "private",
+    "default_made_for_kids": false,
+    "default_category_id": "10",
+    "require_approval": true
+  }
+}
