@@ -80,6 +80,21 @@ class GPTSoVITSServerManager:
         self._owned: bool = False
         self._log_handle: Any | None = None
 
+    def update_config(self, server_cfg: dict[str, Any] | None) -> None:
+        """설정 창에서 변경된 서버 경로·옵션을 실행 중인 프로세스 소유권을 유지한 채 즉시 반영한다."""
+        cfg = dict(server_cfg or {})
+        self.auto_start = bool(cfg.get("auto_start", self.auto_start))
+        self.install_dir_raw = str(cfg.get("install_dir", "") or "").strip()
+        self.python_exe_raw = str(cfg.get("python_exe", "runtime/python.exe") or "runtime/python.exe").strip()
+        self.yaml_raw = str(
+            cfg.get("yaml", "GPT_SoVITS/configs/tts_infer.yaml") or "GPT_SoVITS/configs/tts_infer.yaml"
+        ).strip()
+        self.host = str(cfg.get("host", self.host) or self.host).strip()
+        self.port = int(cfg.get("port", self.port) or self.port)
+        self.startup_timeout_sec = float(cfg.get("startup_timeout_sec", self.startup_timeout_sec))
+        self.health_check_timeout_sec = float(cfg.get("health_check_timeout_sec", self.health_check_timeout_sec))
+        self.stop_on_exit = bool(cfg.get("stop_on_exit", self.stop_on_exit))
+
     @property
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"

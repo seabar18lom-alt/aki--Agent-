@@ -1,9 +1,9 @@
-"""aki-agent v0.4.2 실행 시 자동 업데이트 end-to-end 모듈.
+"""aki-agent v0.5.0 실행 시 자동 업데이트 end-to-end 모듈.
 
 필수 안전장치:
-- 기본값은 `updater.enabled: false` (URL 미설정 시 안전하게 건너뜀).
+- `updater.enabled: false`이거나 `manifest_url`이 비어 있으면 안전하게 건너뜀.
 - `download_update_zip()`는 스트리밍 저장 + SHA-256 검증을 수행하며, 실패 시 임시 파일을 삭제한다.
-- `perform_update()`는 일반 Python 실행 시 `apply_zip_update()`로 인플레이스 적용,
+- `perform_update()`는 이미 최신 버전이면 다운로드를 건너뛰고, 일반 Python 실행 시 `apply_zip_update()`로 인플레이스 적용,
   Windows `.exe`(`getattr(sys, "frozen", False)`) 실행 시 스테이징 후 `updater.bat` 실행 및 종료 신호를 반환한다.
 - 기존 사용자 데이터(`config/agent.json`, `memory/`, `outputs/`, `workspace/`, `client_secrets.json`, `token.json`)는 절대 덮어쓰지 않는다.
 - 적용 전 기존 코드 파일을 `.backup_prev`로 백업하고, 실패 시 자동 롤백한다.
@@ -48,7 +48,8 @@ GITHUB_API_HEADERS = {
     "User-Agent": UPDATER_USER_AGENT,
     "Accept": "application/vnd.github+json",
 }
-_SHA256_IN_TEXT_RE = re.compile(r"sha256\s*[:=]\s*([0-9a-fA-F]{64})")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SHA256_IN_TEXT_RE = re.compile(r"sha-?256\s*[:=]\s*`?([0-9a-fA-F]{64})`?", re.IGNORECASE)
 
 
 class UpdateError(RuntimeError):
@@ -110,6 +111,37 @@ def _is_preserved(rel_path: str, preserve_paths: tuple[str, ...]) -> bool:
     return False
 
 
+def _format_http_error_ko(exc: Exception, stage: str) -> UpdateError:
+    if isinstance(exc, UpdateError):
+        return exc
+    if isinstance(exc, (requests.exceptions.Timeout, TimeoutError)):
+        return UpdateError(f"업데이트 {stage} 시간 초과: 네트워크 상태를 확인한 뒤 다시 시도해 주세요.")
+    if isinstance(exc, (requests.exceptions.ConnectionError, ConnectionError)):
+        return UpdateError(f"업데이트 서버에 연결할 수 없습니다({stage}): 인터넷 연결 또는 방화벽을 확인해 주세요.")
+    if isinstance(exc, requests.exceptions.HTTPError):
+        resp = getattr(exc, "response", None)
+        code = getattr(resp, "status_code", None)
+        if code == 403:
+            return UpdateError(f"업데이트 서버 접근이 제한되었습니다(HTTP 403, GitHub API 호출 한도 초과 가능). 잠시 후 다시 시도해 주세요.")
+        if code == 404:
+            return UpdateError(f"업데이트 릴리즈를 찾을 수 없습니다(HTTP 404). 설정의 업데이트 URL을 확인해 주세요.")
+        return UpdateError(f"업데이트 서버 HTTP 오류({code or 'unknown'}, {stage}): {exc}")
+    if isinstance(exc, requests.exceptions.RequestException):
+        return UpdateError(f"업데이트 네트워크 오류({stage}): {exc}")
+    return UpdateError(f"업데이트 {stage} 실패: {exc}")
+
+
+def _extract_valid_digest_sha(raw_digest: Any) -> str:
+    digest = str(raw_digest or "").strip().lower()
+    if digest.startswith("sha256:"):
+        cand = digest.split("sha256:", 1)[1].strip()
+        if _SHA256_HEX_RE.match(cand):
+            return cand
+    elif _SHA256_HEX_RE.match(digest):
+        return digest
+    return ""
+
+
 def _parse_manifest(data: dict[str, Any], current_version: str) -> UpdateInfo:
     if "version" in data and "download_url" in data:
         latest = str(data.get("version", "")).strip()
@@ -127,18 +159,25 @@ def _parse_manifest(data: dict[str, Any], current_version: str) -> UpdateInfo:
     if "tag_name" in data:
         latest = str(data.get("tag_name", "")).strip()
         url = ""
-        sha = str(data.get("sha256", "")).strip().lower()
+        sha = _extract_valid_digest_sha(data.get("sha256", ""))
         body = str(data.get("body", "") or "")
-        for asset in data.get("assets") or []:
-            name = str(asset.get("name", "")).lower()
-            if name.endswith(".zip"):
-                url = str(asset.get("browser_download_url", "")).strip()
-                digest = str(asset.get("digest", "") or "").strip().lower()
-                if digest.startswith("sha256:"):
-                    sha = digest.split("sha256:", 1)[1].strip()
-                break
+        zip_assets = [
+            asset
+            for asset in (data.get("assets") or [])
+            if isinstance(asset, dict) and str(asset.get("name", "")).lower().endswith(".zip")
+        ]
+        # aki-agent*.zip 자산을 우선 선택하고, 없으면 첫 번째 .zip 자산을 사용한다.
+        chosen_asset = next(
+            (a for a in zip_assets if str(a.get("name", "")).lower().startswith("aki-agent")),
+            zip_assets[0] if zip_assets else None,
+        )
+        if chosen_asset is not None:
+            url = str(chosen_asset.get("browser_download_url", "")).strip()
+            digest_sha = _extract_valid_digest_sha(chosen_asset.get("digest", ""))
+            if digest_sha:
+                sha = digest_sha
         if not sha:
-            # GitHub Releases API가 자산 digest를 생략하는 경우 릴리즈 본문의 `sha256: <HEX>` 표기를 사용한다.
+            # GitHub Releases API가 자산 digest를 생략하거나 비어 있는 경우 릴리즈 본문의 `sha256: <HEX>` 표기를 사용한다.
             # 해시를 찾지 못하면 빈 값으로 남고, 다운로드 단계의 verify_sha256이 업데이트를 차단한다.
             m = _SHA256_IN_TEXT_RE.search(body)
             if m:
@@ -167,12 +206,19 @@ def check_for_update(
     if not manifest_url:
         return None
     timeout = float(cfg.get("timeout_sec", 10.0))
-    if http_get is None:
-        resp = requests.get(manifest_url, timeout=timeout, headers=dict(GITHUB_API_HEADERS))
-    else:
-        resp = http_get(manifest_url, timeout=timeout)
-    resp.raise_for_status()
-    data = resp.json()
+    try:
+        if http_get is None:
+            resp = requests.get(manifest_url, timeout=timeout, headers=dict(GITHUB_API_HEADERS))
+        else:
+            resp = http_get(manifest_url, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+    except UpdateError:
+        raise
+    except ValueError as exc:
+        raise UpdateError(f"업데이트 응답 JSON 파싱 실패: {exc}") from exc
+    except Exception as exc:
+        raise _format_http_error_ko(exc, "확인") from exc
     if not isinstance(data, dict):
         raise UpdateError("업데이트 응답이 JSON 객체가 아닙니다.")
     return _parse_manifest(data, current_version)
@@ -189,6 +235,8 @@ def download_update_zip(
     clean_url = str(url or "").strip()
     if not clean_url:
         raise UpdateError("업데이트 다운로드 URL이 비어 있습니다.")
+    if not str(expected_sha256 or "").strip():
+        raise UpdateError("업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
     dest_dir = Path(dest_dir).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_dir / "update_download.zip.part"
@@ -205,24 +253,31 @@ def download_update_zip(
         else:
             resp = http_get(clean_url, stream=True, timeout=timeout_sec)
         resp.raise_for_status()
+        written_bytes = 0
         with tmp_path.open("wb") as out:
             iter_fn = getattr(resp, "iter_content", None)
             if callable(iter_fn):
                 for chunk in iter_fn(chunk_size=1024 * 256):
                     if chunk:
                         out.write(chunk)
+                        written_bytes += len(chunk)
             else:
                 content = getattr(resp, "content", b"")
                 if not content:
                     raise UpdateError("다운로드된 업데이트 파일이 비어 있습니다.")
                 out.write(content)
+                written_bytes = len(content)
+        if written_bytes == 0:
+            raise UpdateError("다운로드된 업데이트 파일이 비어 있습니다.")
         verify_sha256(tmp_path, expected_sha256)
         tmp_path.replace(final_path)
         return final_path
-    except Exception:
+    except Exception as exc:
         tmp_path.unlink(missing_ok=True)
         final_path.unlink(missing_ok=True)
-        raise
+        if isinstance(exc, UpdateError):
+            raise
+        raise _format_http_error_ko(exc, "다운로드") from exc
 
 
 def _strip_prefix_for_members(members: list[zipfile.ZipInfo]) -> str | None:
@@ -351,30 +406,76 @@ def apply_zip_update(
     return applied
 
 
-def write_updater_bat(base_dir: Path, staging_dir: Path, exe_name: str = "AkiAgent.exe") -> Path:
-    """잠긴 Windows .exe 교체를 위한 순수 ASCII + CRLF updater.bat을 생성한다."""
-    bat_path = Path(base_dir).resolve() / "updater.bat"
-    src = str(Path(staging_dir).resolve())
-    dst = str(Path(base_dir).resolve())
+def write_updater_bat(
+    base_dir: Path,
+    staging_dir: Path,
+    exe_name: str = "AkiAgent.exe",
+    backup_dir_name: str = ".backup_prev",
+) -> Path:
+    """잠긴 Windows .exe 교체를 위한 순수 ASCII + CRLF updater.bat을 생성한다.
+
+    한글 경로에서도 순수 ASCII를 유지하기 위해 `%~dp0` 기반 상대 경로를 우선 사용한다.
+    """
+    dst_path = Path(base_dir).resolve()
+    src_path = Path(staging_dir).resolve()
+    bat_path = dst_path / "updater.bat"
+    backup_name = str(backup_dir_name or ".backup_prev").strip() or ".backup_prev"
+
+    try:
+        rel_src = src_path.relative_to(dst_path)
+        src_expr = str(rel_src).replace("/", "\\")
+        staging_inside = True
+    except ValueError:
+        src_expr = str(src_path)
+        staging_inside = False
+
     lines = [
         "@echo off",
         "setlocal EnableExtensions",
-        f'cd /d "{dst}"',
+        'set "APP_DIR=%~dp0"',
+        'if "%APP_DIR:~-1%"=="\\" set "APP_DIR=%APP_DIR:~0,-1%"',
+        'cd /d "%APP_DIR%"',
         "echo [aki-agent updater] Waiting for app to exit...",
-        "timeout /t 2 /nobreak >nul",
-        'if not exist ".backup_prev" mkdir ".backup_prev"',
-        f'if exist "dist\\{exe_name}" copy /y "dist\\{exe_name}" ".backup_prev\\{exe_name}" >nul',
-        f'robocopy "{src}" "{dst}" /E /XF agent.json persona.aki.json client_secrets.json token.json pending_actions.json upload_ledger.json api_usage.json /XD memory outputs workspace inputs .venv .backup_prev >nul',
+        "set /a TRIES=0",
+        ":wait_loop",
+        f'tasklist /FI "IMAGENAME eq {exe_name}" 2>nul | find /I "{exe_name}" >nul',
+        "if errorlevel 1 goto do_copy",
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 12 goto do_copy",
+        "timeout /t 1 /nobreak >nul",
+        "goto wait_loop",
+        ":do_copy",
+        "timeout /t 1 /nobreak >nul",
+        f'if not exist "{backup_name}" mkdir "{backup_name}"',
+        f'if exist "dist\\{exe_name}" copy /y "dist\\{exe_name}" "{backup_name}\\{exe_name}" >nul',
+        (
+            f'robocopy "{src_expr}" "." /E /R:5 /W:2 '
+            "/XF agent.json persona.aki.json client_secrets.json token.json "
+            "pending_actions.json upload_ledger.json api_usage.json updater.bat "
+            f'/XD memory outputs workspace inputs .venv "{backup_name}" .update_staging >nul'
+        ),
         "if errorlevel 8 (",
-        "    echo [ERROR] Update copy failed. Check .backup_prev.",
+        f"    echo [ERROR] Update copy failed. Check {backup_name}.",
+        f'    if exist "{backup_name}\\{exe_name}" copy /y "{backup_name}\\{exe_name}" "dist\\{exe_name}" >nul',
         "    pause",
         "    exit /b 1",
         ")",
-        f'if exist "dist\\{exe_name}" start "" "{dst}\\dist\\{exe_name}"',
-        "echo [OK] Update completed.",
-        "exit /b 0",
     ]
-    bat_path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    if staging_inside:
+        lines.append(f'if exist "{src_expr}" rmdir /s /q "{src_expr}" >nul 2>&1')
+    lines.extend(
+        [
+            f'if exist "dist\\{exe_name}" start "" "%APP_DIR%\\dist\\{exe_name}"',
+            "echo [OK] Update completed.",
+            "exit /b 0",
+        ]
+    )
+    payload = "\r\n".join(lines) + "\r\n"
+    try:
+        encoded = payload.encode("ascii")
+    except UnicodeEncodeError:
+        encoded = ("@echo off\r\nchcp 65001 >nul\r\n" + "\r\n".join(lines[1:]) + "\r\n").encode("utf-8")
+    bat_path.write_bytes(encoded)
     return bat_path
 
 
@@ -388,8 +489,20 @@ def perform_update(
     preserve_paths: tuple[str, ...] = DEFAULT_PRESERVE_PATHS,
     backup_dir_name: str = ".backup_prev",
 ) -> dict[str, Any]:
-    """원클릭 업데이트 실행: 다운로드 -> SHA-256 검증 -> 인플레이스 적용 또는 updater.bat 실행."""
+    """원클릭 업데이트 실행: 최신 여부 확인 -> 다운로드 -> SHA-256 검증 -> 인플레이스 적용 또는 updater.bat 실행."""
     target_dir = Path(target_dir).resolve()
+    if not upd.has_update or not is_newer_version(upd.current_version, upd.latest_version):
+        return {
+            "mode": "up_to_date",
+            "version": upd.current_version,
+            "latest_version": upd.latest_version,
+            "applied_count": 0,
+            "requires_exit": False,
+            "message": f"이미 최신 버전(v{upd.current_version})입니다.",
+        }
+    if not str(upd.sha256 or "").strip():
+        raise UpdateError("업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
+
     frozen = bool(getattr(sys, "frozen", False)) if is_frozen_exe is None else bool(is_frozen_exe)
 
     with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
@@ -405,7 +518,7 @@ def perform_update(
         if frozen:
             staging = target_dir / ".update_staging"
             extract_zip_to_staging(zip_path, staging, upd.sha256, preserve_paths=preserve_paths)
-            bat_path = write_updater_bat(target_dir, staging)
+            bat_path = write_updater_bat(target_dir, staging, backup_dir_name=backup_dir_name)
             popen = launcher or subprocess.Popen
             kwargs: dict[str, Any] = {"cwd": str(target_dir)}
             if sys.platform == "win32":

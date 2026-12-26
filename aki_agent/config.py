@@ -50,7 +50,9 @@ class AgentConfig:
 
     @property
     def version(self) -> str:
-        return str(self.raw.get("version", "0.4.2"))
+        from aki_agent import __version__
+
+        return str(self.raw.get("version", __version__))
 
     @property
     def paths(self) -> dict[str, Any]:

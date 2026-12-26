@@ -398,8 +398,10 @@ def _interactive_cmd(cfg: AgentConfig) -> None:
 
 
 def interactive_menu(cfg: AgentConfig) -> int:
+    from aki_agent import __version__
+
     while True:
-        print("\n=== aki-agent v0.3.0 (로컬 보이스·하이브리드·파일/명령 보조) ===")
+        print(f"\n=== aki-agent v{__version__} (로컬 보이스·하이브리드·파일/명령 보조) ===")
         print("1. 대화하기 (로컬 Ollama 기본 + 복합 요청 시 외부 API, 음성 출력 선택 가능)")
         print("2. 음성 테스트 (GPT-SoVITS 우선 → 서버 꺼짐 시 edge-tts 자동 폴백)")
         print("3. 영상 렌더 (dry-run / 대표 프레임 1장 미리보기 / render)")
@@ -486,7 +488,9 @@ def interactive_menu(cfg: AgentConfig) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="aki-agent", description="로컬 보이스·하이브리드 개인용 작업 에이전트 v0.3.0")
+    from aki_agent import __version__
+
+    parser = argparse.ArgumentParser(prog="aki-agent", description=f"로컬 보이스·하이브리드 개인용 작업 에이전트 v{__version__}")
     parser.add_argument("--config", default=None, help="사용자 설정 JSON 경로")
     sub = parser.add_subparsers(dest="command")
 

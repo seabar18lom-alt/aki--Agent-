@@ -31,6 +31,8 @@ SENSITIVE_NAME_PATTERNS: tuple[str, ...] = (
     "client_secrets*.json",
     "token.json",
     "tokens.json",
+    "agent.json",
+    "persona.aki.json",
     "*.key",
     "*.pem",
     "*.p12",
@@ -174,6 +176,9 @@ class FileWorker:
         raw = str(raw_path or "").strip()
         if not raw or "\x00" in raw:
             raise FileAccessError("경로가 비어 있거나 올바르지 않습니다.")
+        if os.name != "nt" and "\\" in raw:
+            # Windows식 백슬래시 경로 탈출(예: ..\\outside)을 POSIX 테스트/환경에서도 동일하게 차단한다.
+            raw = raw.replace("\\", "/")
 
         p = Path(os.path.expanduser(raw))
         candidates: list[Path] = []

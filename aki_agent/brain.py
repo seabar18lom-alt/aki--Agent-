@@ -338,20 +338,75 @@ class Brain:
         est_cost = (est_in_tokens / 1000.0) * in_rate + (est_out_tokens / 1000.0) * out_rate
         return est_in_tokens, est_out_tokens, est_cost
 
+    @staticmethod
+    def _format_ollama_error_ko(exc: Exception, host: str, model: str, timeout: int) -> str:
+        if isinstance(exc, BrainError):
+            return str(exc)
+        if isinstance(exc, (requests.exceptions.Timeout, TimeoutError)):
+            return (
+                f"로컬 Ollama({model}) 응답 시간이 초과({timeout}초)되었어요. "
+                "모델이 처음 로딩 중일 수 있으니 잠시 후 다시 시도하거나 설정에서 타임아웃을 늘려 주세요."
+            )
+        if isinstance(exc, requests.exceptions.HTTPError):
+            resp = getattr(exc, "response", None)
+            code = getattr(resp, "status_code", None)
+            if code == 404:
+                return (
+                    f"Ollama에 '{model}' 모델이 설치되어 있지 않아요. "
+                    f"터미널에서 'ollama pull {model}'을 실행해 모델을 먼저 받아 주세요."
+                )
+            return f"로컬 Ollama({host}) HTTP 오류({code or 'unknown'}): {exc}"
+        if isinstance(exc, (requests.exceptions.ConnectionError, ConnectionError, OSError)):
+            return (
+                f"로컬 Ollama 서버({host})에 연결할 수 없어요. "
+                "Ollama 앱이 실행 중인지 확인한 뒤 다시 시도해 주세요."
+            )
+        if isinstance(exc, ValueError):
+            return f"로컬 Ollama({host}) 응답 형식을 해석하지 못했어요: {exc}"
+        return f"로컬 Ollama({host}) 호출 실패: {exc}"
+
+    @staticmethod
+    def _format_api_error_ko(exc: Exception, api_key_env: str, model: str, timeout: int) -> str:
+        if isinstance(exc, BrainError):
+            return str(exc)
+        if isinstance(exc, (requests.exceptions.Timeout, TimeoutError)):
+            return f"외부 API({model}) 응답 시간이 초과({timeout}초)되었어요. 네트워크 상태를 확인해 주세요."
+        if isinstance(exc, requests.exceptions.HTTPError):
+            resp = getattr(exc, "response", None)
+            code = getattr(resp, "status_code", None)
+            if code in (401, 403):
+                return (
+                    f"외부 API 인증이 거부되었어요(HTTP {code}). "
+                    f"환경 변수 {api_key_env} 값이 올바른지 확인해 주세요."
+                )
+            if code == 429:
+                return f"외부 API({model}) 호출 한도를 초과했어요(HTTP 429). 잠시 후 다시 시도해 주세요."
+            return f"외부 API({model}) HTTP 오류({code or 'unknown'}): {exc}"
+        if isinstance(exc, (requests.exceptions.ConnectionError, ConnectionError, OSError)):
+            return f"외부 API({model}) 서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요."
+        if isinstance(exc, ValueError):
+            return f"외부 API({model}) 응답 형식을 해석하지 못했어요: {exc}"
+        return f"외부 API({model}) 호출 실패: {exc}"
+
     # --- 실제 호출 -----------------------------------------------------
     def _call_ollama(self, messages: list[dict[str, str]]) -> BrainReply:
         host = str(self.cfg.get("ollama_host", "http://127.0.0.1:11434")).rstrip("/")
         model = str(self.cfg.get("ollama_model", DEFAULT_OLLAMA_MODEL))
         timeout = int(self.cfg.get("ollama_timeout_sec", 60))
 
-        resp = self._http_post(
-            f"{host}/api/chat",
-            json={"model": model, "messages": messages, "stream": False},
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        content = str(data.get("message", {}).get("content", "")).strip()
+        try:
+            resp = self._http_post(
+                f"{host}/api/chat",
+                json={"model": model, "messages": messages, "stream": False},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            raise BrainError(self._format_ollama_error_ko(exc, host, model, timeout)) from exc
+        if not isinstance(data, dict):
+            raise BrainError("로컬 Ollama 응답 형식이 올바르지 않아요.")
+        content = str((data.get("message") or {}).get("content", "")).strip()
         if not content:
             raise BrainError("Ollama 응답이 비어 있습니다.")
         return BrainReply(text=content, provider="ollama", model=model, estimated_cost_usd=0.0, used_fallback=False)
@@ -373,7 +428,10 @@ class Brain:
         api_key_env = str(fb.get("api_key_env", "AKI_FALLBACK_API_KEY"))
         api_key = os.environ.get(api_key_env, "").strip()
         if not api_key:
-            raise BrainError(f"fallback_api 키 환경 변수({api_key_env})가 설정되어 있지 않습니다.")
+            raise BrainError(
+                f"외부 API 키 환경 변수({api_key_env})가 설정되어 있지 않아요. "
+                f"Windows 환경 변수 {api_key_env}를 등록하거나 로컬 Ollama를 켜고 사용해 주세요."
+            )
 
         est_in_tokens, _, est_cost = self._estimate_api_cost(messages, fb)
         if not self.cost_tracker.can_spend(est_cost):
@@ -384,14 +442,20 @@ class Brain:
 
         base_url = str(fb.get("base_url", "https://api.openai.com/v1")).rstrip("/")
         model = str(fb.get("model", "gpt-4o-mini"))
-        resp = self._http_post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": model, "messages": messages, "temperature": 0.4},
-            timeout=int(fb.get("timeout_sec", 45)),
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        timeout = int(fb.get("timeout_sec", 45))
+        try:
+            resp = self._http_post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": messages, "temperature": 0.4},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            raise BrainError(self._format_api_error_ko(exc, api_key_env, model, timeout)) from exc
+        if not isinstance(data, dict):
+            raise BrainError("외부 API 응답 형식이 올바르지 않아요.")
         choices = data.get("choices") or []
         content = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
         if not content:
@@ -420,27 +484,31 @@ class Brain:
         sensitive: bool,
         api_reason: str,
     ) -> BrainReply:
-        host = self.cfg.get("ollama_host")
+        host = str(self.cfg.get("ollama_host", "http://127.0.0.1:11434"))
         try:
             reply = self._call_ollama(messages)
             reply.routing_reason = "local"
             return reply
         except Exception as ollama_exc:
+            ollama_msg = str(ollama_exc)
             fb = self._fallback_cfg()
             fb_enabled = bool(fb.get("enabled", False))
             if not allow_api_fallback or not fb_enabled:
-                raise BrainError(
-                    f"로컬 Ollama({host}) 연결/호출 실패: {ollama_exc}"
-                ) from ollama_exc
+                raise BrainError(ollama_msg) from ollama_exc
             if sensitive:
                 raise BrainError(
-                    f"로컬 Ollama({host}) 호출 실패: {ollama_exc}. "
-                    "민감 정보 패턴이 감지되어 외부 API 폴백을 차단했습니다."
+                    f"{ollama_msg} 민감 정보 패턴이 감지되어 외부 API 폴백을 차단했습니다."
                 ) from ollama_exc
             can, why = self._api_precheck(fb)
             if not can:
+                api_key_env = str(fb.get("api_key_env", "GEMINI_API_KEY"))
+                if why.startswith("api_key_missing"):
+                    raise BrainError(
+                        f"{ollama_msg} 또한 외부 API 키 환경 변수({api_key_env})가 설정되어 있지 않아 "
+                        f"대체 응답을 받을 수 없어요. Ollama를 실행하거나 {api_key_env}를 설정해 주세요."
+                    ) from ollama_exc
                 raise BrainError(
-                    f"로컬 Ollama({host}) 호출 실패: {ollama_exc}. 외부 API 폴백 불가: {why}"
+                    f"{ollama_msg} 외부 API 폴백 불가({why})."
                 ) from ollama_exc
             try:
                 return self._call_fallback_api(messages, escalated=False, reason=api_reason or "ollama_failed")
@@ -448,7 +516,7 @@ class Brain:
                 raise
             except Exception as api_exc:
                 raise BrainError(
-                    f"로컬 Ollama({host}) 실패: {ollama_exc}; 외부 API 폴백 실패: {api_exc}"
+                    f"로컬 Ollama({host})와 외부 API 모두 호출에 실패했어요. Ollama: {ollama_msg} / 외부 API: {api_exc}"
                 ) from api_exc
 
     # --- 공개 진입점 ---------------------------------------------------
@@ -481,7 +549,7 @@ class Brain:
                             reply.routing_reason = f"api_failed_local_fallback:{complex_reason}"
                         except Exception as ollama_exc:
                             raise BrainError(
-                                f"외부 API와 로컬 Ollama 모두 실패했습니다. API: {api_exc}; Ollama: {ollama_exc}"
+                                f"외부 API와 로컬 Ollama 모두 응답하지 못했어요. 외부 API: {api_exc} / Ollama: {ollama_exc}"
                             ) from ollama_exc
                 else:
                     logger.info("[하이브리드] 일일 비용 상한 초과 → 로컬 Ollama 유지")
@@ -514,3 +582,25 @@ class Brain:
         self.memory.append("assistant", reply.text)
         self.memory.maybe_summarize()
         return reply
+
+    def chat_safe(self, user_text: str) -> BrainReply:
+        """예외로 프로세스가 죽지 않도록 친절한 한국어 안내 BrainReply로 감싸 반환한다."""
+        try:
+            return self.chat(user_text)
+        except BrainError as exc:
+            return BrainReply(
+                text=str(exc),
+                provider="error_notice",
+                model="",
+                used_fallback=True,
+                routing_reason="brain_error",
+            )
+        except Exception as exc:
+            logger.exception("[두뇌] 예기치 않은 오류")
+            return BrainReply(
+                text=f"대화 처리 중 예기치 않은 오류가 발생했어요: {exc}",
+                provider="error_notice",
+                model="",
+                used_fallback=True,
+                routing_reason="unexpected_error",
+            )

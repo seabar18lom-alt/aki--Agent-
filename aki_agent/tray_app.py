@@ -1,15 +1,18 @@
-"""aki-agent v0.4.2 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 end-to-end 연동.
+"""aki-agent v0.5.0 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 end-to-end 연동.
 
 설계 원칙:
 - PySide6는 `run_tray_app()` 내부에서만 지연(lazy) import 한다.
 - 설정 저장(`save_tray_settings`)은 `config/agent.json`의 UI 노출 필드만 병합 갱신하고
-  기존 사용자의 나머지 설정(youtube, brain, paths, memory 등)은 절대 덮어쓰지 않는다.
-- `edge_tts` 폴백 발생 시 원인을 한국어로 요약해 트레이 상태/툴팁/알림에 명확히 표시한다.
+  기존 사용자의 나머지 설정(youtube, paths, memory 등)은 절대 덮어쓰지 않는다.
+- `edge_tts` 폴백 발생 시 원인을 한국어로 요약해 트레이 상태/툴팁/배지/알림에 명확히 표시한다.
+- 대화 창은 멀티라인 입력(Enter 전송 / Shift+Enter 줄바꿈), 응답 중 상태 표시, 말풍선 자동 스크롤,
+  음성 재생 중지/다시듣기, 현재 `.pth`/`.ckpt`/`.wav` 상태 배지를 제공한다.
 - 트레이 메뉴 `업데이트 확인` 및 시작 시 자동 확인을 `perform_update()`에 실제 연결한다.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import subprocess
 import sys
@@ -18,11 +21,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
+from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, load_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights
-from aki_agent.updater import UpdateInfo, check_for_update, perform_update
-from aki_agent.voice import VoiceEngine, summarize_fallback_reason_ko
+from aki_agent.updater import (
+    UpdateError,
+    UpdateInfo,
+    check_for_update,
+    parse_version,
+    perform_update,
+)
+from aki_agent.voice import AudioPlaybackController, VoiceEngine, summarize_fallback_reason_ko
+
+
+def effective_app_version(cfg_version: str | None = None, package_version: str = PACKAGE_VERSION) -> str:
+    """패키지 코드 버전과 설정 파일 버전 중 더 높은 값을 반환한다(업데이트 후 루프 방지)."""
+    pkg = str(package_version or "0.0.0").strip().lstrip("vV")
+    cfg_v = str(cfg_version or "").strip().lstrip("vV")
+    if not cfg_v:
+        return pkg
+    if parse_version(cfg_v) > parse_version(pkg):
+        return cfg_v
+    return pkg
 
 
 @dataclass(slots=True)
@@ -42,6 +63,14 @@ class TraySettings:
     updater_enabled: bool = False
     updater_manifest_url: str = ""
     updater_auto_apply: bool = False
+    # 하이브리드 LLM 설정: None이면 기존 config/agent.json 값을 그대로 보존한다.
+    ollama_host: str | None = None
+    ollama_model: str | None = None
+    hybrid_enabled: bool | None = None
+    fallback_api_enabled: bool | None = None
+    fallback_api_base_url: str | None = None
+    fallback_api_model: str | None = None
+    fallback_api_key_env: str | None = None
 
 
 def _short_name(path_str: str, fallback: str = "(기본값)") -> str:
@@ -49,20 +78,62 @@ def _short_name(path_str: str, fallback: str = "(기본값)") -> str:
     return Path(s).name if s else fallback
 
 
+def format_model_badges(cfg: AgentConfig, last_voice_status: str = "") -> dict[str, str]:
+    """대화 창 상단 배지에 표시할 현재 `.pth`/`.ckpt`/`.wav` 및 보이스 상태를 반환한다."""
+    gs = (cfg.voice or {}).get("gpt_sovits", {}) or {}
+    return {
+        "pth": _short_name(gs.get("sovits_weights_path", ""), "(기본값)"),
+        "ckpt": _short_name(gs.get("gpt_weights_path", ""), "(기본값)"),
+        "wav": _short_name(gs.get("ref_audio_path", ""), "(미지정)"),
+        "voice_status": str(last_voice_status or "대기 중"),
+    }
+
+
 def format_status_summary(cfg: AgentConfig, last_voice_status: str = "") -> str:
     """현재 적용된 모델(.pth/.ckpt)·레퍼런스 음성 파일명과 보이스 상태를 요약한다."""
-    gs = (cfg.voice or {}).get("gpt_sovits", {}) or {}
-    pth_name = _short_name(gs.get("sovits_weights_path", ""))
-    ckpt_name = _short_name(gs.get("gpt_weights_path", ""))
-    ref_name = _short_name(gs.get("ref_audio_path", ""), "(미지정)")
+    badges = format_model_badges(cfg, last_voice_status)
     lines = [
-        f"SoVITS(.pth): {pth_name}",
-        f"GPT(.ckpt): {ckpt_name}",
-        f"레퍼런스: {ref_name}",
+        f"SoVITS(.pth): {badges['pth']}",
+        f"GPT(.ckpt): {badges['ckpt']}",
+        f"레퍼런스: {badges['wav']}",
     ]
     if last_voice_status:
         lines.append(f"보이스 상태: {last_voice_status}")
     return " | ".join(lines)
+
+
+def format_chat_bubble_html(role: str, text: str, meta: str = "") -> str:
+    """대화 로그용 HTML 이스케이프 말풍선 마크업을 생성한다."""
+    safe_text = html.escape(str(text or "")).replace("\n", "<br>")
+    safe_meta = html.escape(str(meta or "").strip())
+    if role == "user":
+        return (
+            "<div style='margin:6px 0 6px 40px; padding:8px 11px; "
+            "background-color:#E7F0FD; border-radius:10px; color:#1B2A4A;'>"
+            "<b>나</b><br>"
+            f"{safe_text}"
+            "</div>"
+        )
+    if role == "system":
+        return (
+            "<div style='margin:4px 0; padding:6px 10px; "
+            "background-color:#FFF7E6; border-radius:8px; color:#7A4F01; font-size:12px;'>"
+            f"{safe_text}"
+            "</div>"
+        )
+    meta_html = (
+        f"<div style='margin-top:4px; color:#667085; font-size:11px;'>[{safe_meta}]</div>"
+        if safe_meta
+        else ""
+    )
+    return (
+        "<div style='margin:6px 40px 6px 0; padding:8px 11px; "
+        "background-color:#F3F4F6; border-radius:10px; color:#1F2937;'>"
+        "<b>아키</b><br>"
+        f"{safe_text}"
+        f"{meta_html}"
+        "</div>"
+    )
 
 
 def load_tray_settings(cfg: AgentConfig) -> TraySettings:
@@ -71,6 +142,10 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
     srv = gs.get("server", {}) or {}
     extra = gs.get("extra_params", {}) or {}
     upd = cfg.updater or {}
+    brain = cfg.brain or {}
+    hybrid = brain.get("hybrid", {}) if isinstance(brain.get("hybrid"), dict) else {}
+    fb = brain.get("fallback_api", {}) if isinstance(brain.get("fallback_api"), dict) else {}
+
     temp = extra.get("temperature", 1)
     if isinstance(temp, float) and temp.is_integer():
         temp = int(temp)
@@ -90,11 +165,21 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         updater_enabled=bool(upd.get("enabled", False)),
         updater_manifest_url=str(upd.get("manifest_url", "") or ""),
         updater_auto_apply=bool(upd.get("auto_apply", False)),
+        ollama_host=str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434"),
+        ollama_model=str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b"),
+        hybrid_enabled=bool(hybrid.get("enabled", True)),
+        fallback_api_enabled=bool(fb.get("enabled", True)),
+        fallback_api_base_url=str(
+            fb.get("base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
+            or "https://generativelanguage.googleapis.com/v1beta/openai"
+        ),
+        fallback_api_model=str(fb.get("model", "gemini-2.5-flash") or "gemini-2.5-flash"),
+        fallback_api_key_env=str(fb.get("api_key_env", "GEMINI_API_KEY") or "GEMINI_API_KEY"),
     )
 
 
 def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
-    """config/agent.json의 보이스/서버/가중치/업데이터 항목만 안전하게 병합 저장한다(다른 키 보존)."""
+    """config/agent.json의 보이스/서버/가중치/업데이터/하이브리드 LLM 항목만 안전하게 병합 저장한다(다른 키 보존)."""
     cfg_path = Path(base_dir).resolve() / "config" / "agent.json"
     example_path = Path(base_dir).resolve() / "config" / "agent.example.json"
 
@@ -136,6 +221,50 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
     upd["manifest_url"] = str(settings.updater_manifest_url).strip()
     upd["auto_apply"] = bool(settings.updater_auto_apply)
 
+    if any(
+        val is not None
+        for val in (
+            settings.ollama_host,
+            settings.ollama_model,
+            settings.hybrid_enabled,
+            settings.fallback_api_enabled,
+            settings.fallback_api_base_url,
+            settings.fallback_api_model,
+            settings.fallback_api_key_env,
+        )
+    ):
+        brain = data.setdefault("brain", {})
+        if settings.ollama_host is not None:
+            brain["ollama_host"] = str(settings.ollama_host).strip() or "http://127.0.0.1:11434"
+        if settings.ollama_model is not None:
+            brain["ollama_model"] = str(settings.ollama_model).strip() or "qwen2.5:7b"
+        if settings.hybrid_enabled is not None:
+            hybrid = brain.setdefault("hybrid", {})
+            if isinstance(hybrid, dict):
+                hybrid["enabled"] = bool(settings.hybrid_enabled)
+        if any(
+            val is not None
+            for val in (
+                settings.fallback_api_enabled,
+                settings.fallback_api_base_url,
+                settings.fallback_api_model,
+                settings.fallback_api_key_env,
+            )
+        ):
+            fb = brain.setdefault("fallback_api", {})
+            if isinstance(fb, dict):
+                if settings.fallback_api_enabled is not None:
+                    fb["enabled"] = bool(settings.fallback_api_enabled)
+                if settings.fallback_api_base_url is not None:
+                    fb["base_url"] = (
+                        str(settings.fallback_api_base_url).strip()
+                        or "https://generativelanguage.googleapis.com/v1beta/openai"
+                    )
+                if settings.fallback_api_model is not None:
+                    fb["model"] = str(settings.fallback_api_model).strip() or "gemini-2.5-flash"
+                if settings.fallback_api_key_env is not None:
+                    fb["api_key_env"] = str(settings.fallback_api_key_env).strip() or "GEMINI_API_KEY"
+
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -156,18 +285,30 @@ class TrayController:
         weights_applier: Callable[..., tuple[bool, str]] | None = None,
         update_checker: Callable[..., UpdateInfo | None] | None = None,
         update_performer: Callable[..., dict[str, Any]] | None = None,
+        playback: AudioPlaybackController | None = None,
+        app_version: str | None = None,
     ) -> None:
         self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
         self.cfg = cfg or load_config(base_dir=self.base_dir, ensure_dirs=True)
         gs_srv = (self.cfg.voice.get("gpt_sovits", {}) or {}).get("server", {}) or {}
         self.server = server_manager or GPTSoVITSServerManager(gs_srv, base_dir=self.base_dir)
+        self.playback = playback or AudioPlaybackController()
         self._brain_factory = brain_factory or self._default_brain
         self._voice_factory = voice_factory or self._default_voice
         self._weights_applier = weights_applier or apply_weights
         self._update_checker = update_checker or check_for_update
         self._update_performer = update_performer or perform_update
+        self._explicit_app_version = app_version
         self.last_server_status: ServerStatus | None = None
         self.last_voice_status: str = "대기 중"
+        self.last_update_status: str = ""
+        self.last_audio_path: Path | None = None
+
+    @property
+    def app_version(self) -> str:
+        if self._explicit_app_version:
+            return self._explicit_app_version
+        return effective_app_version(self.cfg.version)
 
     @staticmethod
     def _default_brain(cfg: AgentConfig) -> Brain:
@@ -180,9 +321,13 @@ class TrayController:
         tracker = DailyCostTracker(cfg.api_usage_file, fb_limit)
         return Brain(cfg.brain, cfg.persona, memory, tracker)
 
-    @staticmethod
-    def _default_voice(cfg: AgentConfig) -> VoiceEngine:
-        return VoiceEngine(cfg.voice, cfg.audio_output_dir, base_dir=cfg.base_dir)
+    def _default_voice(self, cfg: AgentConfig) -> VoiceEngine:
+        return VoiceEngine(
+            cfg.voice,
+            cfg.audio_output_dir,
+            base_dir=cfg.base_dir,
+            playback=self.playback,
+        )
 
     def startup(self) -> ServerStatus:
         self.last_server_status = self.server.ensure_running()
@@ -199,10 +344,28 @@ class TrayController:
                 self.last_voice_status = "GPT-SoVITS 준비됨"
         return self.last_server_status
 
+    def check_update_detailed(self) -> tuple[UpdateInfo | None, str]:
+        """수동·자동 업데이트 확인: (UpdateInfo | None, 상태 안내 메시지)를 반환한다."""
+        upd_cfg = self.cfg.updater or {}
+        if not bool(upd_cfg.get("enabled", False)) or not str(upd_cfg.get("manifest_url", "")).strip():
+            msg = "업데이트 채널이 꺼져 있거나 manifest_url이 비어 있습니다. 설정 창에서 입력해 주세요."
+            self.last_update_status = msg
+            return None, msg
+        upd = self._update_checker(upd_cfg, self.app_version)
+        if upd and upd.has_update:
+            msg = f"새 버전 {upd.latest_version} 사용 가능 (현재 v{self.app_version})"
+            self.last_update_status = msg
+            return upd, msg
+        msg = f"현재 최신 버전(v{self.app_version})입니다."
+        self.last_update_status = msg
+        return upd, msg
+
     def check_update_safe(self) -> UpdateInfo | None:
         try:
-            return self._update_checker(self.cfg.updater, self.cfg.version)
-        except Exception:
+            upd, _ = self.check_update_detailed()
+            return upd
+        except Exception as exc:
+            self.last_update_status = f"업데이트 확인 실패: {exc}"
             return None
 
     def perform_update_now(self, upd: UpdateInfo, is_frozen_exe: bool | None = None) -> dict[str, Any]:
@@ -216,6 +379,10 @@ class TrayController:
 
     def reload_config(self) -> AgentConfig:
         self.cfg = load_config(base_dir=self.base_dir, ensure_dirs=True)
+        gs_srv = (self.cfg.voice.get("gpt_sovits", {}) or {}).get("server", {}) or {}
+        update_fn = getattr(self.server, "update_config", None)
+        if callable(update_fn):
+            update_fn(gs_srv)
         return self.cfg
 
     def apply_settings_weights(self, settings: TraySettings) -> tuple[bool, str]:
@@ -229,13 +396,39 @@ class TrayController:
         self.last_voice_status = msg if ok else f"가중치 오류: {msg}"
         return ok, msg
 
+    def model_badges(self) -> dict[str, str]:
+        return format_model_badges(self.cfg, self.last_voice_status)
+
     def tooltip_text(self) -> str:
-        return f"aki-agent v{self.cfg.version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
+        return f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
+
+    def stop_audio(self) -> bool:
+        """현재 재생 중인 합성 음성을 즉시 중지한다."""
+        stopped = self.playback.stop()
+        if stopped:
+            self.last_voice_status = "재생 중지됨"
+        return stopped
+
+    def replay_last_audio(self) -> tuple[bool, str]:
+        """가장 최근 합성된 음성을 다시 재생한다."""
+        path = self.last_audio_path
+        if path is None or not Path(path).exists():
+            return False, "다시 들을 최근 음성 파일이 아직 없어요."
+        ok = self.playback.play(Path(path), blocking=True)
+        if ok:
+            return True, f"다시듣기 완료 ({Path(path).name})"
+        return False, "음성 재생이 중지되었거나 로컬 플레이어를 실행할 수 없어요."
 
     def send_chat(self, text: str, speak: bool | None = None) -> tuple[str, str]:
         brain = self._brain_factory(self.cfg)
-        reply = brain.chat(text)
-        voice_note = ""
+        try:
+            reply = brain.chat(text)
+        except BrainError as exc:
+            return f"[안내] {exc}", "응답 실패"
+        except Exception as exc:
+            return f"[안내] 대화 처리 중 예기치 않은 오류가 발생했어요: {exc}", "응답 실패"
+
+        meta_parts: list[str] = [f"{reply.provider}:{reply.model}" if reply.model else reply.provider]
         use_speak = (
             bool(self.cfg.voice.get("enabled", True))
             if speak is None
@@ -245,40 +438,52 @@ class TrayController:
             try:
                 voice = self._voice_factory(self.cfg)
                 res = voice.speak(reply.text, play=True)
+                if res.output_path and Path(res.output_path).exists():
+                    self.last_audio_path = Path(res.output_path)
                 reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
                 self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
-                voice_note = f"{res.adapter_name} · {reason} (재생={res.played})"
+                meta_parts.append(f"{res.adapter_name} · {reason} (재생={res.played})")
             except Exception as exc:
                 self.last_voice_status = f"음성 오류: {exc}"
-                voice_note = f"음성 오류: {exc}"
-        return reply.text, voice_note
+                meta_parts.append(f"음성 오류: {exc}")
+        return reply.text, " | ".join(meta_parts)
 
     def test_voice(self, sample_text: str = "안녕하세요, 아키예요. 목소리 테스트 중이에요.") -> str:
         if not bool(self.cfg.voice.get("enabled", True)):
             return "설정에 따라 목소리 출력이 꺼져 있어요."
         voice = self._voice_factory(self.cfg)
         res = voice.speak(sample_text, play=True)
+        if res.output_path and Path(res.output_path).exists():
+            self.last_audio_path = Path(res.output_path)
         reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
         self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
         return f"완료: {res.adapter_name} / {reason} / fallback={res.used_fallback} / 재생={res.played}"
 
     def run_env_check(self) -> str:
-        script = self.base_dir / "check_env.py"
-        if not script.exists():
-            return "check_env.py 파일을 찾을 수 없습니다."
-        proc = subprocess.run(
-            [sys.executable, str(script)],
-            cwd=str(self.base_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-        return (proc.stdout + "\n" + proc.stderr).strip()
+        try:
+            from aki_agent.env_check import format_env_report
+
+            return format_env_report(base_dir=self.base_dir)
+        except Exception:
+            script = self.base_dir / "check_env.py"
+            if not script.exists():
+                return "check_env.py 파일을 찾을 수 없습니다."
+            if getattr(sys, "frozen", False):
+                return "환경 점검 모듈을 불러오지 못했습니다."
+            proc = subprocess.run(
+                [sys.executable, str(script)],
+                cwd=str(self.base_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            return (proc.stdout + "\n" + proc.stderr).strip()
 
     def shutdown(self) -> bool:
+        self.playback.stop()
         if self.server.stop_on_exit:
             return self.server.stop()
         return False
@@ -306,8 +511,8 @@ def _create_default_icon():
 def run_tray_app(base_dir: Path | None = None) -> int:
     """콘솔 창 없는 PySide6 시스템 트레이 앱 실행."""
     try:
-        from PySide6.QtCore import QObject, Signal
-        from PySide6.QtGui import QAction
+        from PySide6.QtCore import QObject, Qt, Signal
+        from PySide6.QtGui import QAction, QTextCursor
         from PySide6.QtWidgets import (
             QApplication,
             QCheckBox,
@@ -323,8 +528,10 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             QPlainTextEdit,
             QPushButton,
             QSystemTrayIcon,
+            QTabWidget,
             QTextEdit,
             QVBoxLayout,
+            QWidget,
         )
     except ImportError as exc:
         print(
@@ -343,17 +550,30 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     tray = QSystemTrayIcon(icon, app)
     tray.setToolTip(controller.tooltip_text())
 
+    class _ChatInputEdit(QPlainTextEdit):
+        send_requested = Signal()
+
+        def keyPressEvent(self, event):  # noqa: N802
+            key = event.key()
+            mods = event.modifiers()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (mods & Qt.KeyboardModifier.ShiftModifier):
+                event.accept()
+                self.send_requested.emit()
+                return
+            super().keyPressEvent(event)
+
     class Bridge(QObject):
         notify = Signal(str, str)
         server_ready = Signal(str)
         chat_reply = Signal(str, str)
+        audio_status = Signal(str)
         update_found = Signal(object)
         update_done = Signal(bool, str, bool)
 
     bridge = Bridge()
-
-    def _refresh_tooltip():
-        tray.setToolTip(controller.tooltip_text())
+    update_lock = threading.Lock()
+    update_busy = {"active": False}
+    chat_busy = {"active": False}
 
     def _quit():
         controller.shutdown()
@@ -361,23 +581,35 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         app.quit()
 
     def _run_update_worker(upd: UpdateInfo):
+        with update_lock:
+            if update_busy["active"]:
+                bridge.notify.emit("aki-agent 업데이트", "이미 업데이트가 진행 중입니다.")
+                return
+            update_busy["active"] = True
+
         def _worker():
             try:
                 res = controller.perform_update_now(upd)
-                if res.get("requires_exit"):
+                mode = res.get("mode", "")
+                if mode == "up_to_date":
+                    bridge.update_done.emit(True, str(res.get("message", "이미 최신 버전입니다.")), False)
+                elif res.get("requires_exit"):
                     bridge.update_done.emit(
                         True,
-                        f"v{upd.latest_version} 업데이트를 시작합니다. 앱이 종료된 뒤 자동 교체·재실행됩니다.",
+                        f"{upd.latest_version} 업데이트를 시작합니다. 앱이 종료된 뒤 자동 교체·재실행됩니다.",
                         True,
                     )
                 else:
                     bridge.update_done.emit(
                         True,
-                        f"v{upd.latest_version} 업데이트 적용 완료 ({res.get('applied_count', 0)}개 파일). 앱을 다시 시작하면 반영됩니다.",
+                        f"{upd.latest_version} 업데이트 적용 완료 ({res.get('applied_count', 0)}개 파일). 앱을 다시 시작하면 반영됩니다.",
                         False,
                     )
             except Exception as exc:
                 bridge.update_done.emit(False, f"업데이트 실패: {exc}", False)
+            finally:
+                with update_lock:
+                    update_busy["active"] = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -385,14 +617,15 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         upd = upd_obj if isinstance(upd_obj, UpdateInfo) else None
         if upd is None or not upd.has_update:
             return
+        ver_label = upd.latest_version if str(upd.latest_version).startswith("v") else f"v{upd.latest_version}"
         if bool((controller.cfg.updater or {}).get("auto_apply", False)):
-            tray.showMessage("aki-agent 자동 업데이트", f"새 버전 v{upd.latest_version} 다운로드·적용을 시작합니다.", icon, 4000)
+            tray.showMessage("aki-agent 자동 업데이트", f"새 버전 {ver_label} 다운로드·적용을 시작합니다.", icon, 4000)
             _run_update_worker(upd)
             return
         ans = QMessageBox.question(
             None,
             "aki-agent 업데이트",
-            f"새 버전 v{upd.latest_version}이(가) 있습니다 (현재 v{upd.current_version}).\n"
+            f"새 버전 {ver_label}이(가) 있습니다 (현재 v{upd.current_version}).\n"
             "지금 다운로드 및 업데이트할까요?\n"
             "(config/agent.json · memory · outputs는 보존됩니다)",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -408,82 +641,179 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     def _manual_check_update():
         def _worker():
-            upd_cfg = controller.cfg.updater or {}
-            if not bool(upd_cfg.get("enabled", False)) or not str(upd_cfg.get("manifest_url", "")).strip():
-                bridge.notify.emit(
-                    "aki-agent 업데이트 확인",
-                    "업데이트 채널이 꺼져 있거나 manifest_url이 비어 있습니다. 설정 창에서 입력해 주세요.",
-                )
-                return
             try:
-                upd = check_for_update(upd_cfg, controller.cfg.version)
+                upd, msg = controller.check_update_detailed()
+            except UpdateError as exc:
+                bridge.notify.emit("aki-agent 업데이트 오류", str(exc))
+                return
             except Exception as exc:
                 bridge.notify.emit("aki-agent 업데이트 오류", f"확인 실패: {exc}")
                 return
             if upd and upd.has_update:
                 bridge.update_found.emit(upd)
             else:
-                bridge.notify.emit("aki-agent 업데이트 확인", f"현재 최신 버전(v{controller.cfg.version})입니다.")
+                bridge.notify.emit("aki-agent 업데이트 확인", msg)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     # 대화 창
     chat_dlg = QDialog()
-    chat_dlg.setWindowTitle("아키와 대화하기 (aki-agent v0.4.2)")
-    chat_dlg.resize(520, 420)
+    chat_dlg.setWindowTitle(f"아키와 대화하기 (aki-agent v{controller.app_version})")
+    chat_dlg.resize(580, 500)
     chat_layout = QVBoxLayout(chat_dlg)
+
+    badge_row = QHBoxLayout()
+    badge_style = (
+        "background-color:#EEF2FF; color:#1E3A8A; border:1px solid #C7D2FE; "
+        "border-radius:10px; padding:2px 8px; font-size:11px;"
+    )
+    badge_voice_style = (
+        "background-color:#ECFDF5; color:#065F46; border:1px solid #A7F3D0; "
+        "border-radius:10px; padding:2px 8px; font-size:11px;"
+    )
+    lbl_badge_pth = QLabel()
+    lbl_badge_ckpt = QLabel()
+    lbl_badge_wav = QLabel()
+    lbl_badge_voice = QLabel()
+    for lbl in (lbl_badge_pth, lbl_badge_ckpt, lbl_badge_wav):
+        lbl.setStyleSheet(badge_style)
+        badge_row.addWidget(lbl)
+    lbl_badge_voice.setStyleSheet(badge_voice_style)
+    badge_row.addWidget(lbl_badge_voice)
+    badge_row.addStretch(1)
+
     chat_log = QTextEdit()
     chat_log.setReadOnly(True)
-    chat_input = QLineEdit()
-    chat_input.setPlaceholderText("메시지를 입력하고 Enter를 누르세요...")
+    chat_log.setPlaceholderText("아키에게 말을 걸어 보세요.")
+
+    chat_status_lbl = QLabel("준비됨")
+    chat_status_lbl.setStyleSheet("color:#4B5563; font-size:12px; padding:2px 0;")
+
+    voice_ctrl_row = QHBoxLayout()
     speak_cb = QCheckBox("응답을 목소리로 재생")
     speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
+    btn_stop_audio = QPushButton("재생 중지")
+    btn_replay_audio = QPushButton("다시듣기")
+    btn_replay_audio.setEnabled(False)
+    voice_ctrl_row.addWidget(speak_cb)
+    voice_ctrl_row.addStretch(1)
+    voice_ctrl_row.addWidget(btn_replay_audio)
+    voice_ctrl_row.addWidget(btn_stop_audio)
+
+    chat_input = _ChatInputEdit()
+    chat_input.setPlaceholderText("메시지를 입력하세요 (Enter 전송 / Shift+Enter 줄바꿈)...")
+    chat_input.setMinimumHeight(56)
+    chat_input.setMaximumHeight(110)
     send_btn = QPushButton("보내기")
+    send_btn.setMinimumHeight(56)
     input_row = QHBoxLayout()
-    input_row.addWidget(chat_input)
+    input_row.addWidget(chat_input, 1)
     input_row.addWidget(send_btn)
-    chat_layout.addWidget(chat_log)
-    chat_layout.addWidget(speak_cb)
+
+    chat_layout.addLayout(badge_row)
+    chat_layout.addWidget(chat_log, 1)
+    chat_layout.addWidget(chat_status_lbl)
+    chat_layout.addLayout(voice_ctrl_row)
     chat_layout.addLayout(input_row)
 
+    def _scroll_chat_bottom():
+        chat_log.moveCursor(QTextCursor.MoveOperation.End)
+        sb = chat_log.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(sb.maximum())
+        chat_log.ensureCursorVisible()
+
+    def _refresh_status_views():
+        tray.setToolTip(controller.tooltip_text())
+        badges = controller.model_badges()
+        lbl_badge_pth.setText(f".pth: {badges['pth']}")
+        lbl_badge_ckpt.setText(f".ckpt: {badges['ckpt']}")
+        lbl_badge_wav.setText(f".wav: {badges['wav']}")
+        lbl_badge_voice.setText(f"보이스: {badges['voice_status']}")
+        btn_replay_audio.setEnabled(
+            controller.last_audio_path is not None and Path(controller.last_audio_path).exists()
+        )
+
+    _refresh_status_views()
+
     def _on_send():
-        msg = chat_input.text().strip()
+        if chat_busy["active"]:
+            return
+        msg = chat_input.toPlainText().strip()
         if not msg:
             return
+        chat_busy["active"] = True
         chat_input.clear()
-        chat_log.append(f"<b>나:</b> {msg}")
+        send_btn.setEnabled(False)
         want_speak = speak_cb.isChecked()
+        chat_status_lbl.setText("아키가 생각 중이에요..." + (" (응답 후 음성 합성)" if want_speak else ""))
+        chat_log.append(format_chat_bubble_html("user", msg))
+        _scroll_chat_bottom()
 
         def _worker():
             try:
                 reply, vnote = controller.send_chat(msg, speak=want_speak)
                 bridge.chat_reply.emit(reply, vnote)
             except Exception as exc:
-                bridge.chat_reply.emit(f"[오류] {exc}", "")
+                bridge.chat_reply.emit(f"[안내] 대화 처리 중 오류가 발생했어요: {exc}", "오류")
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _append_reply(reply: str, vnote: str):
-        suffix = f" <span style='color:#666'>[{vnote}]</span>" if vnote else ""
-        chat_log.append(f"<b>아키:</b> {reply}{suffix}")
-        _refresh_tooltip()
+        chat_busy["active"] = False
+        send_btn.setEnabled(True)
+        chat_status_lbl.setText("준비됨")
+        chat_log.append(format_chat_bubble_html("assistant", reply, vnote))
+        _scroll_chat_bottom()
+        _refresh_status_views()
+        chat_input.setFocus()
+
+    def _on_stop_audio():
+        stopped = controller.stop_audio()
+        chat_status_lbl.setText("음성 재생을 중지했어요." if stopped else "현재 재생 중인 음성이 없어요.")
+        _refresh_status_views()
+
+    def _on_replay_audio():
+        if controller.last_audio_path is None or not Path(controller.last_audio_path).exists():
+            chat_status_lbl.setText("다시 들을 최근 음성이 아직 없어요.")
+            return
+        chat_status_lbl.setText("최근 음성을 다시 재생 중이에요...")
+
+        def _worker():
+            _, msg = controller.replay_last_audio()
+            bridge.audio_status.emit(msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_audio_status(msg: str):
+        chat_status_lbl.setText(msg)
+        _refresh_status_views()
 
     bridge.chat_reply.connect(_append_reply)
+    bridge.audio_status.connect(_on_audio_status)
     send_btn.clicked.connect(_on_send)
-    chat_input.returnPressed.connect(_on_send)
+    chat_input.send_requested.connect(_on_send)
+    btn_stop_audio.clicked.connect(_on_stop_audio)
+    btn_replay_audio.clicked.connect(_on_replay_audio)
 
-    # 설정 창 (찾아보기 5종 + 업데이터 설정)
+    # 설정 창 (보이스·가중치 찾아보기 5종 / 하이브리드 LLM / 자동 업데이트)
     def _open_settings():
         st = load_tray_settings(controller.cfg)
         dlg = QDialog()
-        dlg.setWindowTitle("aki-agent v0.4.2 설정")
-        dlg.resize(620, 520)
-        form = QFormLayout(dlg)
+        dlg.setWindowTitle(f"aki-agent v{controller.app_version} 설정")
+        dlg.resize(650, 560)
+        root_lay = QVBoxLayout(dlg)
 
         lbl_status = QLabel(format_status_summary(controller.cfg, controller.last_voice_status))
         lbl_status.setWordWrap(True)
         lbl_status.setStyleSheet("color:#2B5B9E; font-weight:bold; padding:4px;")
-        form.addRow("현재 상태", lbl_status)
+        root_lay.addWidget(lbl_status)
+
+        tabs = QTabWidget()
+
+        # --- 탭 1: 보이스 · GPT-SoVITS ---
+        voice_tab = QWidget()
+        voice_form = QFormLayout(voice_tab)
 
         cb_voice = QCheckBox("목소리 사용 (TTS 전체)")
         cb_voice.setChecked(st.voice_enabled)
@@ -497,11 +827,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         def _file_row(initial: str, title: str, filt: str):
             edit = QLineEdit(initial)
             btn = QPushButton("찾아보기")
-            btn.clicked.connect(
-                lambda: (lambda p: edit.setText(p[0]) if p[0] else None)(
-                    QFileDialog.getOpenFileName(dlg, title, "", filt)
-                )
-            )
+
+            def _browse():
+                start_dir = str(Path(edit.text().strip()).parent) if edit.text().strip() else ""
+                selected, _ = QFileDialog.getOpenFileName(dlg, title, start_dir, filt)
+                if selected:
+                    edit.setText(selected)
+
+            btn.clicked.connect(_browse)
             row = QHBoxLayout()
             row.addWidget(edit)
             row.addWidget(btn)
@@ -509,11 +842,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         ed_dir = QLineEdit(st.server_install_dir)
         btn_dir = QPushButton("찾아보기")
-        btn_dir.clicked.connect(
-            lambda: (lambda p: ed_dir.setText(p) if p else None)(
-                QFileDialog.getExistingDirectory(dlg, "GPT-SoVITS 폴더 선택")
-            )
-        )
+
+        def _browse_dir():
+            selected = QFileDialog.getExistingDirectory(dlg, "GPT-SoVITS 폴더 선택", ed_dir.text().strip())
+            if selected:
+                ed_dir.setText(selected)
+
+        btn_dir.clicked.connect(_browse_dir)
         row_dir = QHBoxLayout()
         row_dir.addWidget(ed_dir)
         row_dir.addWidget(btn_dir)
@@ -529,35 +864,76 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         cmb_split.setCurrentText(st.text_split_method)
         ed_temp = QLineEdit(str(st.temperature))
 
+        voice_form.addRow(cb_voice)
+        voice_form.addRow(cb_gs)
+        voice_form.addRow(cb_auto)
+        voice_form.addRow(cb_play)
+        voice_form.addRow("GPT-SoVITS 폴더", row_dir)
+        voice_form.addRow("Python 실행 파일", ed_py)
+        voice_form.addRow("tts_infer.yaml", row_yaml)
+        voice_form.addRow("SoVITS (.pth)", row_pth)
+        voice_form.addRow("GPT (.ckpt)", row_ckpt)
+        voice_form.addRow("레퍼런스 음성", row_ref)
+        voice_form.addRow("문장 분할(split)", cmb_split)
+        voice_form.addRow("temperature", ed_temp)
+        tabs.addTab(voice_tab, "보이스 · GPT-SoVITS")
+
+        # --- 탭 2: 하이브리드 LLM (Ollama / Gemini) ---
+        llm_tab = QWidget()
+        llm_form = QFormLayout(llm_tab)
+
+        ed_ollama_host = QLineEdit(st.ollama_host or "http://127.0.0.1:11434")
+        ed_ollama_model = QLineEdit(st.ollama_model or "qwen2.5:7b")
+        cb_hybrid = QCheckBox("복합 요청 시 외부 API 자동 에스컬레이션 (hybrid.enabled)")
+        cb_hybrid.setChecked(True if st.hybrid_enabled is None else bool(st.hybrid_enabled))
+        cb_fb_en = QCheckBox("외부 API 폴백/에스컬레이션 사용 (fallback_api.enabled)")
+        cb_fb_en.setChecked(True if st.fallback_api_enabled is None else bool(st.fallback_api_enabled))
+        ed_fb_url = QLineEdit(
+            st.fallback_api_base_url or "https://generativelanguage.googleapis.com/v1beta/openai"
+        )
+        ed_fb_model = QLineEdit(st.fallback_api_model or "gemini-2.5-flash")
+        ed_fb_env = QLineEdit(st.fallback_api_key_env or "GEMINI_API_KEY")
+        lbl_key_note = QLabel(
+            "보안 안내: 실제 API 키 값은 여기 입력하지 말고 Windows 환경 변수(기본 GEMINI_API_KEY)에 설정하세요."
+        )
+        lbl_key_note.setWordWrap(True)
+        lbl_key_note.setStyleSheet("color:#6B7280; font-size:11px;")
+
+        llm_form.addRow("Ollama 엔드포인트", ed_ollama_host)
+        llm_form.addRow("Ollama 모델", ed_ollama_model)
+        llm_form.addRow(cb_hybrid)
+        llm_form.addRow(cb_fb_en)
+        llm_form.addRow("Gemini/외부 API URL", ed_fb_url)
+        llm_form.addRow("Gemini/외부 API 모델", ed_fb_model)
+        llm_form.addRow("API 키 환경 변수명", ed_fb_env)
+        llm_form.addRow(lbl_key_note)
+        tabs.addTab(llm_tab, "하이브리드 LLM")
+
+        # --- 탭 3: 자동 업데이트 ---
+        upd_tab = QWidget()
+        upd_form = QFormLayout(upd_tab)
+
         cb_upd_en = QCheckBox("시작 시 자동 업데이트 확인")
         cb_upd_en.setChecked(st.updater_enabled)
         ed_upd_url = QLineEdit(st.updater_manifest_url)
-        ed_upd_url.setPlaceholderText("https://.../latest.json 또는 GitHub Releases API URL")
+        ed_upd_url.setPlaceholderText("https://api.github.com/repos/seabar18lom-alt/aki--Agent-/releases/latest")
         cb_upd_auto = QCheckBox("새 버전 발견 시 묻지 않고 자동 적용 (auto_apply)")
         cb_upd_auto.setChecked(st.updater_auto_apply)
 
-        form.addRow(cb_voice)
-        form.addRow(cb_gs)
-        form.addRow(cb_auto)
-        form.addRow(cb_play)
-        form.addRow("GPT-SoVITS 폴더", row_dir)
-        form.addRow("Python 실행 파일", ed_py)
-        form.addRow("tts_infer.yaml", row_yaml)
-        form.addRow("SoVITS (.pth)", row_pth)
-        form.addRow("GPT (.ckpt)", row_ckpt)
-        form.addRow("레퍼런스 음성", row_ref)
-        form.addRow("문장 분할(split)", cmb_split)
-        form.addRow("temperature", ed_temp)
-        form.addRow(cb_upd_en)
-        form.addRow("업데이트 URL", ed_upd_url)
-        form.addRow(cb_upd_auto)
+        upd_form.addRow(cb_upd_en)
+        upd_form.addRow("업데이트 URL", ed_upd_url)
+        upd_form.addRow(cb_upd_auto)
+        tabs.addTab(upd_tab, "자동 업데이트")
+
+        root_lay.addWidget(tabs, 1)
 
         btn_save = QPushButton("저장 및 적용")
         btn_cancel = QPushButton("취소")
         btns = QHBoxLayout()
+        btns.addStretch(1)
         btns.addWidget(btn_save)
         btns.addWidget(btn_cancel)
-        form.addRow(btns)
+        root_lay.addLayout(btns)
 
         def _do_save():
             try:
@@ -582,12 +958,22 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 updater_enabled=cb_upd_en.isChecked(),
                 updater_manifest_url=ed_upd_url.text().strip(),
                 updater_auto_apply=cb_upd_auto.isChecked(),
+                ollama_host=ed_ollama_host.text().strip() or "http://127.0.0.1:11434",
+                ollama_model=ed_ollama_model.text().strip() or "qwen2.5:7b",
+                hybrid_enabled=cb_hybrid.isChecked(),
+                fallback_api_enabled=cb_fb_en.isChecked(),
+                fallback_api_base_url=(
+                    ed_fb_url.text().strip() or "https://generativelanguage.googleapis.com/v1beta/openai"
+                ),
+                fallback_api_model=ed_fb_model.text().strip() or "gemini-2.5-flash",
+                fallback_api_key_env=ed_fb_env.text().strip() or "GEMINI_API_KEY",
             )
             saved = save_tray_settings(controller.base_dir, new_st)
             controller.reload_config()
             _, wmsg = controller.apply_settings_weights(new_st)
-            _refresh_tooltip()
-            QMessageBox.information(dlg, "저장 완료", f"설정을 저장했습니다.\n{saved}\n\n가중치 적용: {wmsg}")
+            speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
+            _refresh_status_views()
+            QMessageBox.information(dlg, "저장 완료", f"설정을 저장하고 즉시 반영했습니다.\n{saved}\n\n가중치 적용: {wmsg}")
             dlg.accept()
 
         btn_save.clicked.connect(_do_save)
@@ -597,8 +983,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     # 환경 점검 창
     def _open_env_check():
         dlg = QDialog()
-        dlg.setWindowTitle("환경 점검 (check_env.py)")
-        dlg.resize(620, 420)
+        dlg.setWindowTitle(f"환경 점검 (aki-agent v{controller.app_version})")
+        dlg.resize(650, 460)
         lay = QVBoxLayout(dlg)
         out = QPlainTextEdit()
         out.setReadOnly(True)
@@ -619,8 +1005,10 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    bridge.notify.connect(lambda t, m: (_refresh_tooltip(), tray.showMessage(t, m, icon, 5000)))
-    bridge.server_ready.connect(lambda m: (_refresh_tooltip(), tray.showMessage("aki-agent v0.4.2", m, icon, 5000)))
+    bridge.notify.connect(lambda t, m: (_refresh_status_views(), tray.showMessage(t, m, icon, 5000)))
+    bridge.server_ready.connect(
+        lambda m: (_refresh_status_views(), tray.showMessage(f"aki-agent v{controller.app_version}", m, icon, 5000))
+    )
     bridge.update_found.connect(_on_update_found)
     bridge.update_done.connect(_on_update_done)
 
@@ -632,7 +1020,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_cfg = QAction("설정", menu)
     act_quit = QAction("종료", menu)
 
-    act_chat.triggered.connect(lambda: (chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
+    act_chat.triggered.connect(lambda: (_refresh_status_views(), chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
     act_upd.triggered.connect(_manual_check_update)
@@ -649,7 +1037,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     tray.setContextMenu(menu)
     tray.activated.connect(
-        lambda reason: (chat_dlg.show(), chat_dlg.raise_())
+        lambda reason: (_refresh_status_views(), chat_dlg.show(), chat_dlg.raise_())
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick
         else None
     )

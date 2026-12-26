@@ -262,10 +262,13 @@ def load_fallback_adapter(voice_cfg: dict[str, Any]) -> TTSAdapter:
     return OfflineFallbackTTSAdapter()
 
 
-def play_audio_local(audio_path: Path) -> bool:
-    """Windows 기본 PowerShell/SoundPlayer 또는 시스템 플레이어로 재생 시도."""
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _build_play_command(audio_path: Path) -> list[str] | None:
+    """현재 플랫폼에서 로컬 오디오를 재생할 명령 배열을 생성한다."""
     if not audio_path.exists():
-        return False
+        return None
     if sys.platform == "win32":
         safe_path = str(audio_path.resolve()).replace("'", "''")
         if audio_path.suffix.lower() == ".wav":
@@ -273,26 +276,127 @@ def play_audio_local(audio_path: Path) -> bool:
         else:
             ps_cmd = (
                 "Add-Type -AssemblyName presentationCore; "
-                f"$p = New-Object System.Windows.Media.MediaPlayer; "
-                f"$p.Open([uri]'{safe_path}'); $p.Play(); Start-Sleep -Seconds 3"
+                "$p = New-Object System.Windows.Media.MediaPlayer; "
+                f"$p.Open([uri]'{safe_path}'); $p.Play(); "
+                "$waitDeadline = (Get-Date).AddSeconds(3); "
+                "while (-not $p.NaturalDuration.HasTimeSpan -and (Get-Date) -lt $waitDeadline) { Start-Sleep -Milliseconds 100 }; "
+                "if ($p.NaturalDuration.HasTimeSpan) { "
+                "  $wait = [math]::Ceiling($p.NaturalDuration.TimeSpan.TotalSeconds) + 1; "
+                "  Start-Sleep -Seconds ([math]::Min($wait, 120)) "
+                "} else { Start-Sleep -Seconds 3 }"
             )
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return proc.returncode == 0
+        return ["powershell", "-NoProfile", "-Command", ps_cmd]
     ffplay = shutil.which("ffplay")
     if ffplay:
-        proc = subprocess.run(
-            [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return proc.returncode == 0
-    return False
+        return [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)]
+    return None
+
+
+class AudioPlaybackController:
+    """중지(stop)·다시듣기(replay)가 가능한 스레드 안전 로컬 오디오 재생 컨트롤러."""
+
+    def __init__(self, popen: Any | None = None) -> None:
+        import threading
+
+        self._popen = popen or subprocess.Popen
+        self._lock = threading.Lock()
+        self._proc: Any | None = None
+        self._stopped_by_user: bool = False
+        self._current_path: Path | None = None
+
+    @property
+    def current_path(self) -> Path | None:
+        with self._lock:
+            return self._current_path
+
+    def is_playing(self) -> bool:
+        with self._lock:
+            proc = self._proc
+            if proc is None:
+                return False
+            poll_fn = getattr(proc, "poll", None)
+            return callable(poll_fn) and poll_fn() is None
+
+    def stop(self) -> bool:
+        """현재 재생 중인 프로세스를 즉시 중지한다. 중지한 프로세스가 있으면 True."""
+        with self._lock:
+            proc = self._proc
+            if proc is None:
+                return False
+            self._stopped_by_user = True
+            self._proc = None
+        stopped = False
+        try:
+            poll_fn = getattr(proc, "poll", None)
+            if not callable(poll_fn) or poll_fn() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    kill_fn = getattr(proc, "kill", None)
+                    if callable(kill_fn):
+                        kill_fn()
+                        try:
+                            proc.wait(timeout=1)
+                        except Exception:
+                            pass
+                stopped = True
+        except Exception as exc:
+            logger.debug("[보이스] 재생 중지 중 예외 무시: %s", exc)
+        return stopped
+
+    def play(self, audio_path: Path, *, blocking: bool = True) -> bool:
+        """오디오 파일을 재생한다. 기존 재생 중이면 먼저 중지한다."""
+        path = Path(audio_path)
+        cmd = _build_play_command(path)
+        if not cmd:
+            return False
+
+        self.stop()
+        kwargs: dict[str, Any] = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+
+        try:
+            proc = self._popen(cmd, **kwargs)
+        except Exception as exc:
+            logger.warning("[보이스] 로컬 오디오 재생 시작 실패: %s", exc)
+            return False
+
+        with self._lock:
+            self._proc = proc
+            self._stopped_by_user = False
+            self._current_path = path
+
+        if not blocking:
+            return True
+
+        try:
+            rc = proc.wait()
+        except Exception:
+            rc = -1
+        finally:
+            with self._lock:
+                was_stopped = self._stopped_by_user
+                if self._proc is proc:
+                    self._proc = None
+        return (rc == 0) and not was_stopped
+
+
+DEFAULT_PLAYBACK = AudioPlaybackController()
+
+
+def stop_audio_local() -> bool:
+    """현재 재생 중인 기본 로컬 오디오를 중지한다."""
+    return DEFAULT_PLAYBACK.stop()
+
+
+def play_audio_local(audio_path: Path) -> bool:
+    """Windows 기본 PowerShell/SoundPlayer 또는 시스템 플레이어로 재생 시도."""
+    return DEFAULT_PLAYBACK.play(Path(audio_path), blocking=True)
 
 
 class VoiceEngine:
@@ -305,12 +409,14 @@ class VoiceEngine:
         adapter: TTSAdapter | None = None,
         fallback_adapter: TTSAdapter | None = None,
         base_dir: Path | None = None,
+        playback: AudioPlaybackController | None = None,
     ) -> None:
         self.cfg = voice_cfg
         self.output_dir = Path(output_dir)
         self.base_dir = base_dir
         self.adapter = adapter or load_adapter(voice_cfg, base_dir=base_dir)
         self.fallback_adapter = fallback_adapter or load_fallback_adapter(voice_cfg)
+        self.playback = playback
 
     def _default_output_path(self) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -351,7 +457,10 @@ class VoiceEngine:
                 result.detail = f"{result.detail} (1차 오류: {exc}; 2차 오류: {exc2})"
 
         if should_play:
-            result.played = play_audio_local(result.output_path)
+            if self.playback is not None:
+                result.played = self.playback.play(result.output_path, blocking=True)
+            else:
+                result.played = play_audio_local(result.output_path)
         return result
 
 
