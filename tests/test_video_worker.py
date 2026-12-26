@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from aki_agent.cli import build_parser
 from aki_agent.video_worker import RenderRequest, VideoWorker, VideoWorkerError, resolve_video_python
@@ -131,7 +132,9 @@ class TestVideoWorker(unittest.TestCase):
             vp = Path(td) / "out.mp4"
             vp.write_bytes(b"mp4")
             worker = VideoWorker({}, Path(td), runner=fake_runner)
-            info = worker.probe_media(vp)
+            # ffprobe가 PATH에 없는 CI(Windows)에서도 동작하도록 탐색 결과를 고정한다.
+            with mock.patch("aki_agent.video_worker.shutil.which", return_value="/usr/bin/ffprobe"):
+                info = worker.probe_media(vp)
             self.assertEqual(info.width, 1920)
             self.assertEqual(info.height, 1080)
             self.assertEqual(info.video_codec, "h264")
