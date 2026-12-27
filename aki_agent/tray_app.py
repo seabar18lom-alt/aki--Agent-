@@ -1,4 +1,7 @@
-"""aki-agent v0.7.0 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동.
+"""aki-agent v0.7.1 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동.
+
+v0.7.1: 설정 창 '음성 호출' 탭에 입력 장치 드롭다운·되돌림 장치 경고·실시간 입력 레벨/최근 들린 문장 진단,
+트레이 호출 테스트 알림을 추가했습니다.
 
 설계 원칙:
 - PySide6는 `run_tray_app()` 내부에서만 지연(lazy) import 한다.
@@ -38,12 +41,21 @@ from aki_agent.voice import AudioPlaybackController, VoiceEngine, summarize_fall
 from aki_agent.wake_popup import create_wake_popup
 from aki_agent.wake_word import (
     DEFAULT_ACK_PHRASES,
+    DEFAULT_INPUT_DEVICE_LABEL,
     DEFAULT_WAKE_PHRASES,
     STT_BACKEND_CHOICES,
+    AudioInputDevice,
     WakeConversation,
     WakeWordConfig,
     WakeWordListener,
     build_stt_backend,
+    format_device_display_label,
+    format_input_diagnostics,
+    format_missing_device_label,
+    format_wake_test_notice,
+    list_audio_input_devices,
+    loopback_device_warning,
+    resolve_input_device_name,
     wake_config_from_agent,
 )
 
@@ -82,6 +94,8 @@ class TraySettings:
     wake_word_stt_backend: str | None = None
     wake_word_auto_hide_sec: float | None = None
     wake_word_ack_phrases: list[str] | None = None
+    # v0.7.1 입력 장치("" = 시스템 기본 사용, 그 외 QAudioDevice.description() 이름)
+    wake_word_input_device: str | None = None
     # 하이브리드 LLM 설정: None이면 기존 config/agent.json 값을 그대로 보존한다.
     ollama_host: str | None = None
     ollama_model: str | None = None
@@ -191,6 +205,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         wake_word_stt_backend=str(wake.stt_backend),
         wake_word_auto_hide_sec=float(wake.auto_hide_sec),
         wake_word_ack_phrases=list(wake.ack_phrases),
+        wake_word_input_device=str(wake.input_device or ""),
         ollama_host=str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434"),
         ollama_model=str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b"),
         hybrid_enabled=bool(hybrid.get("enabled", True)),
@@ -297,6 +312,7 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
         "stt_backend": settings.wake_word_stt_backend,
         "auto_hide_sec": settings.wake_word_auto_hide_sec,
         "ack_phrases": settings.wake_word_ack_phrases,
+        "input_device": settings.wake_word_input_device,
     }
     if any(val is not None for val in wake_updates.values()):
         wake = data.get("wake_word")
@@ -319,6 +335,9 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
         if settings.wake_word_ack_phrases is not None:
             acks = [str(a).strip() for a in settings.wake_word_ack_phrases if str(a).strip()]
             wake["ack_phrases"] = acks or list(DEFAULT_ACK_PHRASES)
+        if settings.wake_word_input_device is not None:
+            # ""는 '시스템 기본 사용'을 뜻하며 키를 지우지 않고 빈 문자열로 저장한다.
+            wake["input_device"] = str(settings.wake_word_input_device).strip()
 
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".tmp")
@@ -599,6 +618,17 @@ class TrayController:
         base = f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
         if self.last_wake_status:
             base += f"\n음성 호출: {self.last_wake_status}"
+        try:
+            info = self.wake_input_device_info()
+            dev_name = str(info.get("effective") or "").strip()
+            if info.get("fell_back") and info.get("requested"):
+                base += f"\n입력 장치: '{info['requested']}' 없음 → 시스템 기본 '{dev_name}' 사용"
+            elif dev_name:
+                base += f"\n입력 장치: {dev_name}"
+            if info.get("warning"):
+                base += f"\n⚠ {info['warning']}"
+        except Exception:
+            pass
         return base
 
     def stop_audio(self) -> bool:
@@ -665,6 +695,22 @@ class TrayController:
         """현재 설정의 `wake_word` 섹션(없으면 안전한 기본값)."""
         return wake_config_from_agent(self.cfg)
 
+    def wake_input_device_info(self, devices: list[AudioInputDevice] | None = None) -> dict[str, Any]:
+        """현재 설정·실행 중 리스너 기준 입력 장치 요약(표시 이름·폴백·되돌림 장치 경고)."""
+        wcfg = self.wake_config
+        requested = str(wcfg.input_device or "").strip()
+        devs = list(devices) if devices is not None else list_audio_input_devices()
+        effective, fell_back = resolve_input_device_name(requested, devs)
+        listener = self.wake_listener
+        active = str(getattr(listener, "active_device_name", "") or "").strip() if listener is not None else ""
+        name = active or effective or requested
+        return {
+            "requested": requested,
+            "effective": name,
+            "fell_back": bool(fell_back and devs and not active),
+            "warning": loopback_device_warning(name),
+        }
+
     def speak_for_wake(self, text: str) -> str:
         """호출 응답 멘트·대화 응답을 현재 TTS(GPT-SoVITS v3 우선, 폴백 edge_tts)로 재생한다(블로킹)."""
         spoken = str(text or "").strip()
@@ -720,7 +766,8 @@ class TrayController:
             stt_status=stt_status,
         )
         self.wake_listener = listener
-        self.last_wake_status = stt_status or f"호출어 리스너 준비됨 (STT={listener.stt_backend_name})"
+        device_note = wcfg.input_device or "시스템 기본"
+        self.last_wake_status = stt_status or f"호출어 리스너 준비됨 (STT={listener.stt_backend_name}, 입력={device_note})"
         return listener, self.last_wake_status
 
     def stop_wake_listener(self) -> None:
@@ -793,7 +840,7 @@ def _create_default_icon():
 def run_tray_app(base_dir: Path | None = None) -> int:
     """콘솔 창 없는 PySide6 시스템 트레이 앱 실행."""
     try:
-        from PySide6.QtCore import QObject, Qt, Signal
+        from PySide6.QtCore import QObject, Qt, QTimer, Signal
         from PySide6.QtGui import QAction, QTextCursor
         from PySide6.QtWidgets import (
             QApplication,
@@ -808,6 +855,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             QMenu,
             QMessageBox,
             QPlainTextEdit,
+            QProgressBar,
             QPushButton,
             QSystemTrayIcon,
             QTabWidget,
@@ -1182,10 +1230,29 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     def _wake_call_test():
         conv = _ensure_wake_conversation()
-        if not conv.handle_wake("아키야"):
+        listener = wake_rt.get("listener")
+        started = conv.handle_wake("아키야")
+        if not started:
             wake_popup.show_popup()
-        if wake_rt.get("listener") is None:
+            bridge.wake_notice.emit('“아키야” 호출 테스트: 이미 응답 중이거나 팝업이 열려 있어요.')
+            return
+        if listener is None:
             bridge.wake_notice.emit("질문 듣기는 비활성 — STT 엔진을 설치하면 마이크 질문도 들을 수 있어요")
+            tray.showMessage(
+                "aki-agent 음성 호출 테스트",
+                format_wake_test_notice(False),
+                icon,
+                7000,
+            )
+            return
+        dev_name = str(getattr(listener, "active_device_name", "") or "") or str(controller.wake_config.input_device or "")
+        bridge.wake_notice.emit("호출 테스트: 응답 멘트 재생 후 듣는 중으로 전환돼요.")
+        tray.showMessage(
+            "aki-agent 음성 호출 테스트",
+            format_wake_test_notice(True, dev_name),
+            icon,
+            6000,
+        )
 
     def _on_wake_pin(checked: bool):
         wake_rt["pinned"] = bool(checked)
@@ -1216,7 +1283,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         st = load_tray_settings(controller.cfg)
         dlg = QDialog()
         dlg.setWindowTitle(f"aki-agent v{controller.app_version} 설정")
-        dlg.resize(650, 560)
+        dlg.resize(680, 640)
         root_lay = QVBoxLayout(dlg)
 
         lbl_status = QLabel(format_status_summary(controller.cfg, controller.last_voice_status))
@@ -1354,21 +1421,130 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         cmb_wake_stt = QComboBox()
         cmb_wake_stt.addItems(list(STT_BACKEND_CHOICES))
         cmb_wake_stt.setCurrentText(st.wake_word_stt_backend or "auto")
+
+        # v0.7.1: 입력 장치 드롭다운(첫 항목 = 시스템 기본 사용) + 되돌림 장치 경고 배지
+        devices_now = list_audio_input_devices()
+        cmb_wake_device = QComboBox()
+        cmb_wake_device.addItem(DEFAULT_INPUT_DEVICE_LABEL, "")
+        selected_device = str(st.wake_word_input_device or "").strip()
+        matched_index = 0
+        for dev in devices_now:
+            cmb_wake_device.addItem(format_device_display_label(dev), dev.name)
+            if selected_device and dev.name.casefold() == selected_device.casefold():
+                matched_index = cmb_wake_device.count() - 1
+        if selected_device and matched_index == 0:
+            # 설정에는 있으나 지금 연결되어 있지 않은 장치: 선택은 유지하고 폴백 안내를 보여 준다.
+            cmb_wake_device.addItem(format_missing_device_label(selected_device), selected_device)
+            matched_index = cmb_wake_device.count() - 1
+        cmb_wake_device.setCurrentIndex(matched_index)
+
+        lbl_wake_device_warn = QLabel("")
+        lbl_wake_device_warn.setWordWrap(True)
+        lbl_wake_device_warn.setStyleSheet(
+            "background-color:#FEF3C7; color:#92400E; border:1px solid #F59E0B; "
+            "border-radius:6px; padding:6px 8px; font-size:11px; font-weight:bold;"
+        )
+        lbl_wake_device_warn.setVisible(False)
+
+        bar_wake_level = QProgressBar()
+        bar_wake_level.setRange(0, 100)
+        bar_wake_level.setValue(0)
+        bar_wake_level.setFormat("%p%")
+        bar_wake_level.setFixedHeight(20)
+        bar_wake_level.setStyleSheet(
+            "QProgressBar { border:1px solid #CBD5E1; border-radius:6px; text-align:center; "
+            "background:#F1F5F9; color:#0F172A; font-size:11px; } "
+            "QProgressBar::chunk { background-color:#0EA5E9; border-radius:5px; }"
+        )
+        lbl_wake_diag = QLabel("")
+        lbl_wake_diag.setWordWrap(True)
+        lbl_wake_diag.setMinimumHeight(92)
+        lbl_wake_diag.setStyleSheet(
+            "color:#374151; font-size:11px; background:#F9FAFB; border:1px solid #E5E7EB; "
+            "border-radius:6px; padding:6px 8px;"
+        )
+
+        def _update_wake_device_warning():
+            requested = str(cmb_wake_device.currentData() or "").strip()
+            effective, fell_back = resolve_input_device_name(requested, devices_now)
+            shown = effective or requested
+            warn = loopback_device_warning(shown)
+            if not warn and fell_back and requested:
+                warn = f"'{requested}' 장치가 지금 연결되어 있지 않아 시스템 기본 장치로 열 예정이에요."
+            if warn:
+                lbl_wake_device_warn.setText(f"⚠ {warn}")
+                lbl_wake_device_warn.setVisible(True)
+            else:
+                lbl_wake_device_warn.setText("")
+                lbl_wake_device_warn.setVisible(False)
+            tip_lines: list[str] = []
+            if shown:
+                tip_lines.append(f"지금 사용할 입력 장치: {shown}")
+            if warn:
+                tip_lines.append(f"⚠ {warn}")
+            else:
+                tip_lines.append("실제 '마이크'로 들어오는 장치를 고르세요. '시스템 기본 사용'은 Windows 기본 입력 장치를 씁니다.")
+            cmb_wake_device.setToolTip("\n".join(tip_lines))
+
+        cmb_wake_device.currentIndexChanged.connect(lambda _idx: _update_wake_device_warning())
+        _update_wake_device_warning()
+
         lbl_wake_note = QLabel(
             "· 호출어는 쉼표로, 응답 멘트는 한 줄에 하나씩 입력하세요.\n"
             "· STT auto = SpeechRecognition(가벼운 온라인 한국어 인식) 우선 → faster-whisper(오프라인) 대체.\n"
-            "· 아키가 말하는 동안에는 리스너를 자동으로 멈춰 자기 목소리 에코를 막습니다. × 버튼은 팝업만 숨깁니다."
+            "· 아키가 말하는 동안에는 리스너를 자동으로 멈춰 자기 목소리 에코를 막습니다. × 버튼은 팝업만 숨깁니다.\n"
+            "· 입력 레벨 막대가 말하는 동안 움직이면 내 목소리가 들어오고 있다는 뜻입니다. 입력 장치 변경은 저장 후 바로 적용돼요."
         )
         lbl_wake_note.setWordWrap(True)
         lbl_wake_note.setStyleSheet("color:#6B7280; font-size:11px;")
 
         wake_form.addRow(cb_wake_en)
+        wake_form.addRow("입력 장치", cmb_wake_device)
+        wake_form.addRow(lbl_wake_device_warn)
+        wake_form.addRow("입력 레벨", bar_wake_level)
+        wake_form.addRow("호출어 진단", lbl_wake_diag)
         wake_form.addRow("호출어 (쉼표 구분)", ed_wake_phrases)
         wake_form.addRow("자동 숨김 (초)", ed_wake_hide)
         wake_form.addRow("응답 멘트 (한 줄에 하나)", ed_wake_ack)
         wake_form.addRow("STT 백엔드", cmb_wake_stt)
         wake_form.addRow(lbl_wake_note)
         tabs.addTab(wake_tab, "음성 호출")
+
+        wake_diag_timer = QTimer(dlg)
+        wake_diag_timer.setInterval(150)
+
+        def _refresh_wake_diag():
+            listener = controller.wake_listener
+            diag_fn = getattr(listener, "diagnostics", None)
+            if not callable(diag_fn):
+                bar_wake_level.setValue(0)
+                lbl_wake_diag.setText(format_input_diagnostics(0, "", [], running=False))
+                return
+            try:
+                diag = diag_fn()
+            except Exception:
+                return
+            level = max(0, min(100, int(diag.get("level", 0) or 0)))
+            bar_wake_level.setValue(level)
+            active = str(diag.get("active_device") or "").strip()
+            if not active:
+                requested = str(cmb_wake_device.currentData() or "").strip()
+                active, _fell = resolve_input_device_name(requested, devices_now)
+                active = active or requested
+            lbl_wake_diag.setText(
+                format_input_diagnostics(
+                    level,
+                    active,
+                    diag.get("recent") or [],
+                    running=bool(diag.get("running")),
+                    stt_name=str(diag.get("stt") or ""),
+                )
+            )
+
+        wake_diag_timer.timeout.connect(_refresh_wake_diag)
+        wake_diag_timer.start()
+        dlg.finished.connect(lambda _result: wake_diag_timer.stop())
+        _refresh_wake_diag()
 
         root_lay.addWidget(tabs, 1)
 
@@ -1426,6 +1602,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 wake_word_stt_backend=cmb_wake_stt.currentText(),
                 wake_word_auto_hide_sec=wake_hide_val,
                 wake_word_ack_phrases=wake_acks,
+                wake_word_input_device=str(cmb_wake_device.currentData() or "").strip(),
             )
             saved = save_tray_settings(controller.base_dir, new_st)
             controller.reload_config()

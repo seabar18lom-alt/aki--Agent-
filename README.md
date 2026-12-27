@@ -1,6 +1,12 @@
-# aki-agent v0.7.0
+# aki-agent v0.7.1
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 관리, `.pth`/`.ckpt` 무중단 가중치 교체, 한국어 폴백 원인 표시, 자동 업데이트**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v0.7.1 핵심 추가
+- **마이크 입력 장치 선택**: 설정 창 **음성 호출** 탭의 드롭다운에서 `시스템 기본 사용` 또는 실제 마이크 장치를 고르고 `config/agent.json`의 `wake_word.input_device`에 저장합니다. 지정 장치가 사라지면 `[WARN]` 안내 뒤 시스템 기본 장치로 폴백합니다.
+- **루프백 장치 경고**: `Playback Mix`·`Stereo Mix`·`What U Hear`·`Loopback` 같은 PC 소리 되돌림 장치를 선택하면 설정 탭·툴팁·트레이 툴팁에 경고를 표시합니다(자동 변경은 하지 않음).
+- **호출어 진단**: 환경 점검에 `오디오 입력: 마이크 N개 → 사용 중: <장치명>`을 표시하고, 설정 창 **음성 호출** 탭에 실시간 입력 레벨 막대와 최근 들린 문장(마지막 3건)을 보여 줍니다.
+- 자세한 변경 사항은 `CHANGELOG_v0.7.1.md`를 참고하세요.
 
 ## v0.7.0 핵심 추가
 - **"아키야" 호출어**: 백그라운드에서 마이크로 호출어를 듣다가 감지하면 우측 하단 미니 팝업을 띄우고 응답 멘트를 말한 뒤 연속 질문을 받습니다(`wake_word` 설정, VAD 무음 필터, TTS 재생 중 리스너 자동 pause/resume으로 에코 방지).
@@ -20,7 +26,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·대화 창에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

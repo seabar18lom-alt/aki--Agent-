@@ -1,4 +1,4 @@
-"""aki-agent v0.7.0 환경 점검 스크립트 (한국어 안내)."""
+"""aki-agent v0.7.1 환경 점검 스크립트 (한국어 안내)."""
 
 from __future__ import annotations
 

@@ -1,7 +1,10 @@
-"""aki-agent v0.7.0 '아키야' 호출어(웨이크 워드) 백그라운드 리스너 + 연속 음성 대화 상태 머신.
+"""aki-agent v0.7.1 '아키야' 호출어(웨이크 워드) 백그라운드 리스너 + 연속 음성 대화 상태 머신 + 입력 장치 선택·진단.
 
 구성:
-- `WakeWordConfig`: `config/agent.json`의 `wake_word` 섹션 파싱과 기본값.
+- `WakeWordConfig`: `config/agent.json`의 `wake_word` 섹션 파싱과 기본값(입력 장치 `input_device` 포함).
+- v0.7.1: `AudioInputDevice`·`list_audio_input_devices`·`resolve_input_device_name`·`is_loopback_device_name`로
+  마이크 입력 장치를 고르고, PC 소리를 되돌려 받는 가상 장치(Playback Mix 등)를 경고한다.
+  `compute_level_percent`·`format_recent_transcripts`·`format_input_diagnostics`는 순수 함수로 분리한 진단 표시용 계산이다.
 - `find_wake_phrase` / `normalize_text`: 한국어 STT 흔한 오인식(`아기야`·`아키아`·`악기야` 등)을 포함한 정규화·토큰 매칭.
 - `resolve_stt_backend` / `build_stt_backend`: 가벼운 순(`speech_recognition` → `faster_whisper`) 자동 선택.
   설치되지 않은 패키지는 크래시 없이 `[WARN]` 안내만 남기고 비활성한다.
@@ -39,6 +42,23 @@ DEFAULT_WAKE_PHRASES: tuple[str, ...] = ("아키야", "아키아", "아기야", 
 DEFAULT_ACK_PHRASES: tuple[str, ...] = ("응, 불렀어?", "네, 여기 있어요!", "응, 무슨 일이야?")
 STT_BACKEND_CHOICES: tuple[str, ...] = ("auto", "speech_recognition", "faster_whisper")
 DEFAULT_STT_BACKEND = "auto"
+
+# v0.7.1 입력 장치 선택·진단
+DEFAULT_INPUT_DEVICE_LABEL = "시스템 기본 사용"
+LOOPBACK_DEVICE_KEYWORDS: tuple[str, ...] = (
+    "playback mix",
+    "stereo mix",
+    "what u hear",
+    "loopback",
+    "스테레오 믹스",
+    "루프백",
+)
+LOOPBACK_DEVICE_WARNING = "지금 마이크가 아니라 PC 소리를 다시 받는 장치예요. 실제 '마이크' 장치를 골라 주세요"
+EMPTY_TRANSCRIPT_PLACEHOLDER = "(무음 — 레벨이 너무 낮아요 / 인식 결과 없음)"
+MAX_RECENT_TRANSCRIPTS = 3
+LEVEL_MIN_DB = -60.0
+LEVEL_MAX_DB = 0.0
+LEVEL_FULL_SCALE_RMS = 32768.0
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -121,6 +141,7 @@ class WakeWordConfig:
     whisper_model: str = "small"
     min_speech_sec: float = 0.25
     preroll_sec: float = 0.3
+    input_device: str = ""  # "" = 시스템 기본 입력 장치, 그 외는 QAudioDevice.description() 이름
 
     @classmethod
     def from_dict(cls, data: Any) -> "WakeWordConfig":
@@ -145,6 +166,7 @@ class WakeWordConfig:
         cfg.whisper_model = str(data.get("whisper_model", cfg.whisper_model) or cfg.whisper_model).strip() or "small"
         cfg.min_speech_sec = _as_float(data.get("min_speech_sec"), cfg.min_speech_sec, minimum=0.05)
         cfg.preroll_sec = _as_float(data.get("preroll_sec"), cfg.preroll_sec, minimum=0.0)
+        cfg.input_device = str(data.get("input_device", cfg.input_device) or "").strip()
         return cfg
 
     def to_dict(self) -> dict[str, Any]:
@@ -163,6 +185,7 @@ class WakeWordConfig:
             "whisper_model": self.whisper_model,
             "min_speech_sec": self.min_speech_sec,
             "preroll_sec": self.preroll_sec,
+            "input_device": self.input_device,
         }
 
 
@@ -437,6 +460,157 @@ class AudioCaptureError(RuntimeError):
     """마이크 장치가 없거나 입력을 시작할 수 없음."""
 
 
+# ---------------------------------------------------------------------------
+# v0.7.1 입력 장치 목록·선택·경고 (순수 함수 위주, 단위 테스트 가능)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class AudioInputDevice:
+    """마이크 입력 장치 한 개(설명 문자열 = Qt `QAudioDevice.description()`)."""
+
+    name: str
+    is_default: bool = False
+
+    @property
+    def is_loopback(self) -> bool:
+        return is_loopback_device_name(self.name)
+
+
+def is_loopback_device_name(name: Any) -> bool:
+    """장치 이름이 실제 마이크가 아니라 PC 소리를 되돌려 받는 가상 장치인지 판별한다."""
+    text = str(name or "").strip().casefold()
+    if not text:
+        return False
+    return any(keyword in text for keyword in LOOPBACK_DEVICE_KEYWORDS)
+
+
+def loopback_device_warning(name: Any) -> str:
+    """되돌림 장치면 경고 문구를, 아니면 빈 문자열을 돌려준다."""
+    return LOOPBACK_DEVICE_WARNING if is_loopback_device_name(name) else ""
+
+
+def _raw_device_description(dev: Any) -> str:
+    try:
+        if dev is None:
+            return ""
+        if hasattr(dev, "isNull") and dev.isNull():
+            return ""
+        return str(dev.description() or "").strip()
+    except Exception:
+        return ""
+
+
+def _raw_device_is_default(dev: Any) -> bool:
+    try:
+        if hasattr(dev, "isDefault"):
+            return bool(dev.isDefault())
+    except Exception:
+        return False
+    return False
+
+
+def _convert_audio_input_devices(raw_devices: Sequence[Any], default_desc: str = "") -> list[AudioInputDevice]:
+    out: list[AudioInputDevice] = []
+    default_key = str(default_desc or "").strip().casefold()
+    for dev in raw_devices or []:
+        if isinstance(dev, AudioInputDevice):
+            if dev.name:
+                out.append(dev)
+            continue
+        desc = _raw_device_description(dev)
+        if not desc:
+            continue
+        is_def = _raw_device_is_default(dev) or (bool(default_key) and desc.casefold() == default_key)
+        out.append(AudioInputDevice(name=desc, is_default=is_def))
+    return out
+
+
+def list_audio_input_devices(provider: Callable[[], Any] | None = None) -> list[AudioInputDevice]:
+    """입력 장치 목록을 반환한다. Qt/PySide6가 없거나 조회에 실패하면 빈 목록을 돌려준다.
+
+    `provider`는 테스트용으로 Qt 장치 객체 목록(또는 AudioInputDevice 목록)을 돌려주는 함수다.
+    """
+    default_desc = ""
+    if provider is None:
+        try:
+            from PySide6.QtMultimedia import QMediaDevices
+        except Exception:
+            return []
+        try:
+            raw = list(QMediaDevices.audioInputs())
+        except Exception:
+            return []
+        try:
+            default_desc = _raw_device_description(QMediaDevices.defaultAudioInput())
+        except Exception:
+            default_desc = ""
+        return _convert_audio_input_devices(raw, default_desc)
+    try:
+        raw = list(provider())
+    except Exception:
+        return []
+    return _convert_audio_input_devices(raw)
+
+
+def resolve_input_device_name(requested: Any, devices: Sequence[AudioInputDevice]) -> tuple[str, bool]:
+    """요청한 이름의 장치를 목록에서 찾아 (실제 사용할 이름, 기본 장치로 폴백했는지)를 돌려준다.
+
+    `requested`가 비어 있으면 시스템 기본(is_default, 없으면 첫 장치) 이름을 쓴다.
+    요청한 장치가 목록에 없으면(분리·이름 변경) 시스템 기본으로 폴백하고 두 번째 값을 True로 한다.
+    """
+    req = str(requested or "").strip()
+    devs = [d for d in devices or [] if str(getattr(d, "name", "") or "").strip()]
+    if req:
+        for dev in devs:
+            if dev.name.strip().casefold() == req.casefold():
+                return dev.name.strip(), False
+    default_name = ""
+    for dev in devs:
+        if getattr(dev, "is_default", False):
+            default_name = dev.name.strip()
+            break
+    if not default_name and devs:
+        default_name = devs[0].name.strip()
+    return default_name, bool(req)
+
+
+def find_audio_input_device(devices: Sequence[Any], requested_name: Any) -> Any | None:
+    """Qt 장치 객체 목록에서 description이 요청 이름과 일치하는 장치를 찾는다(없으면 None)."""
+    req = str(requested_name or "").strip().casefold()
+    if not req:
+        return None
+    for dev in devices or []:
+        if _raw_device_description(dev).casefold() == req:
+            return dev
+    return None
+
+
+def format_device_display_label(device: AudioInputDevice) -> str:
+    """설정 드롭다운에 표시할 장치 라벨(이름 + 기본/경고 태그)."""
+    tags: list[str] = []
+    if device.is_default:
+        tags.append("시스템 기본")
+    if device.is_loopback:
+        tags.append("⚠ PC 소리 되돌림")
+    return f"{device.name}  [{', '.join(tags)}]" if tags else device.name
+
+
+def format_missing_device_label(name: str) -> str:
+    """설정에는 있으나 지금 연결되어 있지 않은 장치를 드롭다운에 보여 줄 라벨."""
+    return f"{str(name or '').strip()}  [지금 연결 안 됨 — 기본 장치로 폴백]"
+
+
+def format_wake_test_notice(has_listener: bool, device_name: str = "") -> str:
+    """트레이 `🔊 "아키야" 호출 테스트` 결과를 알림으로 보여 줄 문장."""
+    if not has_listener:
+        return "호출 응답을 재생했어요. 질문 듣기는 비활성입니다(마이크/STT 엔진 확인 필요)."
+    dev = str(device_name or "").strip()
+    if dev:
+        return f"호출 응답을 재생한 뒤 듣는 중으로 전환됩니다 (입력: {dev})."
+    return "호출 응답을 재생한 뒤 듣는 중으로 전환됩니다."
+
+
 class AudioSource(Protocol):
     def open(self) -> None:
         ...
@@ -449,17 +623,24 @@ class AudioSource(Protocol):
 
 
 class QtAudioSource:
-    """PySide6.QtMultimedia `QAudioSource` pull-mode 캡처 (16kHz mono Int16 little-endian)."""
+    """PySide6.QtMultimedia `QAudioSource` pull-mode 캡처 (16kHz mono Int16 little-endian).
+
+    v0.7.1: `device_name`이 있으면 그 이름(`QAudioDevice.description()`)의 장치를 연다.
+    지정 장치가 사라졌으면(분리·이름 변경) `open_warnings`에 `[WARN]` 안내를 남기고
+    시스템 기본 입력 장치로 폴백한다(크래시 없음).
+    """
 
     name = "qtmultimedia"
 
-    def __init__(self, sample_rate: int = SAMPLE_RATE) -> None:
+    def __init__(self, sample_rate: int = SAMPLE_RATE, device_name: str = "") -> None:
         self.sample_rate = int(sample_rate)
+        self.device_name = str(device_name or "").strip()
         self._source: Any = None
         self._io: Any = None
         self._loop: Any = None
         self._event_loop_cls: Any = None
         self.device_description = ""
+        self.open_warnings: list[str] = []
 
     def open(self) -> None:
         try:
@@ -468,9 +649,24 @@ class QtAudioSource:
         except Exception as exc:
             raise AudioCaptureError(f"PySide6.QtMultimedia를 불러올 수 없습니다: {exc}") from exc
         try:
-            device = QMediaDevices.defaultAudioInput()
+            all_devices = list(QMediaDevices.audioInputs())
+        except Exception:
+            all_devices = []
+        try:
+            default_device = QMediaDevices.defaultAudioInput()
         except Exception as exc:
             raise AudioCaptureError(f"마이크 장치 조회 실패: {exc}") from exc
+
+        device: Any = None
+        if self.device_name:
+            device = find_audio_input_device(all_devices, self.device_name)
+            if device is None:
+                self.open_warnings.append(
+                    f"[WARN] 지정한 마이크 입력 장치 '{self.device_name}'를 찾을 수 없어요"
+                    "(USB 분리 또는 이름 변경). 시스템 기본 입력 장치로 대신 엽니다."
+                )
+        if device is None:
+            device = default_device
         if device is None or device.isNull():
             raise AudioCaptureError("마이크 입력 장치를 찾지 못했어요.")
 
@@ -540,35 +736,25 @@ class QtAudioSource:
                 pass
 
 
-def make_audio_source() -> AudioSource:
-    """기본 마이크 캡처 소스(PySide6.QtMultimedia)를 만든다."""
-    return QtAudioSource()
+def make_audio_source(device_name: str = "") -> AudioSource:
+    """마이크 캡처 소스(PySide6.QtMultimedia)를 만든다. device_name이 있으면 그 장치를 연다."""
+    return QtAudioSource(device_name=device_name)
 
 
 def probe_audio_inputs() -> tuple[bool, str]:
     """오디오 입력 장치를 조회한다. (사용 가능 여부, 한국어 안내)."""
     try:
-        from PySide6.QtMultimedia import QMediaDevices
+        from PySide6.QtMultimedia import QMediaDevices  # noqa: F401 - import 확인
     except Exception as exc:
         return False, f"PySide6.QtMultimedia를 불러올 수 없습니다 ({exc})"
     try:
         # QMediaDevices.audioInputs()는 QCoreApplication 없이도 동작한다(앱 객체를 만들면 이후 QApplication 생성과 충돌 가능).
-        devices = list(QMediaDevices.audioInputs())
+        devices = list_audio_input_devices()
     except Exception as exc:
         return False, f"오디오 입력 장치 조회 실패 ({exc})"
-    names: list[str] = []
-    for dev in devices:
-        try:
-            if dev is None or dev.isNull():
-                continue
-            desc = str(dev.description() or "").strip()
-            if desc:
-                names.append(desc)
-        except Exception:
-            continue
-    if not names:
+    if not devices:
         return False, "마이크 입력 장치를 찾지 못했습니다 (Windows 소리 설정에서 입력 장치를 확인하세요)"
-    return True, f"마이크 {len(names)}개 ({names[0]})"
+    return True, f"마이크 {len(devices)}개"
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +781,71 @@ def pcm16_bytes_to_samples(data: bytes | bytearray | memoryview) -> list[int]:
     if not raw:
         return []
     return list(struct.unpack(f"<{len(raw) // 2}h", raw))
+
+
+def compute_level_percent(samples_or_rms: Sequence[int] | float) -> int:
+    """int16 PCM 샘플(또는 이미 구한 RMS)을 0~100% 입력 레벨로 변환한다(순수 함수).
+
+    -60dB(≈RMS 33) 이하는 0%, 0dB(풀스케일 32768)는 100%인 로그 스케일이다.
+    ``energy_threshold`` 기본값 450(RMS)은 약 38%로 표시된다.
+    """
+    if isinstance(samples_or_rms, (int, float)):
+        rms = float(samples_or_rms)
+    else:
+        rms = rms_energy(samples_or_rms)
+    if math.isnan(rms) or math.isinf(rms) or rms <= 0.0:
+        return 0
+    if rms >= LEVEL_FULL_SCALE_RMS:
+        return 100
+    db = 20.0 * math.log10(rms / LEVEL_FULL_SCALE_RMS)
+    if db <= LEVEL_MIN_DB:
+        return 0
+    if db >= LEVEL_MAX_DB:
+        return 100
+    return int(round((db - LEVEL_MIN_DB) / (LEVEL_MAX_DB - LEVEL_MIN_DB) * 100.0))
+
+
+def level_percent_to_text(level_percent: int) -> str:
+    """레벨 숫자를 사용자가 바로 이해할 짧은 문장으로 바꾼다."""
+    pct = max(0, min(100, int(level_percent)))
+    if pct < 5:
+        return f"입력 레벨: {pct}% (거의 무음 — 마이크 장치를 확인해 보세요)"
+    if pct < 30:
+        return f"입력 레벨: {pct}% (작은 소리)"
+    return f"입력 레벨: {pct}% (소리 들어오는 중)"
+
+
+def format_recent_transcripts(entries: Sequence[str], limit: int = MAX_RECENT_TRANSCRIPTS) -> str:
+    """최근 STT 결과(마지막 limit건)를 표시 문자열로 만든다(비어 있으면 무음 안내)."""
+    items = [str(e).strip() for e in (entries or []) if str(e).strip()]
+    if not items:
+        return EMPTY_TRANSCRIPT_PLACEHOLDER
+    keep = max(1, int(limit))
+    return "\n".join(f"· {item}" for item in items[-keep:])
+
+
+def format_input_diagnostics(
+    level_percent: int,
+    active_device: str = "",
+    recent: Sequence[str] | None = None,
+    *,
+    running: bool = True,
+    stt_name: str = "",
+) -> str:
+    """설정 창 '음성 호출' 탭의 입력 레벨·마지막 들린 문장 안내 문자열."""
+    if not running:
+        return (
+            "입력 레벨: — (호출어 리스너가 꺼져 있어요)\n"
+            f"최근 들린 문장: {EMPTY_TRANSCRIPT_PLACEHOLDER}"
+        )
+    lines = [level_percent_to_text(level_percent)]
+    if str(active_device or "").strip():
+        lines.append(f"사용 중인 입력 장치: {str(active_device).strip()}")
+    lines.append("최근 들린 문장:")
+    lines.append(format_recent_transcripts(list(recent or [])))
+    if str(stt_name or "").strip():
+        lines.append(f"STT: {str(stt_name).strip()}")
+    return "\n".join(lines)
 
 
 def encode_wav_pcm16(samples: Sequence[int], sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -717,7 +968,11 @@ class WakeWordListener:
         self.on_error = on_error
         self.stt_backend = stt_backend
         self.stt_status = stt_status
-        self._audio_factory = audio_factory or make_audio_source
+        self.requested_device_name = str(getattr(cfg, "input_device", "") or "").strip()
+        if audio_factory is None:
+            self._audio_factory = lambda: make_audio_source(self.requested_device_name)
+        else:
+            self._audio_factory = audio_factory
         self._timer_factory = timer_factory or _make_thread_timer
         self._clock = clock
         self._sample_rate = int(sample_rate)
@@ -739,6 +994,11 @@ class WakeWordListener:
         self.pause_count = 0
         self.resume_count = 0
         self.resume_calls: list[float | None] = []
+        # v0.7.1 진단 상태(설정 창 레벨 미터·최근 들린 문장)
+        self.active_device_name = ""
+        self.open_warnings: list[str] = []
+        self.last_level_percent = 0
+        self.recent_transcripts: list[str] = []
 
     @property
     def is_running(self) -> bool:
@@ -756,6 +1016,22 @@ class WakeWordListener:
     @property
     def stt_backend_name(self) -> str:
         return getattr(self.stt_backend, "name", "stt")
+
+    def diagnostics(self) -> dict[str, Any]:
+        """설정 창 레벨 미터·최근 들린 문장 표시용 스냅샷(v0.7.1)."""
+        with self._lock:
+            recent = list(self.recent_transcripts)
+        return {
+            "level": int(self.last_level_percent),
+            "active_device": str(self.active_device_name or ""),
+            "requested_device": str(self.requested_device_name or ""),
+            "recent": recent,
+            "running": bool(self.is_running),
+            "paused": bool(self.is_paused),
+            "last_error": str(self._last_error or ""),
+            "stt": self.stt_backend_name,
+            "phrase_hits": int(self.phrase_hits),
+        }
 
     def start(self) -> tuple[bool, str]:
         if not self.cfg.enabled:
@@ -851,6 +1127,17 @@ class WakeWordListener:
                 )
                 return
 
+            # v0.7.1: 실제 열린 장치 이름과 폴백 경고(지정 장치 분리·이름 변경 시 기본 장치로 열림)
+            desc = str(getattr(audio, "device_description", "") or "").strip()
+            if desc:
+                self.active_device_name = desc
+            for warn_text in list(getattr(audio, "open_warnings", None) or []):
+                msg = str(warn_text or "").strip()
+                if msg:
+                    with self._lock:
+                        self.open_warnings.append(msg)
+                    self._notify_error(msg)
+
             while not self._stop_event.is_set():
                 if self._pause_event.is_set():
                     if self._reset_event.is_set():
@@ -858,7 +1145,8 @@ class WakeWordListener:
                         self._reset_event.clear()
                     # pause 중에도 마이크 버퍼를 읽어 버려 복귀 직후 TTS 에코가 들어오지 않게 한다.
                     try:
-                        audio.read_chunk(self._chunk_samples, timeout_sec=0.05)
+                        paused_chunk = audio.read_chunk(self._chunk_samples, timeout_sec=0.05)
+                        self._note_chunk_level(paused_chunk)
                     except Exception:
                         time.sleep(0.05)
                     continue
@@ -884,6 +1172,7 @@ class WakeWordListener:
                 samples = pcm16_bytes_to_samples(chunk)
                 if not samples:
                     continue
+                self.last_level_percent = compute_level_percent(samples)
                 now = self._clock()
                 if now < self._cooldown_until:
                     continue
@@ -901,7 +1190,22 @@ class WakeWordListener:
                 except Exception:
                     pass
             self._audio = None
+            self.last_level_percent = 0
             self._stop_event.set()
+
+    def _note_chunk_level(self, chunk: bytes | None) -> None:
+        if not chunk:
+            return
+        samples = pcm16_bytes_to_samples(chunk)
+        if samples:
+            self.last_level_percent = compute_level_percent(samples)
+
+    def _record_recent_transcript(self, text: str) -> None:
+        entry = str(text or "").strip() or EMPTY_TRANSCRIPT_PLACEHOLDER
+        with self._lock:
+            self.recent_transcripts.append(entry)
+            if len(self.recent_transcripts) > MAX_RECENT_TRANSCRIPTS:
+                del self.recent_transcripts[:-MAX_RECENT_TRANSCRIPTS]
 
     def _process_segment(self, samples: Sequence[int]) -> None:
         if self._pause_event.is_set() or self._stop_event.is_set():
@@ -916,6 +1220,7 @@ class WakeWordListener:
             return
         self.last_transcript = text
         self.last_heard_at = self._clock()
+        self._record_recent_transcript(text)
         if not text or self._pause_event.is_set():
             return
         phrase = find_wake_phrase(text, self.cfg.phrases)

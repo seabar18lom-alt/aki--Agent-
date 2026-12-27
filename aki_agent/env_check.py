@@ -1,4 +1,4 @@
-"""aki-agent v0.7.0 통합 실행 환경 점검 모듈 (CLI·트레이·frozen .exe 공용, 한국어 안내)."""
+"""aki-agent v0.7.1 통합 실행 환경 점검 모듈 (CLI·트레이·frozen .exe 공용, 한국어 안내)."""
 
 from __future__ import annotations
 
@@ -282,9 +282,22 @@ def check_wake_word(
     *,
     find_spec: Callable[[str], Any] | None = None,
     audio_probe: Callable[[], tuple[bool, str]] | None = None,
+    device_probe: Callable[[], list[Any]] | None = None,
 ) -> tuple[bool, str]:
-    """'아키야' 호출어(마이크 호출) 설정·STT 백엔드·오디오 입력 장치를 정직하게 점검한다."""
-    from aki_agent.wake_word import WakeWordConfig, probe_audio_inputs, resolve_stt_backend
+    """'아키야' 호출어(마이크 호출) 설정·STT 백엔드·오디오 입력 장치를 정직하게 점검한다.
+
+    v0.7.1: 현재 사용 중인 입력 장치 이름을 `오디오 입력: 마이크 N개 → 사용 중: <장치명>`으로
+    표시하고, PC 소리를 되돌려 받는 가상 장치(Playback Mix 등)이면 경고와 함께 [WARN]으로 낸다.
+    """
+    from aki_agent.wake_word import (
+        LOOPBACK_DEVICE_WARNING,
+        WakeWordConfig,
+        is_loopback_device_name,
+        list_audio_input_devices,
+        probe_audio_inputs,
+        resolve_input_device_name,
+        resolve_stt_backend,
+    )
 
     wake_raw = cfg.get("wake_word", {}) if isinstance(cfg.get("wake_word", {}), dict) else {}
     wc = WakeWordConfig.from_dict(wake_raw)
@@ -298,13 +311,30 @@ def check_wake_word(
     except Exception as exc:
         audio_ok, audio_msg = False, f"마이크 조회 실패 ({exc})"
 
+    loopback_name = ""
+    if audio_ok:
+        try:
+            devices = list((device_probe or list_audio_input_devices)())
+        except Exception:
+            devices = []
+        effective_name, fell_back = resolve_input_device_name(wc.input_device, devices)
+        if not effective_name and wc.input_device:
+            effective_name = wc.input_device
+        if effective_name:
+            audio_msg = f"{audio_msg} → 사용 중: {effective_name}"
+            if fell_back and devices:
+                audio_msg += f" (지정한 '{wc.input_device}'를 찾지 못해 시스템 기본으로 폴백)"
+        if is_loopback_device_name(effective_name):
+            loopback_name = effective_name
+            audio_msg += f" ⚠ {LOOPBACK_DEVICE_WARNING}"
+
     parts: list[str] = [f"음성 호출('아키야'): 켜짐 (자동 숨김 {wc.auto_hide_sec:g}초)"]
     if backend_name is not None:
         parts.append(f"STT={backend_name} ({wc.stt_backend})")
     else:
         parts.append(backend_msg)
     parts.append(f"오디오 입력: {audio_msg}" if audio_ok else f"[WARN] {audio_msg}")
-    return bool(backend_name is not None and audio_ok), " · ".join(parts)
+    return bool(backend_name is not None and audio_ok and not loopback_name), " · ".join(parts)
 
 
 def check_updater_channel(
