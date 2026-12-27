@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,10 +21,16 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 import requests
+
+UPDATE_PENDING_FILE = ".update_pending.json"
+UPDATE_STAGING_DIR = ".update_staging"
+UPDATE_SKIP_FLAG = "--skip-update-check"
+LAUNCHER_ENV = "AKI_LAUNCHED_BY_LAUNCHER"
 
 DEFAULT_PRESERVE_PATHS = (
     "config/agent.json",
@@ -479,6 +487,114 @@ def write_updater_bat(
     return bat_path
 
 
+def launched_by_launcher(argv: list[str] | None = None, env: dict[str, str] | None = None) -> bool:
+    """v0.7.2: 부트스트랩 런처가 띄운 실행인지 판별한다(런처가 이미 업데이트를 처리했으므로 앱 시작 시 재확인을 건너뛴다)."""
+    args = list(sys.argv if argv is None else argv)
+    environ = dict(os.environ if env is None else env)
+    if UPDATE_SKIP_FLAG in args:
+        return True
+    return str(environ.get(LAUNCHER_ENV, "")).strip() in ("1", "true", "True")
+
+
+def write_update_pending(
+    target_dir: Path,
+    version: str,
+    sha256: str,
+    *,
+    source: str = "in_app",
+    staging_dir: str = UPDATE_STAGING_DIR,
+) -> Path:
+    """v0.7.2: 앱이 준비만 해 둔 업데이트를 다음 런처 실행 때 적용하도록 예약 파일을 쿤다."""
+    target = Path(target_dir).resolve()
+    pending_path = target / UPDATE_PENDING_FILE
+    payload = {
+        "version": str(version or "").strip(),
+        "sha256": str(sha256 or "").strip().lower(),
+        "staging_dir": str(staging_dir or UPDATE_STAGING_DIR),
+        "source": str(source or "in_app"),
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    pending_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return pending_path
+
+
+def read_update_pending(target_dir: Path) -> dict[str, Any] | None:
+    path = Path(target_dir).resolve() / UPDATE_PENDING_FILE
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def clear_update_pending(target_dir: Path) -> None:
+    path = Path(target_dir).resolve() / UPDATE_PENDING_FILE
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def stage_update_for_launcher(
+    upd: UpdateInfo,
+    target_dir: Path,
+    timeout_sec: float = 60.0,
+    http_get: Callable[..., Any] | None = None,
+    preserve_paths: tuple[str, ...] = DEFAULT_PRESERVE_PATHS,
+    staging_dir_name: str = UPDATE_STAGING_DIR,
+) -> dict[str, Any]:
+    """v0.7.2: 실행 중인 .exe를 건드리지 않고 새 버전을 .update_staging에 준비만 해 둔다.
+
+    실제 파일 교체는 앱이 종료된 뒤 다음 실행 때 부트스트랩 런처(AkiAgentLauncher.exe)가 한다.
+    (실행 중인 AkiAgent.exe를 updater.bat으로 덮어쓰다 python311.dll LoadLibrary 오류가 나던 문제의 근본 해결)
+    """
+    target_dir = Path(target_dir).resolve()
+    if not upd.has_update or not is_newer_version(upd.current_version, upd.latest_version):
+        return {
+            "mode": "up_to_date",
+            "version": upd.current_version,
+            "latest_version": upd.latest_version,
+            "applied_count": 0,
+            "requires_exit": False,
+            "message": f"이미 최신 버전(v{upd.current_version})입니다.",
+        }
+    if not str(upd.sha256 or "").strip():
+        raise UpdateError("업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
+
+    staging = target_dir / str(staging_dir_name or UPDATE_STAGING_DIR)
+    with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        zip_path = download_update_zip(
+            url=upd.download_url,
+            dest_dir=tmp_dir,
+            expected_sha256=upd.sha256,
+            timeout_sec=timeout_sec,
+            http_get=http_get,
+        )
+        extract_zip_to_staging(zip_path, staging, upd.sha256, preserve_paths=preserve_paths)
+    pending_path = write_update_pending(
+        target_dir,
+        version=upd.latest_version,
+        sha256=upd.sha256,
+        source="in_app",
+        staging_dir=str(staging_dir_name or UPDATE_STAGING_DIR),
+    )
+    return {
+        "mode": "staged_for_launcher",
+        "version": upd.latest_version,
+        "staging_dir": str(staging),
+        "pending_file": str(pending_path),
+        "applied_count": 0,
+        "requires_exit": True,
+        "message": (
+            f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료한 뒤 다음에 AkiAgentLauncher.exe로 "
+            "실행하면 새 버전으로 교체해서 켜 드립니다."
+        ),
+    }
+
+
 def perform_update(
     upd: UpdateInfo,
     target_dir: Path,
@@ -489,7 +605,13 @@ def perform_update(
     preserve_paths: tuple[str, ...] = DEFAULT_PRESERVE_PATHS,
     backup_dir_name: str = ".backup_prev",
 ) -> dict[str, Any]:
-    """원클릭 업데이트 실행: 최신 여부 확인 -> 다운로드 -> SHA-256 검증 -> 인플레이스 적용 또는 updater.bat 실행."""
+    """원클릭 업데이트 실행: 최신 여부 확인 -> 다운로드 -> SHA-256 검증 -> 인플레이스 적용 또는 런처 예약 스테이징.
+
+    v0.7.2부터 Windows .exe(frozen) 실행 중에는 updater.bat으로 실행 파일을 덮어쓰지 않는다.
+    대신 `.update_staging`에 안전하게 추출하고 `.update_pending.json`을 남긴 뒤 종료하면,
+    다음 실행 때 부트스트랩 런처가 AkiAgent.exe가 떠 있지 않은 상태에서 교체한다.
+    (기존 updater.bat 생성 함수 `write_updater_bat`는 수동 복구용으로만 남겨 둔다.)
+    """
     target_dir = Path(target_dir).resolve()
     if not upd.has_update or not is_newer_version(upd.current_version, upd.latest_version):
         return {
@@ -504,6 +626,14 @@ def perform_update(
         raise UpdateError("업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
 
     frozen = bool(getattr(sys, "frozen", False)) if is_frozen_exe is None else bool(is_frozen_exe)
+    if frozen:
+        return stage_update_for_launcher(
+            upd,
+            target_dir,
+            timeout_sec=timeout_sec,
+            http_get=http_get,
+            preserve_paths=preserve_paths,
+        )
 
     with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -514,23 +644,6 @@ def perform_update(
             timeout_sec=timeout_sec,
             http_get=http_get,
         )
-
-        if frozen:
-            staging = target_dir / ".update_staging"
-            extract_zip_to_staging(zip_path, staging, upd.sha256, preserve_paths=preserve_paths)
-            bat_path = write_updater_bat(target_dir, staging, backup_dir_name=backup_dir_name)
-            popen = launcher or subprocess.Popen
-            kwargs: dict[str, Any] = {"cwd": str(target_dir)}
-            if sys.platform == "win32":
-                kwargs["creationflags"] = CREATE_NO_WINDOW
-            popen(["cmd", "/c", str(bat_path)], **kwargs)
-            return {
-                "mode": "exe_updater",
-                "version": upd.latest_version,
-                "updater_bat": str(bat_path),
-                "requires_exit": True,
-            }
-
         applied = apply_zip_update(
             zip_path=zip_path,
             target_dir=target_dir,

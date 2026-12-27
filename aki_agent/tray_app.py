@@ -20,6 +20,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -27,17 +28,23 @@ from typing import Any, Callable
 from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, load_config
-from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights
+from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
 from aki_agent.job_watcher import JobWatcher
 from aki_agent.remote_api import RemoteAPIServer
 from aki_agent.updater import (
     UpdateError,
     UpdateInfo,
     check_for_update,
+    launched_by_launcher,
     parse_version,
     perform_update,
 )
-from aki_agent.voice import AudioPlaybackController, VoiceEngine, summarize_fallback_reason_ko
+from aki_agent.voice import (
+    AudioPlaybackController,
+    VoiceEngine,
+    format_voice_fallback_notice_ko,
+    summarize_fallback_reason_ko,
+)
 from aki_agent.wake_popup import create_wake_popup
 from aki_agent.wake_word import (
     DEFAULT_ACK_PHRASES,
@@ -408,6 +415,12 @@ class TrayController:
         self.remote_api: RemoteAPIServer | None = remote_api
         self.wake_listener: WakeWordListener | None = None
         self.last_wake_status: str = "음성 호출 대기"
+        # v0.7.2: 보이스 폴백 1회 안내·서버 첫 음성 지연 기동 상태
+        self.last_voice_notice: str = ""
+        self._voice_fallback_active: bool = False
+        self._last_server_retry_ts: float = 0.0
+        self.server_retry_interval_sec: float = 30.0
+        self._clock: Callable[[], float] = time.monotonic
 
     @property
     def app_version(self) -> str:
@@ -445,12 +458,12 @@ class TrayController:
     def _remote_say(self, text: str, play: bool) -> dict[str, Any]:
         if not bool(self.cfg.voice.get("enabled", True)):
             return {"spoken": False, "detail": "설정에 따라 음성 출력이 꺼져 있습니다."}
+        self.ensure_server_for_speech()
         voice = self._voice_factory(self.cfg)
         res = voice.speak(text, play=play)
         if res.output_path and Path(res.output_path).exists():
             self.last_audio_path = Path(res.output_path)
-        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
-        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+        reason, notice = self._record_voice_result(res)
         return {
             "spoken": True,
             "adapter": res.adapter_name,
@@ -458,6 +471,7 @@ class TrayController:
             "played": res.played,
             "audio_file": str(res.output_path) if res.output_path else "",
             "detail": reason,
+            "notice": notice,
         }
 
     def _remote_chat(self, text: str, speak: bool) -> dict[str, Any]:
@@ -476,9 +490,8 @@ class TrayController:
                 if res.output_path and Path(res.output_path).exists():
                     audio_file = str(res.output_path)
                     self.last_audio_path = Path(res.output_path)
-                reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
+                reason, _notice = self._record_voice_result(res)
                 voice_status = f"{res.adapter_name} · {reason}"
-                self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
             except Exception as exc:
                 voice_status = f"음성 오류: {exc}"
         return {
@@ -545,9 +558,13 @@ class TrayController:
 
     def startup(self) -> ServerStatus:
         self.last_server_status = self.server.ensure_running()
-        if not self.last_server_status.running:
-            self.last_voice_status = f"폴백(edge_tts): {self.last_server_status.message}"
+        st = self.last_server_status
+        if not st.running:
+            self.last_voice_status = f"기본 목소리(edge_tts)로 동작: {st.message}"
         else:
+            self._last_server_retry_ts = self._clock()
+            self._voice_fallback_active = False
+            self._persist_discovered_install_dir()
             gs = (self.cfg.voice or {}).get("gpt_sovits", {}) or {}
             pth = str(gs.get("sovits_weights_path", "") or "").strip()
             ckpt = str(gs.get("gpt_weights_path", "") or "").strip()
@@ -555,9 +572,202 @@ class TrayController:
                 ok, wmsg = self._weights_applier(self.server.base_url, pth, ckpt)
                 self.last_voice_status = wmsg if ok else f"가중치 오류: {wmsg}"
             else:
-                self.last_voice_status = "GPT-SoVITS 준비됨"
+                self.last_voice_status = "GPT-SoVITS 준비됨 (가중치 경로 비어 있음 — 서버 기본 가중치 사용)"
         self.start_remote_services()
-        return self.last_server_status
+        return st
+
+    def _apply_configured_weights(self) -> str:
+        gs = (self.cfg.voice or {}).get("gpt_sovits", {}) or {}
+        pth = str(gs.get("sovits_weights_path", "") or "").strip()
+        ckpt = str(gs.get("gpt_weights_path", "") or "").strip()
+        if not (pth or ckpt):
+            return "지정된 가중치 경로가 없어 기존 서버 기본 가중치를 유지합니다."
+        ok, wmsg = self._weights_applier(self.server.base_url, pth, ckpt)
+        self.last_voice_status = wmsg if ok else f"가중치 오류: {wmsg}"
+        return wmsg
+
+    def ensure_server_for_speech(self, *, force: bool = False) -> ServerStatus | None:
+        """v0.7.2: 첫 음성 호출 시 서버가 꺼져 있으면 auto_start 설정에 따라 지연 기동한다(스로틀)."""
+        try:
+            if self.server.is_healthy():
+                return None
+        except Exception:
+            pass
+        if not bool(getattr(self.server, "auto_start", False)):
+            return None
+        now = self._clock()
+        if not force and (now - self._last_server_retry_ts) < float(self.server_retry_interval_sec):
+            return None
+        self._last_server_retry_ts = now
+        st = self.server.ensure_running()
+        self.last_server_status = st
+        if st.running:
+            self._last_server_retry_ts = self._clock()
+            self._voice_fallback_active = False
+            self._persist_discovered_install_dir()
+            self._apply_configured_weights()
+        return st
+
+    def start_server_now(self, override: dict[str, Any] | None = None) -> ServerStatus:
+        """설정 창 '서버 실행' 버튼: (저장 전 입력값도 반영해) GPT-SoVITS 서버를 지금 기동한다."""
+        srv_cfg = dict((self.cfg.voice or {}).get("gpt_sovits", {}).get("server", {}) or {})
+        if override:
+            for k, v in override.items():
+                if v is not None:
+                    srv_cfg[k] = v
+        self.server.update_config(srv_cfg)
+        self._last_server_retry_ts = self._clock()
+        st = self.server.ensure_running()
+        self.last_server_status = st
+        if st.running:
+            self._persist_discovered_install_dir()
+            wmsg = self._apply_configured_weights()
+            if not str(wmsg or "").startswith("지정된 가중치"):
+                self.last_voice_status = wmsg
+            self._voice_fallback_active = False
+        else:
+            self.last_voice_status = f"기본 목소리(edge_tts)로 동작: {st.message}"
+        return st
+
+    def _persist_discovered_install_dir(self) -> None:
+        """자동 탐지한 GPT-SoVITS 폴더를 config/agent.json에 한 번 저장해 다음 실행부터 바로 쓰게 한다."""
+        discovered = str(getattr(self.server, "discovered_install_dir_raw", "") or "").strip()
+        gs_now = (self.cfg.voice or {}).get("gpt_sovits", {}) or {}
+        srv_now = gs_now.get("server", {}) or {}
+        cfg_srv = str(srv_now.get("install_dir", "") or "").strip()
+        if not discovered or cfg_srv:
+            return
+        cfg_path = self.base_dir / "config" / "agent.json"
+        if not cfg_path.exists():
+            return
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            voice = data.setdefault("voice", {})
+            if not isinstance(voice, dict):
+                return
+            gs = voice.setdefault("gpt_sovits", {})
+            if not isinstance(gs, dict):
+                return
+            srv = gs.setdefault("server", {})
+            if not isinstance(srv, dict):
+                return
+            srv["install_dir"] = discovered
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.cfg = load_config(base_dir=self.base_dir, ensure_dirs=True)
+        except Exception:
+            pass
+
+    def server_diagnostics(self, settings: TraySettings | None = None) -> dict[str, Any]:
+        """설정 창 음성 탭에 보여 줄 GPT-SoVITS 서버 상태·누락 경로 경고를 계산한다."""
+        gs = (self.cfg.voice or {}).get("gpt_sovits", {}) or {}
+        srv_cfg = dict((gs.get("server", {}) or {}))
+        if settings is not None:
+            srv_cfg.update(
+                {
+                    "install_dir": str(settings.server_install_dir or "").strip(),
+                    "python_exe": str(settings.server_python_exe or "runtime/python.exe").strip(),
+                    "yaml": str(settings.server_yaml or "GPT_SoVITS/configs/tts_infer.yaml").strip(),
+                    "auto_start": bool(settings.server_auto_start),
+                }
+            )
+        install_raw = str(srv_cfg.get("install_dir", "") or "").strip()
+        install = Path(install_raw).expanduser() if install_raw else None
+        discovered = ""
+        if install is None or not install.exists():
+            discovered = str(getattr(self.server, "discovered_install_dir_raw", "") or "").strip()
+            if not discovered:
+                discover_fn = getattr(self.server, "discover_install_dir", None)
+                if callable(discover_fn):
+                    try:
+                        found_path = discover_fn()
+                        discovered = str(found_path) if found_path else ""
+                    except Exception:
+                        discovered = ""
+            if not discovered:
+                try:
+                    found = discover_gpt_sovits_dirs()
+                except Exception:
+                    found = []
+                if found:
+                    discovered = str(found[0])
+        effective = Path(discovered) if discovered else install
+        py_raw = str(srv_cfg.get("python_exe", "runtime/python.exe") or "runtime/python.exe").strip()
+        py_abs = Path(py_raw).expanduser()
+        py_candidates: list[Path] = []
+        if py_abs.is_absolute():
+            py_candidates.append(py_abs)
+        elif effective is not None:
+            py_candidates.append(effective / py_raw)
+        if effective is not None:
+            for rel in ("runtime/python.exe", "python.exe", ".venv/Scripts/python.exe", "venv/Scripts/python.exe", "runtime/python"):
+                cand = effective / rel
+                if cand not in py_candidates:
+                    py_candidates.append(cand)
+        py_ok = next((p for p in py_candidates if p.is_file()), None)
+        yaml_raw = str(srv_cfg.get("yaml", "GPT_SoVITS/configs/tts_infer.yaml") or "GPT_SoVITS/configs/tts_infer.yaml").strip()
+        yaml_path = (effective / yaml_raw) if (effective is not None and not Path(yaml_raw).is_absolute()) else Path(yaml_raw)
+        try:
+            healthy = bool(self.server.is_healthy())
+        except Exception:
+            healthy = False
+        auto_start = bool(srv_cfg.get("auto_start", True))
+        pth = str(gs.get("sovits_weights_path", "") or "").strip()
+        ckpt = str(gs.get("gpt_weights_path", "") or "").strip()
+        if settings is not None:
+            pth = str(settings.sovits_weights_path or "").strip()
+            ckpt = str(settings.gpt_weights_path or "").strip()
+        warnings: list[str] = []
+        if not healthy:
+            if not auto_start:
+                warnings.append("자동 기동(auto_start)이 꺼져 있습니다. 서버를 쓰려면 '시작 시 GPT-SoVITS API 서버 자동 기동'을 켜세요.")
+            if effective is None:
+                warnings.append("GPT-SoVITS 폴더(install_dir)가 비어 있습니다. '폴더 자동 찾기' 또는 '찾아보기'로 api_v2.py가 있는 폴더를 지정하세요.")
+            elif not effective.exists():
+                warnings.append(f"설정된 GPT-SoVITS 폴더가 없습니다: {effective}")
+            elif not (effective / "api_v2.py").is_file():
+                warnings.append(f"선택한 폴더에 api_v2.py가 없습니다: {effective}")
+            if effective is not None and effective.exists() and py_ok is None:
+                warnings.append(f"GPT-SoVITS Python 실행 파일을 찾을 수 없습니다(설정: {py_raw} / 후보: runtime/python.exe, python.exe).")
+            if effective is not None and effective.exists() and not yaml_path.is_file():
+                warnings.append(f"tts_infer.yaml을 찾을 수 없습니다: {yaml_path}")
+        if not pth and not ckpt:
+            warnings.append("학습 가중치(.pth/.ckpt) 경로가 비어 있어 서버 기본 가중치로 말합니다. 학습된 v3 목소리를 쓰려면 .pth와 .ckpt를 지정하세요.")
+        for label, path_str in (("SoVITS (.pth)", pth), ("GPT (.ckpt)", ckpt)):
+            if path_str and not Path(path_str).expanduser().is_file():
+                warnings.append(f"{label} 파일이 없습니다: {path_str}")
+        lines = [
+            f"GPT-SoVITS 서버 상태: {'연결됨' if healthy else '꺼짐'} ({self.server.base_url})",
+            f"설치 폴더: {install_raw or '(비어 있음)'}" + (f" → 자동 발견: {discovered}" if (discovered and not install_raw) else ""),
+            f"Python 실행 파일: {py_ok if py_ok is not None else (effective / py_raw if effective is not None else py_raw)}",
+            f"tts_infer.yaml: {yaml_path} ({'있음' if yaml_path.is_file() else '없음'})",
+            f"자동 기동(auto_start): {'켜짐' if auto_start else '꺼짐'}",
+        ]
+        return {
+            "healthy": healthy,
+            "install_dir": install_raw,
+            "discovered": discovered,
+            "effective_dir": str(effective) if effective is not None else "",
+            "python_exe": str(py_ok) if py_ok is not None else "",
+            "lines": lines,
+            "warnings": warnings,
+            "text": "\n".join(lines + [f"⚠ {w}" for w in warnings]),
+        }
+
+    def _record_voice_result(self, res: Any) -> tuple[str, str]:
+        """보이스 합성 결과의 표시 문구와 (상태 전환 시 1회만) 폴백 안내를 계산한다."""
+        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
+        notice = ""
+        if res.used_fallback:
+            if not self._voice_fallback_active:
+                self._voice_fallback_active = True
+                notice = format_voice_fallback_notice_ko(reason, res.adapter_name)
+        else:
+            self._voice_fallback_active = False
+        self.last_voice_notice = notice
+        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+        return reason, notice
 
     def check_update_detailed(self) -> tuple[UpdateInfo | None, str]:
         """수동·자동 업데이트 확인: (UpdateInfo | None, 상태 안내 메시지)를 반환한다."""
@@ -669,8 +879,7 @@ class TrayController:
                 res = voice.speak(reply.text, play=True)
                 if res.output_path and Path(res.output_path).exists():
                     self.last_audio_path = Path(res.output_path)
-                reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
-                self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+                reason, notice = self._record_voice_result(res)
                 meta_parts.append(f"{res.adapter_name} · {reason} (재생={res.played})")
             except Exception as exc:
                 self.last_voice_status = f"음성 오류: {exc}"
@@ -680,13 +889,14 @@ class TrayController:
     def test_voice(self, sample_text: str = "안녕하세요, 아키예요. 목소리 테스트 중이에요.") -> str:
         if not bool(self.cfg.voice.get("enabled", True)):
             return "설정에 따라 목소리 출력이 꺼져 있어요."
+        self.ensure_server_for_speech()
         voice = self._voice_factory(self.cfg)
         res = voice.speak(sample_text, play=True)
         if res.output_path and Path(res.output_path).exists():
             self.last_audio_path = Path(res.output_path)
-        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
-        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
-        return f"완료: {res.adapter_name} / {reason} / fallback={res.used_fallback} / 재생={res.played}"
+        reason, notice = self._record_voice_result(res)
+        extra = f" / {notice}" if notice else ""
+        return f"완료: {res.adapter_name} / {reason} / fallback={res.used_fallback} / 재생={res.played}{extra}"
 
     # --- v0.7.0 '아키야' 호출어·팝업 ---
 
@@ -714,6 +924,7 @@ class TrayController:
     def speak_for_wake(self, text: str) -> str:
         """호출 응답 멘트·대화 응답을 현재 TTS(GPT-SoVITS v3 우선, 폴백 edge_tts)로 재생한다(블로킹)."""
         spoken = str(text or "").strip()
+        self.last_voice_notice = ""
         if not spoken:
             return ""
         if not bool(self.cfg.voice.get("enabled", True)):
@@ -721,11 +932,13 @@ class TrayController:
             self.last_voice_status = "음성 출력 꺼짐"
             return ""
         voice = self._voice_factory(self.cfg)
+        self.ensure_server_for_speech()
         res = voice.speak(spoken, play=True)
         if res.output_path and Path(res.output_path).exists():
             self.last_audio_path = Path(res.output_path)
-        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
-        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+        reason, notice = self._record_voice_result(res)
+        if notice:
+            self.last_wake_status = notice
         return reason
 
     def wake_chat_text(self, text: str) -> str:
@@ -899,6 +1112,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         audio_status = Signal(str)
         update_found = Signal(object)
         update_done = Signal(bool, str, bool)
+        voice_notice = Signal(str)
         wake_show = Signal()
         wake_hide = Signal()
         wake_state = Signal(str, str)
@@ -931,6 +1145,17 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 mode = res.get("mode", "")
                 if mode == "up_to_date":
                     bridge.update_done.emit(True, str(res.get("message", "이미 최신 버전입니다.")), False)
+                elif mode == "staged_for_launcher":
+                    bridge.update_done.emit(
+                        True,
+                        str(
+                            res.get(
+                                "message",
+                                f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료하면 다음 실행 때 AkiAgentLauncher.exe(런처)가 교체해서 켜 드립니다.",
+                            )
+                        ),
+                        True,
+                    )
                 elif res.get("requires_exit"):
                     bridge.update_done.emit(
                         True,
@@ -1149,11 +1374,18 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         bridge.wake_notice.emit(str(msg))
         bridge.wake_alert.emit(str(msg))
 
+    def _wake_speak(text: str) -> None:
+        """v0.7.2: 호출 팝업 음성 재생 래퍼 — 폴백이 새로 시작되면 팝업·트레이에 1회 알린다."""
+        controller.speak_for_wake(text)
+        note = str(getattr(controller, "last_voice_notice", "") or "")
+        if note:
+            bridge.voice_notice.emit(note)
+
     def _build_wake_conversation(listener):
         wcfg = controller.wake_config
         conv = WakeConversation(
             wcfg,
-            speak_fn=controller.speak_for_wake,
+            speak_fn=_wake_speak,
             think_fn=controller.wake_chat_text,
             listener=listener,
             stop_speaking_fn=controller.stop_audio,
@@ -1264,15 +1496,20 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     bridge.wake_show.connect(lambda: (wake_popup.set_pinned(bool(wake_rt.get("pinned", False))), wake_popup.show_popup()))
     bridge.wake_hide.connect(wake_popup.hide_popup)
     bridge.wake_state.connect(wake_popup.set_state)
-    bridge.wake_user_text.connect(wake_popup.set_user_text)
     bridge.wake_assistant_text.connect(wake_popup.set_assistant_text)
     bridge.wake_notice.connect(wake_popup.set_notice)
     bridge.wake_alert.connect(
         lambda msg: (_refresh_status_views(), tray.showMessage("aki-agent 음성 호출", msg, icon, 7000))
     )
+    bridge.voice_notice.connect(
+        lambda msg: (
+            wake_popup.set_notice(msg),
+            _refresh_status_views(),
+            tray.showMessage("aki-agent 목소리 안내", msg, icon, 7000),
+        )
+    )
     bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
 
-    wake_popup.text_submitted.connect(lambda text: _ensure_wake_conversation().submit_text(text))
     wake_popup.mic_clicked.connect(lambda: _ensure_wake_conversation().force_listen())
     wake_popup.open_chat_clicked.connect(lambda: (chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
     wake_popup.pin_toggled.connect(_on_wake_pin)
@@ -1358,6 +1595,101 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         voice_form.addRow("레퍼런스 음성", row_ref)
         voice_form.addRow("문장 분할(split)", cmb_split)
         voice_form.addRow("temperature", ed_temp)
+
+        # --- v0.7.2: GPT-SoVITS 서버 상태·자동 기동 진단 + 폴더 자동 찾기 / 지금 서버 실행 ---
+        lbl_srv_status = QLabel("")
+        lbl_srv_status.setWordWrap(True)
+        lbl_srv_status.setStyleSheet(
+            "color:#1F2937; font-size:11px; background:#F8FAFC; border:1px solid #E2E8F0; "
+            "border-radius:6px; padding:6px 8px;"
+        )
+        lbl_srv_warn = QLabel("")
+        lbl_srv_warn.setWordWrap(True)
+        lbl_srv_warn.setStyleSheet(
+            "background-color:#FEF3C7; color:#92400E; border:1px solid #F59E0B; "
+            "border-radius:6px; padding:6px 8px; font-size:11px;"
+        )
+        lbl_srv_warn.setVisible(False)
+        btn_find_dir = QPushButton("폴더 자동 찾기")
+        btn_start_srv = QPushButton("서버 실행")
+        btn_start_srv.setToolTip("지금 GPT-SoVITS API 서버를 켜고 학습된 목소리로 말할 수 있게 합니다")
+        srv_btn_row = QHBoxLayout()
+        srv_btn_row.addWidget(btn_find_dir)
+        srv_btn_row.addWidget(btn_start_srv)
+        srv_btn_row.addStretch(1)
+
+        def _server_settings_from_fields() -> TraySettings:
+            return TraySettings(
+                server_auto_start=cb_auto.isChecked(),
+                server_install_dir=ed_dir.text().strip(),
+                server_python_exe=ed_py.text().strip() or "runtime/python.exe",
+                server_yaml=ed_yaml.text().strip() or "GPT_SoVITS/configs/tts_infer.yaml",
+            )
+
+        def _refresh_server_status(quiet: bool = True) -> dict[str, Any]:
+            diag = controller.server_diagnostics(_server_settings_from_fields())
+            lbl_srv_status.setText(diag["text"])
+            warns = diag["warnings"]
+            lbl_srv_warn.setText("\n".join(f"⚠ {w}" for w in warns))
+            lbl_srv_warn.setVisible(bool(warns))
+            return diag
+
+        def _auto_find_dir():
+            try:
+                found = discover_gpt_sovits_dirs()
+            except Exception:
+                found = []
+            if found:
+                ed_dir.setText(str(found[0]))
+                _refresh_server_status()
+                QMessageBox.information(dlg, "GPT-SoVITS 폴더", f"GPT-SoVITS 폴더를 자동으로 찾았습니다:\n{found[0]}")
+            else:
+                QMessageBox.information(
+                    dlg,
+                    "GPT-SoVITS 폴더",
+                    "일반적인 위치(다운로드·바탕화면·문서·C:/D:/E:)에서 api_v2.py가 있는 GPT-SoVITS 폴더를 찾지 못했어요.\n'찾아보기'로 직접 선택해 주세요.",
+                )
+
+        class _SrvBridge(QObject):
+            done = Signal(str)
+
+        srv_bridge = _SrvBridge()
+
+        def _on_server_done(msg: str):
+            btn_start_srv.setEnabled(True)
+            _refresh_server_status()
+            _refresh_status_views()
+            QMessageBox.information(dlg, "GPT-SoVITS 서버", msg)
+
+        srv_bridge.done.connect(_on_server_done)
+
+        def _start_server_now():
+            btn_start_srv.setEnabled(False)
+            lbl_srv_status.setText("GPT-SoVITS 서버를 기동하는 중이에요… 최대 90초 걸릴 수 있어요.")
+            st_fields = _server_settings_from_fields()
+            override = {
+                "auto_start": st_fields.server_auto_start,
+                "install_dir": st_fields.server_install_dir,
+                "python_exe": st_fields.server_python_exe,
+                "yaml": st_fields.server_yaml,
+            }
+
+            def _worker():
+                try:
+                    st_srv = controller.start_server_now(override)
+                    msg = st_srv.message
+                except Exception as exc:
+                    msg = f"서버 기동 실패: {exc}"
+                srv_bridge.done.emit(msg)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        btn_find_dir.clicked.connect(_auto_find_dir)
+        btn_start_srv.clicked.connect(_start_server_now)
+        voice_form.addRow("GPT-SoVITS 서버", lbl_srv_status)
+        voice_form.addRow(lbl_srv_warn)
+        voice_form.addRow(srv_btn_row)
+        _refresh_server_status()
         tabs.addTab(voice_tab, "보이스 · GPT-SoVITS")
 
         # --- 탭 2: 하이브리드 LLM (Ollama / Gemini) ---
@@ -1611,6 +1943,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             _start_wake_runtime(notify_missing=True)
             speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
             _refresh_status_views()
+            _refresh_server_status()
             QMessageBox.information(dlg, "저장 완료", f"설정을 저장하고 즉시 반영했습니다.\n{saved}\n\n가중치 적용: {wmsg}")
             dlg.accept()
 
@@ -1703,6 +2036,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         st = controller.startup()
         bridge.server_ready.emit(st.message)
         bridge.wake_startup.emit()
+        if launched_by_launcher():
+            # v0.7.2: 부트스트랩 런처가 앱을 띄우기 전에 이미 업데이트를 확인·적용했으므로 중복 확인을 건너뛴다.
+            return
         upd = controller.check_update_safe()
         if upd and upd.has_update:
             bridge.update_found.emit(upd)

@@ -205,11 +205,37 @@ class DailyCostTracker:
         return total
 
 
-def build_system_prompt(persona: dict[str, Any]) -> str:
+WEEKDAY_NAMES_KO = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
+
+
+def format_current_datetime_ko(now: datetime | None = None) -> str:
+    """v0.7.2: 현재 날짜·요일·시각·시간대를 시스템 프롬프트용 한국어 문자열로 만든다.
+
+    `now`를 넘기지 않으면 호출 시점마다 PC 로컬 시간대(`astimezone()`, KST면 UTC+09:00)로 계산한다.
+    """
+    dt = now if now is not None else datetime.now().astimezone()
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    weekday = WEEKDAY_NAMES_KO[dt.weekday()]
+    offset = dt.strftime("%z")
+    if offset:
+        offset = f"UTC{offset[:3]}:{offset[3:5]}"
+    tz_label = dt.tzname() or (dt.tzinfo.tzname(dt) if dt.tzinfo is not None else "") or ""
+    tz_part = f"{tz_label}, {offset}" if tz_label and offset else (tz_label or offset)
+    return (
+        f"{dt.year}년 {dt.month}월 {dt.day}일({weekday}) {dt.hour:02d}:{dt.minute:02d}"
+        + (f", 시간대 {tz_part}" if tz_part else "")
+    )
+
+
+def build_system_prompt(persona: dict[str, Any], now: datetime | None = None) -> str:
     """aki-character-bible.md [확정] 사실 + 안전 가드를 반영해 시스템 프롬프트를 구성한다.
 
     말투는 딱딱한 '헤드리스 작업 에이전트' 문구 대신 자연스럽고 차분·친근한 아키 대화체를 사용한다.
+    v0.7.2: 매 호출 시 현재 날짜·요일·시각·시간대를 동적으로 주입하고 한국어 응답을 고정한다.
+    (고정 문자열을 캐시하지 않고 매 요청 프롬프트에 새로 계산해 넣는다.)
     """
+    current_time_text = format_current_datetime_ko(now)
     identity = persona.get("identity", {}) if isinstance(persona, dict) else {}
     name_ko = identity.get("name_ko", "아키")
     name_en = identity.get("name_en", "Aki")
@@ -234,6 +260,9 @@ def build_system_prompt(persona: dict[str, Any]) -> str:
         "- 실제로 확인하지 않은 작업 결과를 지어내지 말고, 모르는 것은 모른다고 솔직히 말하세요.",
         "- 캐릭터 설정 중 확정 전 제안([제안])은 확정 사실처럼 단정하지 마세요.",
         "- API 키·비밀번호·토큰·주민번호·카드번호 같은 민감 정보를 밖으로 내보내거나 출력하지 마세요.",
+        f"현재 날짜와 시각: {current_time_text} (사용자 PC의 로컬 시간대 기준).",
+        "날짜·요일·시각을 묻는 질문에는 바로 위 '현재 날짜와 시각' 값을 근거로 답하고, 절대 추측하거나 지어내지 마세요.",
+        "언어 규칙: 어떤 질문에도 항상 한국어로만 답하세요. 사용자가 다른 언어로 묻거나 질문이 어려워도 중국어·영어 등 다른 언어로 바꾸지 마세요(고유명사·코드·명령·경로는 예외).",
     ]
     for note in notes:
         lines.append(f"- {note}")
@@ -255,16 +284,24 @@ class Brain:
         memory: LocalMemory,
         cost_tracker: DailyCostTracker,
         http_post: Callable[..., Any] | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
         self.memory = memory
         self.cost_tracker = cost_tracker
         self._http_post = http_post or requests.post
+        self._now_provider = now_provider
+
+    def _current_datetime(self) -> datetime:
+        """매 요청 시각(테스트에서는 now_provider로 고정 주입 가능)."""
+        return self._now_provider() if self._now_provider is not None else datetime.now().astimezone()
 
     # --- 프롬프트 구성 -------------------------------------------------
     def _build_messages(self, user_text: str) -> list[dict[str, str]]:
-        messages: list[dict[str, str]] = [{"role": "system", "content": build_system_prompt(self.persona)}]
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": build_system_prompt(self.persona, now=self._current_datetime())}
+        ]
         summary = self.memory.load_summary()
         if summary:
             messages.append({"role": "system", "content": f"[저장된 대화 요약]\n{summary}"})

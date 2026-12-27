@@ -105,7 +105,7 @@ class TestUpdaterEndToEndHTTP(unittest.TestCase):
                 self.assertEqual((target / "client_secrets.json").read_text(encoding="utf-8"), '{"secret": 1}')
                 self.assertEqual((target / "token.json").read_text(encoding="utf-8"), '{"token": 1}')
 
-                # 4) frozen .exe 모드: 스테이징 + updater.bat 생성 + launcher 호출 + requires_exit=True
+                # 4) frozen .exe 모드(v0.7.2): 실행 중 exe를 건드리지 않고 staging + pending 예약만 남긴다
                 launched = []
                 exe_target = root / "exe_app"
                 exe_target.mkdir()
@@ -115,14 +115,15 @@ class TestUpdaterEndToEndHTTP(unittest.TestCase):
                     is_frozen_exe=True,
                     launcher=lambda cmd, **kwargs: launched.append((cmd, kwargs)),
                 )
-                self.assertEqual(res_exe["mode"], "exe_updater")
+                self.assertEqual(res_exe["mode"], "staged_for_launcher")
                 self.assertTrue(res_exe["requires_exit"])
-                self.assertEqual(len(launched), 1)
-                bat_path = Path(res_exe["updater_bat"])
-                self.assertTrue(bat_path.exists())
-                raw_bat = bat_path.read_bytes()
-                self.assertIn(b"\r\n", raw_bat)
-                self.assertNotIn(b"\n", raw_bat.replace(b"\r\n", b""))
+                # updater.bat을 실행하지 않는다(실행 중 교체 금지 — python311.dll 오류 방지)
+                self.assertEqual(launched, [])
+                self.assertFalse((exe_target / "updater.bat").exists())
+                self.assertTrue((exe_target / ".update_staging" / "aki_agent" / "sample_mod.py").is_file())
+                pending = json.loads((exe_target / ".update_pending.json").read_text(encoding="utf-8"))
+                self.assertEqual(pending["version"], "0.5.0")
+                self.assertEqual(pending["sha256"], good_sha)
             finally:
                 httpd.shutdown()
                 httpd.server_close()

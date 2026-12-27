@@ -483,3 +483,17 @@ def summarize_fallback_reason_ko(detail: str, adapter_name: str = "", used_fallb
     if "http 5" in low or "http 4" in low:
         return "GPT-SoVITS 서버 HTTP 오류"
     return "보이스 서버 오류로 자동 폴백됨"
+
+
+def format_voice_fallback_notice_ko(reason: str, adapter_name: str = "") -> str:
+    """v0.7.2: GPT-SoVITS→기본 목소리 폴백이 일어났을 때 팝업·트레이에 보여 줄 안내 문구.
+
+    조용히 넘어가지 않고 사용자가 '지금은 기본 목소리로 말하고 있다'는 사실과 원인을 알 수 있게 한다.
+    """
+    adapter = str(adapter_name or "").strip()
+    why = str(reason or "").strip()
+    if adapter == "offline_fallback":
+        base = "⚠ 기본 목소리도 연결하지 못해 알림음으로만 알렸어요"
+    else:
+        base = "⚠ 기본 목소리로 말했어요 — GPT-SoVITS 서버에 연결되지 않았습니다"
+    return f"{base} ({why})" if why else base

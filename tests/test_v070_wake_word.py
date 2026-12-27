@@ -199,9 +199,9 @@ def _wait_until(pred, timeout: float = 3.0) -> bool:
 
 class TestV070VersionAndDefaults(unittest.TestCase):
     def test_version_example_defaults_and_packaging_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "0.7.1")
+        self.assertEqual(aki_agent.__version__, "0.7.2")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "0.7.1")
+        self.assertEqual(cfg.version, "0.7.2")
         wake = cfg.raw["wake_word"]
         self.assertTrue(wake["enabled"])
         self.assertEqual(wake["stt_backend"], "auto")
@@ -1008,9 +1008,7 @@ class TestWakePopupSmoke(unittest.TestCase):
         self.assertIn("#38BDF8", badge_style_sheet("listening"))
 
         popup = create_wake_popup(PKG_ROOT)
-        submitted: list[str] = []
         signals: list[str] = []
-        popup.text_submitted.connect(submitted.append)
         popup.mic_clicked.connect(lambda: signals.append("mic"))
         popup.open_chat_clicked.connect(lambda: signals.append("chat"))
         popup.pin_toggled.connect(lambda checked: signals.append(f"pin:{checked}"))
@@ -1019,19 +1017,17 @@ class TestWakePopupSmoke(unittest.TestCase):
         popup.show_popup()
         app.processEvents()
         popup.set_state("listening", "듣는 중")
+        # v0.7.2: 사용자 말풍선·텍스트 입력줄은 제거됐고 아키의 말만 표시한다.
         popup.set_user_text("아키야 오늘 날씨 어때?")
         popup.set_assistant_text("맑고 추워요! 따뜻하게 입으세요.")
         app.processEvents()
-        self.assertEqual(popup.user_bubble.text(), "아키야 오늘 날씨 어때?")
-        self.assertTrue(popup.user_bubble.isVisible())
+        self.assertFalse(hasattr(popup, "user_bubble"))
+        self.assertFalse(hasattr(popup, "input_edit"))
         self.assertTrue(popup.assistant_bubble.isVisible())
         self.assertEqual(popup.badge.text(), "듣는 중")
-        self.assertGreater(popup.user_bubble.height(), 20)
+        self.assertGreater(popup.assistant_bubble.height(), 20)
         self.assertFalse(popup.avatar_label.pixmap().isNull())
 
-        popup.input_edit.setText("빠른 질문")
-        popup.send_btn.click()
-        self.assertEqual(submitted, ["빠른 질문"])
         popup.mic_btn.click()
         popup.chat_btn.click()
         popup.pin_btn.click()

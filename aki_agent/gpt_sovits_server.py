@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 import subprocess
 import sys
 import time
@@ -25,6 +27,106 @@ logger = logging.getLogger("aki_agent.gpt_sovits_server")
 
 CREATE_NO_WINDOW = 0x08000000
 
+# v0.7.2: install_dir가 비어 있을 때 일반적인 설치 위치에서 GPT-SoVITS 폴더를 자동 탐지한다.
+_GPT_SOVITS_NAME_RE = re.compile(r"gpt[\s_-]*sovits", re.IGNORECASE)
+_PYTHON_EXE_CANDIDATES = (
+    "runtime/python.exe",
+    "python.exe",
+    ".venv/Scripts/python.exe",
+    "venv/Scripts/python.exe",
+    "runtime/python",
+)
+
+
+def _is_gpt_sovits_install_dir(path: Path) -> bool:
+    """api_v2.py가 있는 폴더인지 확인한다(GPT-SoVITS 저장소/포터블 루트)."""
+    try:
+        return path.is_dir() and (path / "api_v2.py").is_file()
+    except OSError:
+        return False
+
+
+def default_discover_roots(home_dir: str | Path | None = None) -> list[Path]:
+    """GPT-SoVITS 폴더를 찾아볼 일반적인 루트 목록(가벼운 순서)."""
+    home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    roots: list[Path] = [
+        home / "Downloads",
+        home / "Desktop",
+        home / "Documents",
+        home,
+    ]
+    if os.name == "nt":
+        for drive in ("C:\\", "D:\\", "E:\\"):
+            roots.append(Path(drive))
+    seen: list[Path] = []
+    for root in roots:
+        try:
+            if root.exists() and root not in seen:
+                seen.append(root)
+        except OSError:
+            continue
+    return seen
+
+
+def discover_gpt_sovits_dirs(
+    search_roots: list[str | Path] | None = None,
+    home_dir: str | Path | None = None,
+    max_depth: int = 2,
+) -> list[Path]:
+    """일반적인 설치 위치에서 `api_v2.py`가 든 GPT-SoVITS 폴더를 찾아 반환한다.
+
+    - 이름에 `GPT-SoVITS`(대소문자·공백·하이픈·언더스코어 무시)가 들어간 폴더를 우선 탐색한다.
+    - 다운로드 폴더에 압축 해제된 `GPT-SoVITS-v5-.../GPT-SoVITS-v5-...`처럼 한 단계 더 들어간 경우도 찾는다.
+    - 반환 순서는 `runtime/python.exe` 보유 → 최근 수정 순.
+    """
+    roots = [Path(r).expanduser() for r in search_roots] if search_roots else default_discover_roots(home_dir)
+    found: list[Path] = []
+
+    def _add(p: Path) -> None:
+        try:
+            rp = p.resolve()
+        except OSError:
+            return
+        if rp not in found and _is_gpt_sovits_install_dir(rp):
+            found.append(rp)
+
+    def _scan_named(parent: Path, depth: int) -> None:
+        try:
+            children = list(parent.iterdir())
+        except OSError:
+            return
+        for child in children:
+            try:
+                if not child.is_dir():
+                    continue
+            except OSError:
+                continue
+            if _GPT_SOVITS_NAME_RE.search(child.name):
+                if _is_gpt_sovits_install_dir(child):
+                    _add(child)
+                elif depth > 0:
+                    _scan_named(child, depth - 1)
+
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+        except OSError:
+            continue
+        if _GPT_SOVITS_NAME_RE.search(root.name):
+            _add(root)
+        _scan_named(root, max(0, max_depth - 1))
+
+    def _rank(p: Path) -> tuple[int, float]:
+        has_py = 1 if (p / "runtime" / "python.exe").is_file() or (p / "runtime" / "python").is_file() else 0
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (has_py, mtime)
+
+    return sorted(found, key=_rank, reverse=True)
+
 
 @dataclass(slots=True)
 class ServerStatus:
@@ -34,6 +136,8 @@ class ServerStatus:
     message: str
     pid: int | None = None
     log_file: str = ""
+    install_dir: str = ""
+    discovered: bool = False
 
 
 def _resolve_under(base_dir: Path | None, raw: str | Path) -> Path:
@@ -56,9 +160,14 @@ class GPTSoVITSServerManager:
         popen: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         clock_fn: Callable[[], float] | None = None,
+        discover_roots: list[str | Path] | None = None,
+        home_dir: str | Path | None = None,
     ) -> None:
         cfg = dict(server_cfg or {})
         self.base_dir = Path(base_dir).resolve() if base_dir is not None else None
+        self.discover_roots = list(discover_roots) if discover_roots is not None else None
+        self.home_dir = str(home_dir) if home_dir is not None else None
+        self.discovered_install_dir_raw = ""
         self.auto_start = bool(cfg.get("auto_start", True))
         self.install_dir_raw = str(cfg.get("install_dir", "") or "").strip()
         self.python_exe_raw = str(cfg.get("python_exe", "runtime/python.exe") or "runtime/python.exe").strip()
@@ -117,8 +226,47 @@ class GPTSoVITSServerManager:
             return (self.install_dir / p)
         return p
 
-    def build_command(self) -> list[str]:
-        py_exe = self.resolve_python_exe()
+    def _resolve_existing_python_exe(self, install: Path) -> Path | None:
+        """설정된 python_exe → 설치 폴더의 일반적인 후보 순으로 실제 존재하는 실행 파일을 찾는다."""
+        configured = self.resolve_python_exe()
+        candidates: list[Path] = []
+        if configured is not None:
+            candidates.append(configured)
+            try:
+                rel = Path(self.python_exe_raw).expanduser()
+                if not rel.is_absolute():
+                    candidates.append((install / rel))
+            except OSError:
+                pass
+        for cand in _PYTHON_EXE_CANDIDATES:
+            candidates.append(install / cand)
+        seen: set[str] = set()
+        for cand in candidates:
+            try:
+                key = str(cand)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if cand.is_file():
+                    return cand
+            except OSError:
+                continue
+        return None
+
+    def discover_install_dir(self) -> Path | None:
+        """install_dir가 비어 있거나 잘못됐을 때 일반적인 위치에서 자동으로 찾는다."""
+        try:
+            found = discover_gpt_sovits_dirs(
+                search_roots=self.discover_roots,
+                home_dir=self.home_dir,
+            )
+        except Exception as exc:  # pragma: no cover - 방어적
+            logger.warning("[GPT-SoVITS] 자동 탐지 중 오류: %s", exc)
+            return None
+        return found[0] if found else None
+
+    def build_command(self, python_exe: Path | None = None) -> list[str]:
+        py_exe = python_exe if python_exe is not None else self.resolve_python_exe()
         if py_exe is None:
             raise ValueError("python_exe 경로가 비어 있습니다.")
         return [
@@ -168,35 +316,70 @@ class GPTSoVITSServerManager:
             )
 
         install = self.install_dir
+        discovered = False
         if install is None or not install.exists():
+            found = self.discover_install_dir()
+            if found is not None:
+                install = found
+                self.install_dir_raw = str(found)
+                self.discovered_install_dir_raw = str(found)
+                discovered = True
+                logger.info("[GPT-SoVITS] 설치 폴더를 자동으로 찾았습니다: %s", found)
+        if install is None:
             return ServerStatus(
                 running=False,
                 owned=False,
                 url=self.base_url,
-                message="GPT-SoVITS install_dir이 설정되지 않았거나 경로가 없습니다. edge_tts 폴백으로 동작합니다.",
+                message=(
+                    "GPT-SoVITS install_dir이 설정되지 않았고 자동으로 찾지도 못했습니다. "
+                    "설정 → 보이스 · GPT-SoVITS에서 '폴더 자동 찾기' 또는 '찾아보기'로 api_v2.py가 있는 "
+                    "GPT-SoVITS 폴더를 지정하면 서버를 자동 기동합니다. (지금은 기본 목소리 edge_tts로 동작)"
+                ),
+                log_file=str(self.log_file),
+            )
+        if not install.exists():
+            return ServerStatus(
+                running=False,
+                owned=False,
+                url=self.base_url,
+                message=(
+                    f"GPT-SoVITS install_dir 경로가 없습니다: {install}. "
+                    "설정 → 보이스 · GPT-SoVITS에서 폴더를 다시 지정해 주세요. (지금은 기본 목소리 edge_tts로 동작)"
+                ),
                 log_file=str(self.log_file),
             )
 
         api_script = install / "api_v2.py"
-        py_exe = self.resolve_python_exe()
         if not api_script.exists():
             return ServerStatus(
                 running=False,
                 owned=False,
                 url=self.base_url,
-                message=f"api_v2.py를 찾을 수 없습니다: {api_script}. edge_tts 폴백으로 동작합니다.",
+                message=(
+                    f"api_v2.py를 찾을 수 없습니다: {api_script}. GPT-SoVITS 설치 폴더(git clone 루트)를 "
+                    "지정해 주세요. (지금은 기본 목소리 edge_tts로 동작)"
+                ),
                 log_file=str(self.log_file),
+                install_dir=str(install),
+                discovered=discovered,
             )
-        if py_exe is None or not py_exe.exists():
+        py_exe = self._resolve_existing_python_exe(install)
+        if py_exe is None:
             return ServerStatus(
                 running=False,
                 owned=False,
                 url=self.base_url,
-                message=f"GPT-SoVITS Python 실행 파일을 찾을 수 없습니다: {py_exe}. edge_tts 폴백으로 동작합니다.",
+                message=(
+                    f"GPT-SoVITS Python 실행 파일을 찾을 수 없습니다(설정값: {self.python_exe_raw}, "
+                    f"후보: runtime/python.exe, python.exe, .venv/Scripts/python.exe). "
+                    "설정 → 보이스 · GPT-SoVITS에서 Python 실행 파일을 확인해 주세요. (지금은 기본 목소리 edge_tts로 동작)"
+                ),
                 log_file=str(self.log_file),
+                install_dir=str(install),
+                discovered=discovered,
             )
 
-        cmd = self.build_command()
+        cmd = self.build_command(py_exe)
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         kwargs: dict[str, Any] = {
             "cwd": str(install),
@@ -222,6 +405,8 @@ class GPTSoVITSServerManager:
                 url=self.base_url,
                 message=f"GPT-SoVITS 서버 기동 실패({exc}). edge_tts 폴백으로 동작합니다.",
                 log_file=str(self.log_file),
+                install_dir=str(install),
+                discovered=discovered,
             )
 
         deadline = self._clock() + max(0.5, self.startup_timeout_sec)
@@ -236,17 +421,27 @@ class GPTSoVITSServerManager:
                     running=False,
                     owned=False,
                     url=self.base_url,
-                    message=f"GPT-SoVITS 서버가 기동 중 종료되었습니다(exit={code}). 로그를 확인하세요: {self.log_file}",
+                    message=(
+                        f"GPT-SoVITS 서버가 기동 중 종료되었습니다(exit={code}). 로그를 확인하세요: {self.log_file} "
+                        "(지금은 기본 목소리 edge_tts로 동작)"
+                    ),
                     log_file=str(self.log_file),
+                    install_dir=str(install),
+                    discovered=discovered,
                 )
             if self.is_healthy():
+                base_msg = "GPT-SoVITS 서버를 자동 기동했습니다."
+                if discovered:
+                    base_msg += f" (설치 폴더 자동 발견: {install})"
                 return ServerStatus(
                     running=True,
                     owned=True,
                     url=self.base_url,
-                    message="GPT-SoVITS 서버를 자동 기동했습니다.",
+                    message=base_msg,
                     pid=getattr(self._proc, "pid", None),
                     log_file=str(self.log_file),
+                    install_dir=str(install),
+                    discovered=discovered,
                 )
             self._sleep(0.5)
 
@@ -255,8 +450,12 @@ class GPTSoVITSServerManager:
             running=False,
             owned=False,
             url=self.base_url,
-            message=f"GPT-SoVITS 서버 응답 대기 시간 초과({self.startup_timeout_sec:.0f}s). 로그: {self.log_file}",
+            message=(
+                f"GPT-SoVITS 서버 응답 대기 시간 초과({self.startup_timeout_sec:.0f}s). 로그: {self.log_file}"
+            ),
             log_file=str(self.log_file),
+            install_dir=str(install),
+            discovered=discovered,
         )
 
     def _close_log_handle(self) -> None:
