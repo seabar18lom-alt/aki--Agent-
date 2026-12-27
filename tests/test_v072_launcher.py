@@ -71,8 +71,9 @@ class TestVersionAndConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             app = _make_app(Path(td), "0.7.1")
             launcher = app / "dist" / "AkiAgentLauncher.exe"
-            self.assertEqual(lb.resolve_app_dir(launcher), app.resolve())
-            self.assertEqual(lb.resolve_app_exe(app), (app / "dist" / "AkiAgent.exe").resolve())
+            # Windows 8.3 짧은 경로(RUNNER~1)와 긴 경로가 섞여도 같은 폴더/파일인지로 비교한다
+            self.assertTrue(os.path.samefile(lb.resolve_app_dir(launcher), app))
+            self.assertTrue(os.path.samefile(lb.resolve_app_exe(app), app / "dist" / "AkiAgent.exe"))
 
     def test_load_updater_config_merges_user_over_example(self):
         with tempfile.TemporaryDirectory() as td:
@@ -453,7 +454,7 @@ class TestRunLauncher(unittest.TestCase):
             self.assertEqual(len(popen_calls), 1)
             args = popen_calls[0][0]
             self.assertIn(lb.SELF_REPLACE_FLAG, args)
-            self.assertEqual(args[2], str(launcher))
+            self.assertTrue(os.path.samefile(args[2], launcher))
             self.assertEqual(args[3], "777")
             self.assertEqual((launcher).read_bytes(), b"OLD-LAUNCHER-EXE")
             # 임시 복사본 정리
