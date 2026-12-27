@@ -4,6 +4,9 @@
 # TTS fallback (lightweight, zero GPU VRAM; pinned to avoid 403 issue in 7.0.0)
 edge-tts==7.4.2
 
+# v0.7.0 wake word STT (lightweight, pure Python; mic capture uses bundled PySide6.QtMultimedia)
+SpeechRecognition>=3.10.0,<4.0.0
+
 # HTTP client (Ollama local API, GPT-SoVITS server, optional fallback API)
 requests>=2.31.0,<3.0.0
 

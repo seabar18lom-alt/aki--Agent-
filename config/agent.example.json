@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -116,6 +116,34 @@
     "auto_play": false,
     "save_wav": true,
     "offline_fallback_enabled": true
+  },
+  "wake_word": {
+    "enabled": true,
+    "phrases": [
+      "아키야",
+      "아키아",
+      "아기야",
+      "악기야",
+      "아키",
+      "aki"
+    ],
+    "stt_backend": "auto",
+    "energy_threshold": 450,
+    "silence_sec": 0.7,
+    "max_phrase_sec": 4.0,
+    "cooldown_sec": 2.0,
+    "auto_hide_sec": 15.0,
+    "ack_phrases": [
+      "응, 불렀어?",
+      "네, 여기 있어요!",
+      "응, 무슨 일이야?"
+    ],
+    "resume_delay_sec": 0.4,
+    "language": "ko-KR",
+    "whisper_model": "small",
+    "min_speech_sec": 0.25,
+    "preroll_sec": 0.3,
+    "note": "백그라운드에서 마이크로 호출어를 듣다가 감지하면 우측 하단 미니 팝업을 띄우고 응답 멘트를 말한 뒤 연속 질문을 받습니다. 아키가 말하는 동안에는 리스너를 자동 일시정지해 자기 목소리 에코를 막습니다. 무음 구간은 VAD로 걸러 STT(네트워크)를 호출하지 않습니다. STT auto는 가벼운 SpeechRecognition(Google 온라인 한국어 인식)을 먼저 쓰고, 없으면 faster-whisper(오프라인)를 씁니다."
   },
   "updater": {
     "enabled": true,

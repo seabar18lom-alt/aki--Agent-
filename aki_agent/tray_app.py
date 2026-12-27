@@ -1,4 +1,4 @@
-"""aki-agent v0.5.0 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 end-to-end 연동.
+"""aki-agent v0.7.0 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동.
 
 설계 원칙:
 - PySide6는 `run_tray_app()` 내부에서만 지연(lazy) import 한다.
@@ -35,6 +35,17 @@ from aki_agent.updater import (
     perform_update,
 )
 from aki_agent.voice import AudioPlaybackController, VoiceEngine, summarize_fallback_reason_ko
+from aki_agent.wake_popup import create_wake_popup
+from aki_agent.wake_word import (
+    DEFAULT_ACK_PHRASES,
+    DEFAULT_WAKE_PHRASES,
+    STT_BACKEND_CHOICES,
+    WakeConversation,
+    WakeWordConfig,
+    WakeWordListener,
+    build_stt_backend,
+    wake_config_from_agent,
+)
 
 
 def effective_app_version(cfg_version: str | None = None, package_version: str = PACKAGE_VERSION) -> str:
@@ -65,6 +76,12 @@ class TraySettings:
     updater_enabled: bool = False
     updater_manifest_url: str = ""
     updater_auto_apply: bool = False
+    # v0.7.0 '아키야' 호출어·팝업 설정: None이면 기존 config/agent.json 값을 건드리지 않는다.
+    wake_word_enabled: bool | None = None
+    wake_word_phrases: list[str] | None = None
+    wake_word_stt_backend: str | None = None
+    wake_word_auto_hide_sec: float | None = None
+    wake_word_ack_phrases: list[str] | None = None
     # 하이브리드 LLM 설정: None이면 기존 config/agent.json 값을 그대로 보존한다.
     ollama_host: str | None = None
     ollama_model: str | None = None
@@ -151,6 +168,8 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
     temp = extra.get("temperature", 1)
     if isinstance(temp, float) and temp.is_integer():
         temp = int(temp)
+    wake_raw = cfg.raw.get("wake_word") if isinstance(getattr(cfg, "raw", None), dict) else None
+    wake = WakeWordConfig.from_dict(wake_raw)
     return TraySettings(
         voice_enabled=bool(voice.get("enabled", True)),
         gpt_sovits_enabled=bool(gs.get("enabled", True)),
@@ -167,6 +186,11 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         updater_enabled=bool(upd.get("enabled", False)),
         updater_manifest_url=str(upd.get("manifest_url", "") or ""),
         updater_auto_apply=bool(upd.get("auto_apply", False)),
+        wake_word_enabled=bool(wake.enabled),
+        wake_word_phrases=list(wake.phrases),
+        wake_word_stt_backend=str(wake.stt_backend),
+        wake_word_auto_hide_sec=float(wake.auto_hide_sec),
+        wake_word_ack_phrases=list(wake.ack_phrases),
         ollama_host=str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434"),
         ollama_model=str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b"),
         hybrid_enabled=bool(hybrid.get("enabled", True)),
@@ -267,6 +291,59 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
                 if settings.fallback_api_key_env is not None:
                     fb["api_key_env"] = str(settings.fallback_api_key_env).strip() or "GEMINI_API_KEY"
 
+    wake_updates = {
+        "enabled": settings.wake_word_enabled,
+        "phrases": settings.wake_word_phrases,
+        "stt_backend": settings.wake_word_stt_backend,
+        "auto_hide_sec": settings.wake_word_auto_hide_sec,
+        "ack_phrases": settings.wake_word_ack_phrases,
+    }
+    if any(val is not None for val in wake_updates.values()):
+        wake = data.get("wake_word")
+        if not isinstance(wake, dict):
+            wake = {}
+            data["wake_word"] = wake
+        if settings.wake_word_enabled is not None:
+            wake["enabled"] = bool(settings.wake_word_enabled)
+        if settings.wake_word_phrases is not None:
+            phrases = [str(p).strip() for p in settings.wake_word_phrases if str(p).strip()]
+            wake["phrases"] = phrases or list(DEFAULT_WAKE_PHRASES)
+        if settings.wake_word_stt_backend is not None:
+            backend = str(settings.wake_word_stt_backend).strip().lower().replace("-", "_")
+            wake["stt_backend"] = backend if backend in STT_BACKEND_CHOICES else "auto"
+        if settings.wake_word_auto_hide_sec is not None:
+            try:
+                wake["auto_hide_sec"] = max(1.0, float(settings.wake_word_auto_hide_sec))
+            except (TypeError, ValueError):
+                pass
+        if settings.wake_word_ack_phrases is not None:
+            acks = [str(a).strip() for a in settings.wake_word_ack_phrases if str(a).strip()]
+            wake["ack_phrases"] = acks or list(DEFAULT_ACK_PHRASES)
+
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cfg_path)
+    return cfg_path
+
+
+def save_wake_word_enabled(base_dir: Path, enabled: bool) -> Path:
+    """트레이 토글용: config/agent.json의 wake_word.enabled만 최소 변경으로 저장한다(다른 키 보존)."""
+    cfg_path = Path(base_dir).resolve() / "config" / "agent.json"
+    example_path = Path(base_dir).resolve() / "config" / "agent.example.json"
+    if cfg_path.exists():
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    elif example_path.exists():
+        data = json.loads(example_path.read_text(encoding="utf-8"))
+    else:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError("config/agent.json 형식이 올바르지 않습니다.")
+    wake = data.get("wake_word")
+    if not isinstance(wake, dict):
+        wake = {}
+        data["wake_word"] = wake
+    wake["enabled"] = bool(enabled)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -310,6 +387,8 @@ class TrayController:
         self.last_audio_path: Path | None = None
         self.job_watcher: JobWatcher | None = job_watcher
         self.remote_api: RemoteAPIServer | None = remote_api
+        self.wake_listener: WakeWordListener | None = None
+        self.last_wake_status: str = "음성 호출 대기"
 
     @property
     def app_version(self) -> str:
@@ -517,7 +596,10 @@ class TrayController:
         return format_model_badges(self.cfg, self.last_voice_status)
 
     def tooltip_text(self) -> str:
-        return f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
+        base = f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
+        if self.last_wake_status:
+            base += f"\n음성 호출: {self.last_wake_status}"
+        return base
 
     def stop_audio(self) -> bool:
         """현재 재생 중인 합성 음성을 즉시 중지한다."""
@@ -576,6 +658,87 @@ class TrayController:
         self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
         return f"완료: {res.adapter_name} / {reason} / fallback={res.used_fallback} / 재생={res.played}"
 
+    # --- v0.7.0 '아키야' 호출어·팝업 ---
+
+    @property
+    def wake_config(self) -> WakeWordConfig:
+        """현재 설정의 `wake_word` 섹션(없으면 안전한 기본값)."""
+        return wake_config_from_agent(self.cfg)
+
+    def speak_for_wake(self, text: str) -> str:
+        """호출 응답 멘트·대화 응답을 현재 TTS(GPT-SoVITS v3 우선, 폴백 edge_tts)로 재생한다(블로킹)."""
+        spoken = str(text or "").strip()
+        if not spoken:
+            return ""
+        if not bool(self.cfg.voice.get("enabled", True)):
+            self.last_wake_status = "음성 출력 꺼짐(텍스트만 표시)"
+            self.last_voice_status = "음성 출력 꺼짐"
+            return ""
+        voice = self._voice_factory(self.cfg)
+        res = voice.speak(spoken, play=True)
+        if res.output_path and Path(res.output_path).exists():
+            self.last_audio_path = Path(res.output_path)
+        reason = summarize_fallback_reason_ko(res.detail, res.adapter_name, res.used_fallback)
+        self.last_voice_status = reason if not res.used_fallback else f"폴백({res.adapter_name}): {reason}"
+        return reason
+
+    def wake_chat_text(self, text: str) -> str:
+        """팝업 대화용: Brain 응답 텍스트만 반환한다(음성은 에코 방지 pause/resume과 함께 WakeConversation이 재생)."""
+        reply, _note = self.send_chat(text, speak=False)
+        return reply
+
+    def create_wake_listener(
+        self,
+        on_result: Callable[[str, str | None], None],
+        on_error: Callable[[str], None] | None = None,
+        *,
+        audio_factory: Callable[[], Any] | None = None,
+        stt_backend: Any = None,
+        stt_status: str = "",
+    ) -> tuple[WakeWordListener | None, str]:
+        """현재 설정으로 백그라운드 호출어 리스너를 만든다(시작은 호출한 쪽에서 start()).
+
+        호출어가 꺼져 있거나 STT 엔진이 없으면 크래시 없이 (None, 안내문)을 반환한다.
+        """
+        wcfg = self.wake_config
+        if not wcfg.enabled:
+            self.wake_listener = None
+            self.last_wake_status = "음성 호출 꺼짐"
+            return None, "음성 호출이 설정에서 꺼져 있습니다 (wake_word.enabled=false)."
+        if stt_backend is None:
+            stt_backend, stt_status = build_stt_backend(wcfg)
+        if stt_backend is None:
+            self.wake_listener = None
+            self.last_wake_status = stt_status or "[WARN] 마이크 호출(STT): 사용 가능한 STT 엔진이 없습니다."
+            return None, self.last_wake_status
+        listener = WakeWordListener(
+            wcfg,
+            on_result=on_result,
+            stt_backend=stt_backend,
+            audio_factory=audio_factory,
+            on_error=on_error,
+            stt_status=stt_status,
+        )
+        self.wake_listener = listener
+        self.last_wake_status = stt_status or f"호출어 리스너 준비됨 (STT={listener.stt_backend_name})"
+        return listener, self.last_wake_status
+
+    def stop_wake_listener(self) -> None:
+        listener = self.wake_listener
+        self.wake_listener = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+
+    def set_wake_word_enabled(self, enabled: bool) -> Path:
+        """트레이 메뉴 토글: wake_word.enabled만 저장하고 설정을 다시 불러온다."""
+        path = save_wake_word_enabled(self.base_dir, enabled)
+        self.reload_config()
+        self.last_wake_status = "음성 호출 켜짐" if enabled else "음성 호출 꺼짐"
+        return path
+
     def run_env_check(self) -> str:
         try:
             from aki_agent.env_check import format_env_report
@@ -600,6 +763,7 @@ class TrayController:
             return (proc.stdout + "\n" + proc.stderr).strip()
 
     def shutdown(self) -> bool:
+        self.stop_wake_listener()
         self.stop_remote_services()
         self.playback.stop()
         if self.server.stop_on_exit:
@@ -687,6 +851,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         audio_status = Signal(str)
         update_found = Signal(object)
         update_done = Signal(bool, str, bool)
+        wake_show = Signal()
+        wake_hide = Signal()
+        wake_state = Signal(str, str)
+        wake_user_text = Signal(str)
+        wake_assistant_text = Signal(str)
+        wake_notice = Signal(str)
+        wake_alert = Signal(str)
+        wake_startup = Signal()
 
     bridge = Bridge()
     update_lock = threading.Lock()
@@ -914,6 +1086,131 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     btn_stop_audio.clicked.connect(_on_stop_audio)
     btn_replay_audio.clicked.connect(_on_replay_audio)
 
+    # --- v0.7.0 '아키야' 호출어 · 미니 팝업 ---
+    wake_popup = create_wake_popup(base_dir=controller.base_dir)
+    wake_popup.hide()
+    wake_rt: dict[str, Any] = {"conversation": None, "listener": None, "stt_status": "", "pinned": False}
+
+    def _on_wake_transcript(text: str, phrase):
+        conv = wake_rt.get("conversation")
+        if conv is not None:
+            conv.handle_speech(text, phrase)
+
+    def _on_wake_listener_error(msg: str):
+        controller.last_wake_status = str(msg)
+        bridge.wake_notice.emit(str(msg))
+        bridge.wake_alert.emit(str(msg))
+
+    def _build_wake_conversation(listener):
+        wcfg = controller.wake_config
+        conv = WakeConversation(
+            wcfg,
+            speak_fn=controller.speak_for_wake,
+            think_fn=controller.wake_chat_text,
+            listener=listener,
+            stop_speaking_fn=controller.stop_audio,
+            on_show=lambda: bridge.wake_show.emit(),
+            on_hide=lambda: bridge.wake_hide.emit(),
+            on_state=lambda state, label: bridge.wake_state.emit(state, label),
+            on_user_text=lambda text: bridge.wake_user_text.emit(text),
+            on_assistant_text=lambda text: bridge.wake_assistant_text.emit(text),
+            on_notice=lambda text: bridge.wake_notice.emit(text),
+            on_error=lambda text: bridge.wake_notice.emit(text),
+        )
+        conv.set_pinned(bool(wake_rt.get("pinned", False)))
+        return conv
+
+    def _stop_wake_runtime():
+        conv = wake_rt.get("conversation")
+        listener = wake_rt.get("listener")
+        wake_rt["listener"] = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+        if conv is not None and getattr(conv, "visible", False):
+            try:
+                conv.hide_manual("auto")
+            except Exception:
+                pass
+        wake_rt["conversation"] = None
+        controller.wake_listener = None
+        wake_popup.hide_popup()
+
+    def _start_wake_runtime(*, notify_missing: bool = False):
+        _stop_wake_runtime()
+        wcfg = controller.wake_config
+        wake_rt["pinned"] = False
+        wake_popup.set_pinned(False)
+        if not wcfg.enabled:
+            controller.last_wake_status = "음성 호출 꺼짐"
+            controller.wake_listener = None
+            _refresh_status_views()
+            return
+        listener, stt_msg = controller.create_wake_listener(
+            _on_wake_transcript,
+            on_error=_on_wake_listener_error,
+        )
+        conv = _build_wake_conversation(listener)
+        wake_rt["conversation"] = conv
+        wake_rt["listener"] = listener
+        wake_rt["stt_status"] = stt_msg
+        if listener is None:
+            controller.last_wake_status = stt_msg
+            if notify_missing:
+                tray.showMessage("aki-agent 음성 호출", stt_msg, icon, 7000)
+            _refresh_status_views()
+            return
+        ok, msg = listener.start()
+        controller.last_wake_status = msg if ok else f"[WARN] {msg}"
+        if not ok and notify_missing:
+            tray.showMessage("aki-agent 음성 호출", msg, icon, 7000)
+        _refresh_status_views()
+
+    def _ensure_wake_conversation():
+        conv = wake_rt.get("conversation")
+        if conv is None:
+            conv = _build_wake_conversation(None)
+            wake_rt["conversation"] = conv
+        return conv
+
+    def _wake_open_popup():
+        conv = _ensure_wake_conversation()
+        if not conv.open_manual():
+            wake_popup.show_popup()
+
+    def _wake_call_test():
+        conv = _ensure_wake_conversation()
+        if not conv.handle_wake("아키야"):
+            wake_popup.show_popup()
+        if wake_rt.get("listener") is None:
+            bridge.wake_notice.emit("질문 듣기는 비활성 — STT 엔진을 설치하면 마이크 질문도 들을 수 있어요")
+
+    def _on_wake_pin(checked: bool):
+        wake_rt["pinned"] = bool(checked)
+        wake_popup.set_pinned(bool(checked))
+        conv = wake_rt.get("conversation")
+        if conv is not None:
+            conv.set_pinned(bool(checked))
+
+    bridge.wake_show.connect(lambda: (wake_popup.set_pinned(bool(wake_rt.get("pinned", False))), wake_popup.show_popup()))
+    bridge.wake_hide.connect(wake_popup.hide_popup)
+    bridge.wake_state.connect(wake_popup.set_state)
+    bridge.wake_user_text.connect(wake_popup.set_user_text)
+    bridge.wake_assistant_text.connect(wake_popup.set_assistant_text)
+    bridge.wake_notice.connect(wake_popup.set_notice)
+    bridge.wake_alert.connect(
+        lambda msg: (_refresh_status_views(), tray.showMessage("aki-agent 음성 호출", msg, icon, 7000))
+    )
+    bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
+
+    wake_popup.text_submitted.connect(lambda text: _ensure_wake_conversation().submit_text(text))
+    wake_popup.mic_clicked.connect(lambda: _ensure_wake_conversation().force_listen())
+    wake_popup.open_chat_clicked.connect(lambda: (chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
+    wake_popup.pin_toggled.connect(_on_wake_pin)
+    wake_popup.close_clicked.connect(lambda: _ensure_wake_conversation().hide_manual("user"))
+
     # 설정 창 (보이스·가중치 찾아보기 5종 / 하이브리드 LLM / 자동 업데이트)
     def _open_settings():
         st = load_tray_settings(controller.cfg)
@@ -1043,6 +1340,36 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         upd_form.addRow(cb_upd_auto)
         tabs.addTab(upd_tab, "자동 업데이트")
 
+        # --- 탭 4: 음성 호출 ('아키야') ---
+        wake_tab = QWidget()
+        wake_form = QFormLayout(wake_tab)
+
+        cb_wake_en = QCheckBox('"아키야" 음성 호출 사용 (백그라운드 마이크 대기)')
+        cb_wake_en.setChecked(bool(st.wake_word_enabled))
+        ed_wake_phrases = QLineEdit(", ".join(st.wake_word_phrases or list(DEFAULT_WAKE_PHRASES)))
+        ed_wake_phrases.setPlaceholderText("아키야, 아키아, 아기야, 악기야, 아키, aki")
+        ed_wake_hide = QLineEdit(str(st.wake_word_auto_hide_sec if st.wake_word_auto_hide_sec is not None else 15))
+        ed_wake_ack = QPlainTextEdit("\n".join(st.wake_word_ack_phrases or list(DEFAULT_ACK_PHRASES)))
+        ed_wake_ack.setMaximumHeight(78)
+        cmb_wake_stt = QComboBox()
+        cmb_wake_stt.addItems(list(STT_BACKEND_CHOICES))
+        cmb_wake_stt.setCurrentText(st.wake_word_stt_backend or "auto")
+        lbl_wake_note = QLabel(
+            "· 호출어는 쉼표로, 응답 멘트는 한 줄에 하나씩 입력하세요.\n"
+            "· STT auto = SpeechRecognition(가벼운 온라인 한국어 인식) 우선 → faster-whisper(오프라인) 대체.\n"
+            "· 아키가 말하는 동안에는 리스너를 자동으로 멈춰 자기 목소리 에코를 막습니다. × 버튼은 팝업만 숨깁니다."
+        )
+        lbl_wake_note.setWordWrap(True)
+        lbl_wake_note.setStyleSheet("color:#6B7280; font-size:11px;")
+
+        wake_form.addRow(cb_wake_en)
+        wake_form.addRow("호출어 (쉼표 구분)", ed_wake_phrases)
+        wake_form.addRow("자동 숨김 (초)", ed_wake_hide)
+        wake_form.addRow("응답 멘트 (한 줄에 하나)", ed_wake_ack)
+        wake_form.addRow("STT 백엔드", cmb_wake_stt)
+        wake_form.addRow(lbl_wake_note)
+        tabs.addTab(wake_tab, "음성 호출")
+
         root_lay.addWidget(tabs, 1)
 
         btn_save = QPushButton("저장 및 적용")
@@ -1060,6 +1387,15 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             except ValueError:
                 QMessageBox.warning(dlg, "입력 오류", "temperature는 숫자로 입력하세요.")
                 return
+            try:
+                wake_hide_val = float(ed_wake_hide.text().strip() or "15")
+                if wake_hide_val < 1:
+                    raise ValueError
+            except ValueError:
+                QMessageBox.warning(dlg, "입력 오류", "자동 숨김 시간은 1 이상의 숫자(초)로 입력하세요.")
+                return
+            wake_phrases = [p.strip() for p in ed_wake_phrases.text().split(",") if p.strip()]
+            wake_acks = [line.strip() for line in ed_wake_ack.toPlainText().splitlines() if line.strip()]
             new_st = TraySettings(
                 voice_enabled=cb_voice.isChecked(),
                 gpt_sovits_enabled=cb_gs.isChecked(),
@@ -1085,10 +1421,17 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 ),
                 fallback_api_model=ed_fb_model.text().strip() or "gemini-2.5-flash",
                 fallback_api_key_env=ed_fb_env.text().strip() or "GEMINI_API_KEY",
+                wake_word_enabled=cb_wake_en.isChecked(),
+                wake_word_phrases=wake_phrases,
+                wake_word_stt_backend=cmb_wake_stt.currentText(),
+                wake_word_auto_hide_sec=wake_hide_val,
+                wake_word_ack_phrases=wake_acks,
             )
             saved = save_tray_settings(controller.base_dir, new_st)
             controller.reload_config()
             _, wmsg = controller.apply_settings_weights(new_st)
+            act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
+            _start_wake_runtime(notify_missing=True)
             speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
             _refresh_status_views()
             QMessageBox.information(dlg, "저장 완료", f"설정을 저장하고 즉시 반영했습니다.\n{saved}\n\n가중치 적용: {wmsg}")
@@ -1132,13 +1475,26 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     menu = QMenu()
     act_chat = QAction("대화 창 열기", menu)
+    act_wake_toggle = QAction('🎙️ "아키야" 음성 호출', menu)
+    act_wake_toggle.setCheckable(True)
+    act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
+    act_wake_open = QAction("🪟 아키 팝업 열기", menu)
+    act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
     act_test = QAction("목소리 테스트", menu)
     act_env = QAction("환경 점검", menu)
     act_upd = QAction("업데이트 확인", menu)
     act_cfg = QAction("설정", menu)
     act_quit = QAction("종료", menu)
 
+    def _on_toggle_wake(checked: bool):
+        controller.set_wake_word_enabled(bool(checked))
+        _start_wake_runtime(notify_missing=True)
+        _refresh_status_views()
+
     act_chat.triggered.connect(lambda: (_refresh_status_views(), chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
+    act_wake_toggle.triggered.connect(_on_toggle_wake)
+    act_wake_open.triggered.connect(_wake_open_popup)
+    act_wake_test.triggered.connect(_wake_call_test)
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
     act_upd.triggered.connect(_manual_check_update)
@@ -1146,6 +1502,11 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_quit.triggered.connect(_quit)
 
     menu.addAction(act_chat)
+    menu.addSeparator()
+    menu.addAction(act_wake_toggle)
+    menu.addAction(act_wake_open)
+    menu.addAction(act_wake_test)
+    menu.addSeparator()
     menu.addAction(act_test)
     menu.addAction(act_env)
     menu.addAction(act_upd)
@@ -1164,6 +1525,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     def _bg_startup():
         st = controller.startup()
         bridge.server_ready.emit(st.message)
+        bridge.wake_startup.emit()
         upd = controller.check_update_safe()
         if upd and upd.has_update:
             bridge.update_found.emit(upd)

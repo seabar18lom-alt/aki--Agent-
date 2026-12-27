@@ -5,12 +5,22 @@ from pathlib import Path
 
 root = Path(SPECPATH)
 
+try:
+    from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+    # v0.7.0: SpeechRecognition의 FLAC 변환기 동봉 데이터와 인식기 하위 모듈을 번들한다.
+    sr_datas = collect_data_files("speech_recognition")
+    sr_hidden = collect_submodules("speech_recognition")
+except Exception:
+    sr_datas = []
+    sr_hidden = []
+
 datas = [
     (str(root / "assets"), "assets"),
     (str(root / "web"), "web"),
     (str(root / "config" / "agent.example.json"), "config"),
     (str(root / "config" / "persona.aki.example.json"), "config"),
-]
+] + sr_datas
 
 hiddenimports = [
     "aki_agent.gpt_sovits_plugin",
@@ -28,8 +38,11 @@ hiddenimports = [
     "aki_agent.env_check",
     "aki_agent.job_watcher",
     "aki_agent.remote_api",
+    "aki_agent.wake_word",
+    "aki_agent.wake_popup",
+    "PySide6.QtMultimedia",
     "edge_tts",
-]
+] + sr_hidden
 
 a = Analysis(
     [str(root / "run_tray.py")],

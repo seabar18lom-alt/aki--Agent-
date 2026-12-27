@@ -1,4 +1,4 @@
-"""aki-agent v0.5.0 통합 실행 환경 점검 모듈 (CLI·트레이·frozen .exe 공용, 한국어 안내)."""
+"""aki-agent v0.7.0 통합 실행 환경 점검 모듈 (CLI·트레이·frozen .exe 공용, 한국어 안내)."""
 
 from __future__ import annotations
 
@@ -277,6 +277,36 @@ def check_fallback_api_key(cfg: dict[str, Any]) -> tuple[bool, str]:
     )
 
 
+def check_wake_word(
+    cfg: dict[str, Any],
+    *,
+    find_spec: Callable[[str], Any] | None = None,
+    audio_probe: Callable[[], tuple[bool, str]] | None = None,
+) -> tuple[bool, str]:
+    """'아키야' 호출어(마이크 호출) 설정·STT 백엔드·오디오 입력 장치를 정직하게 점검한다."""
+    from aki_agent.wake_word import WakeWordConfig, probe_audio_inputs, resolve_stt_backend
+
+    wake_raw = cfg.get("wake_word", {}) if isinstance(cfg.get("wake_word", {}), dict) else {}
+    wc = WakeWordConfig.from_dict(wake_raw)
+    if not wc.enabled:
+        return True, "음성 호출('아키야'): 비활성 (wake_word.enabled=false) - 트레이 메뉴에서 켤 수 있습니다."
+
+    backend_name, backend_msg = resolve_stt_backend(wc.stt_backend, find_spec=find_spec)
+    probe = audio_probe or probe_audio_inputs
+    try:
+        audio_ok, audio_msg = probe()
+    except Exception as exc:
+        audio_ok, audio_msg = False, f"마이크 조회 실패 ({exc})"
+
+    parts: list[str] = [f"음성 호출('아키야'): 켜짐 (자동 숨김 {wc.auto_hide_sec:g}초)"]
+    if backend_name is not None:
+        parts.append(f"STT={backend_name} ({wc.stt_backend})")
+    else:
+        parts.append(backend_msg)
+    parts.append(f"오디오 입력: {audio_msg}" if audio_ok else f"[WARN] {audio_msg}")
+    return bool(backend_name is not None and audio_ok), " · ".join(parts)
+
+
 def check_updater_channel(
     cfg: dict[str, Any],
     *,
@@ -346,6 +376,7 @@ def run_env_checks(
         ("권장", check_gpt_sovits_ref(loaded_cfg, root)),
         ("선택", check_gpt_sovits_server(loaded_cfg)),
         ("선택", check_fallback_api_key(loaded_cfg)),
+        ("권장", check_wake_word(loaded_cfg)),
         (
             "권장",
             check_updater_channel(
