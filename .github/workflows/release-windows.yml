@@ -39,11 +39,16 @@ jobs:
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean AkiAgent.spec
 
-      - name: Verify AkiAgent.exe exists
+      - name: Build dist/AkiAgentLauncher.exe (bootstrap launcher, stdlib only)
+        shell: pwsh
+        run: python -m PyInstaller --noconfirm --clean AkiAgentLauncher.spec
+
+      - name: Verify AkiAgent.exe and AkiAgentLauncher.exe exist
         shell: pwsh
         run: |
           if (-not (Test-Path "dist/AkiAgent.exe")) { throw "dist/AkiAgent.exe was not built" }
-          Get-Item "dist/AkiAgent.exe" | Format-List Name, Length, FullName
+          if (-not (Test-Path "dist/AkiAgentLauncher.exe")) { throw "dist/AkiAgentLauncher.exe was not built" }
+          Get-Item "dist/AkiAgent.exe", "dist/AkiAgentLauncher.exe" | Format-List Name, Length, FullName
 
       - name: Resolve version
         id: ver
@@ -73,6 +78,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "dist") | Out-Null
           Copy-Item -LiteralPath "dist/AkiAgent.exe" -Destination (Join-Path $stage "dist/AkiAgent.exe") -Force
           if (-not (Test-Path (Join-Path $stage "dist/AkiAgent.exe"))) { throw "dist/AkiAgent.exe missing from stage" }
+          Copy-Item -LiteralPath "dist/AkiAgentLauncher.exe" -Destination (Join-Path $stage "dist/AkiAgentLauncher.exe") -Force
+          if (-not (Test-Path (Join-Path $stage "dist/AkiAgentLauncher.exe"))) { throw "dist/AkiAgentLauncher.exe missing from stage" }
 
           $dirty = Get-ChildItem -Path $stage -Recurse -Force | Where-Object {
             $_.Name -in @("__pycache__", ".venv", ".git", "agent.json", "persona.aki.json", "token.json", "client_secrets.json") -or $_.Extension -in @(".pyc", ".pyo")
@@ -109,6 +116,8 @@ jobs:
               names = zf.namelist()
           assert all(n.startswith("aki-agent/") for n in names), names[:5]
           assert any(n == "aki-agent/dist/AkiAgent.exe" for n in names), "dist/AkiAgent.exe missing from zip"
+          assert any(n == "aki-agent/dist/AkiAgentLauncher.exe" for n in names), "dist/AkiAgentLauncher.exe missing from zip"
+          assert any(n == "aki-agent/aki_bootstrap.py" for n in names), "aki_bootstrap.py missing from zip"
           assert any(n == "aki-agent/assets/18_ref_cut.wav" for n in names), "assets/18_ref_cut.wav missing from zip"
           assert any(n == "aki-agent/config/agent.example.json" for n in names), "config/agent.example.json missing from zip"
           assert not any("__pycache__" in n or n.endswith(".pyc") or n.startswith("aki-agent/.git/") for n in names), "dirty entry in zip"
@@ -129,7 +138,7 @@ jobs:
           $lines = @()
           $lines += "## aki-agent v$version - Windows build"
           $lines += ""
-          $lines += "- Asset: aki-agent-$version.zip (source + dist/AkiAgent.exe)"
+          $lines += "- Asset: aki-agent-$version.zip (source + dist/AkiAgent.exe + dist/AkiAgentLauncher.exe)"
           $lines += "- SHA-256: sha256: $sha"
           $lines += ""
           $changelog = "CHANGELOG_v$version.md"
