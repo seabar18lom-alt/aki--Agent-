@@ -199,9 +199,9 @@ def _wait_until(pred, timeout: float = 3.0) -> bool:
 
 class TestV070VersionAndDefaults(unittest.TestCase):
     def test_version_example_defaults_and_packaging_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "0.7.2")
+        self.assertEqual(aki_agent.__version__, "0.7.3")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "0.7.2")
+        self.assertEqual(cfg.version, "0.7.3")
         wake = cfg.raw["wake_word"]
         self.assertTrue(wake["enabled"])
         self.assertEqual(wake["stt_backend"], "auto")
@@ -628,7 +628,9 @@ class TestWakeConversationStateMachine(unittest.TestCase):
         self.assertEqual(len(timers.active), 1)
         self.assertAlmostEqual(timers.active[0].delay, 15.0)
         self.assertIn(("show",), events)
-        self.assertIn(("assistant", "응, 불렀어?"), events)
+        # v0.7.3: ack 응답 멘트는 음성으로만 말하고 말풍선(on_assistant_text)에는 띄우지 않는다.
+        self.assertNotIn(("assistant", "응, 불렀어?"), events)
+        self.assertIn(("assistant", ""), events)
 
         # 3) 질문 인식 → 생각하는 중 → 말하는 중 → 다시 듣는 중
         first_timer = timers.active[0]
@@ -639,6 +641,7 @@ class TestWakeConversationStateMachine(unittest.TestCase):
         self.assertEqual(conv.state, WakeState.LISTENING)
         self.assertEqual(conv.last_user_text, "오늘 날씨 어때?")
         self.assertEqual(conv.last_assistant_text, "대답: 오늘 날씨 어때?")
+        self.assertIn(("assistant", "대답: 오늘 날씨 어때?"), events)
         self.assertTrue(first_timer.cancelled)
         self.assertEqual(len(timers.active), 1)
         self.assertAlmostEqual(timers.active[0].delay, 15.0)
@@ -1009,7 +1012,6 @@ class TestWakePopupSmoke(unittest.TestCase):
 
         popup = create_wake_popup(PKG_ROOT)
         signals: list[str] = []
-        popup.mic_clicked.connect(lambda: signals.append("mic"))
         popup.open_chat_clicked.connect(lambda: signals.append("chat"))
         popup.pin_toggled.connect(lambda checked: signals.append(f"pin:{checked}"))
         popup.close_clicked.connect(lambda: signals.append("close"))
@@ -1028,18 +1030,20 @@ class TestWakePopupSmoke(unittest.TestCase):
         self.assertGreater(popup.assistant_bubble.height(), 20)
         self.assertFalse(popup.avatar_label.pixmap().isNull())
 
-        popup.mic_btn.click()
         popup.chat_btn.click()
         popup.pin_btn.click()
         popup.close_btn.click()
-        self.assertEqual(signals, ["mic", "chat", "pin:True", "close"])
+        self.assertEqual(signals, ["chat", "pin:True", "close"])
         self.assertEqual(popup.badge.text(), "듣는 중")
+        # v0.7.3: '말하기' 버튼·신호 제거
+        self.assertFalse(hasattr(popup, "mic_btn"))
+        self.assertFalse(hasattr(popup, "mic_clicked"))
         popup.set_state("thinking", "생각하는 중")
-        self.assertFalse(popup.mic_btn.isEnabled())
+        self.assertEqual(popup.badge.text(), "생각하는 중")
         popup.set_state("speaking", "말하는 중")
-        self.assertFalse(popup.mic_btn.isEnabled())
+        self.assertEqual(popup.badge.text(), "말하는 중")
         popup.set_state("idle", "대기")
-        self.assertTrue(popup.mic_btn.isEnabled())
+        self.assertEqual(popup.badge.text(), "대기")
 
         # 아바타 파일이 없을 때의 원형 이니셜 대체 배지
         fallback = popup._fallback_avatar(46)

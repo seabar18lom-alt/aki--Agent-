@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import subprocess
 import sys
 import threading
@@ -86,8 +87,10 @@ class TraySettings:
     server_install_dir: str = ""
     server_python_exe: str = "runtime/python.exe"
     server_yaml: str = "GPT_SoVITS/configs/tts_infer.yaml"
-    sovits_weights_path: str = ""
-    gpt_weights_path: str = ""
+    # v0.7.3: None = '이 설정에서 가중치 경로를 건드리지 않음(기존 config 값 사용)'
+    #        "" = '명시적으로 비어 있음' → server_diagnostics가 빈 경로 경고를 낸다.
+    sovits_weights_path: str | None = None
+    gpt_weights_path: str | None = None
     ref_audio_path: str = "assets/18_ref_cut.wav"
     text_split_method: str = "cut1"
     temperature: float | int = 1
@@ -111,6 +114,28 @@ class TraySettings:
     fallback_api_base_url: str | None = None
     fallback_api_model: str | None = None
     fallback_api_key_env: str | None = None
+
+
+def _normalize_temperature(raw: Any) -> float | int:
+    """v0.7.3: temperature 설정값을 정리한다. None/빈 문자열/숫자가 아니면 기본값 1."""
+    if raw is None or isinstance(raw, bool):
+        return 1
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return 1
+        try:
+            val = float(s)
+        except ValueError:
+            return 1
+    else:
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return 1
+    if not math.isfinite(val):
+        return 1
+    return int(val) if val.is_integer() else val
 
 
 def _short_name(path_str: str, fallback: str = "(기본값)") -> str:
@@ -186,9 +211,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
     hybrid = brain.get("hybrid", {}) if isinstance(brain.get("hybrid"), dict) else {}
     fb = brain.get("fallback_api", {}) if isinstance(brain.get("fallback_api"), dict) else {}
 
-    temp = extra.get("temperature", 1)
-    if isinstance(temp, float) and temp.is_integer():
-        temp = int(temp)
+    temp = _normalize_temperature(extra.get("temperature", 1))
     wake_raw = cfg.raw.get("wake_word") if isinstance(getattr(cfg, "raw", None), dict) else None
     wake = WakeWordConfig.from_dict(wake_raw)
     return TraySettings(
@@ -247,16 +270,15 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
 
     gs = voice.setdefault("gpt_sovits", {})
     gs["enabled"] = bool(settings.gpt_sovits_enabled)
-    gs["sovits_weights_path"] = str(settings.sovits_weights_path).strip()
-    gs["gpt_weights_path"] = str(settings.gpt_weights_path).strip()
+    if settings.sovits_weights_path is not None:
+        gs["sovits_weights_path"] = str(settings.sovits_weights_path).strip()
+    if settings.gpt_weights_path is not None:
+        gs["gpt_weights_path"] = str(settings.gpt_weights_path).strip()
     gs["ref_audio_path"] = str(settings.ref_audio_path).strip()
     gs["text_split_method"] = str(settings.text_split_method).strip() or "cut1"
     extra = gs.setdefault("extra_params", {})
     if isinstance(extra, dict):
-        temp = settings.temperature
-        if isinstance(temp, float) and temp.is_integer():
-            temp = int(temp)
-        extra["temperature"] = temp
+        extra["temperature"] = _normalize_temperature(settings.temperature)
 
     srv = gs.setdefault("server", {})
     srv["auto_start"] = bool(settings.server_auto_start)
@@ -716,8 +738,12 @@ class TrayController:
         pth = str(gs.get("sovits_weights_path", "") or "").strip()
         ckpt = str(gs.get("gpt_weights_path", "") or "").strip()
         if settings is not None:
-            pth = str(settings.sovits_weights_path or "").strip()
-            ckpt = str(settings.gpt_weights_path or "").strip()
+            # v0.7.3: None은 '이 호출에서 가중치 경로를 지정하지 않음' → config 값 유지.
+            #        ""는 '명시적으로 비어 있음' → 빈 경로 경고를 낸다.
+            if settings.sovits_weights_path is not None:
+                pth = str(settings.sovits_weights_path).strip()
+            if settings.gpt_weights_path is not None:
+                ckpt = str(settings.gpt_weights_path).strip()
         warnings: list[str] = []
         if not healthy:
             if not auto_start:
@@ -1510,7 +1536,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     )
     bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
 
-    wake_popup.mic_clicked.connect(lambda: _ensure_wake_conversation().force_listen())
+    # v0.7.3: 팝업의 '🎙️ 말하기' 버튼 제거에 따라 mic_clicked 연결도 삭제
     wake_popup.open_chat_clicked.connect(lambda: (chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
     wake_popup.pin_toggled.connect(_on_wake_pin)
     wake_popup.close_clicked.connect(lambda: _ensure_wake_conversation().hide_manual("user"))
@@ -1581,7 +1607,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         cmb_split = QComboBox()
         cmb_split.addItems(["cut1", "cut0", "cut2", "cut3", "cut4", "cut5"])
         cmb_split.setCurrentText(st.text_split_method)
-        ed_temp = QLineEdit(str(st.temperature))
+        ed_temp = QLineEdit(str(_normalize_temperature(st.temperature)))
 
         voice_form.addRow(cb_voice)
         voice_form.addRow(cb_gs)
@@ -1619,11 +1645,15 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         srv_btn_row.addStretch(1)
 
         def _server_settings_from_fields() -> TraySettings:
+            # v0.7.3: 가중치 경로(.pth/.ckpt)까지 실제 입력값을 넘겨야
+            # '경로가 비어 있어 서버 기본 가중치로 말합니다' 거짓 경고가 뜨지 않는다.
             return TraySettings(
                 server_auto_start=cb_auto.isChecked(),
                 server_install_dir=ed_dir.text().strip(),
                 server_python_exe=ed_py.text().strip() or "runtime/python.exe",
                 server_yaml=ed_yaml.text().strip() or "GPT_SoVITS/configs/tts_infer.yaml",
+                sovits_weights_path=ed_pth.text().strip(),
+                gpt_weights_path=ed_ckpt.text().strip(),
             )
 
         def _refresh_server_status(quiet: bool = True) -> dict[str, Any]:
@@ -1633,6 +1663,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             lbl_srv_warn.setText("\n".join(f"⚠ {w}" for w in warns))
             lbl_srv_warn.setVisible(bool(warns))
             return diag
+
+        for _edit in (ed_dir, ed_py, ed_yaml, ed_pth, ed_ckpt):
+            _edit.editingFinished.connect(lambda: _refresh_server_status())
 
         def _auto_find_dir():
             try:

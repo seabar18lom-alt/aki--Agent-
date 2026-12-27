@@ -1409,7 +1409,12 @@ class WakeConversation:
         return False
 
     def handle_wake(self, trigger_text: str = "") -> bool:
-        """'아키야' 호출 감지: 팝업 표시 + 응답 멘트 + 연속 질문 듣기."""
+        """'아키야' 호출 감지: 팝업 표시 + 응답 멘트 + 연속 질문 듣기.
+
+        v0.7.3: ack 응답 멘트는 음성으로만 말하고 팝업 말풍선에는 띄우지 않는다
+        (호출하면 고정 문구가 계속 보여 '데모'처럼 느껴지던 문제).
+        말풍선은 비워 두고, 실제 응답만 on_assistant_text로 표시한다.
+        """
         with self._lock:
             if self.state in (WakeState.THINKING, WakeState.SPEAKING):
                 return False
@@ -1422,7 +1427,7 @@ class WakeConversation:
             self.state = WakeState.SPEAKING
         self._emit(self.on_show)
         self._emit(self.on_user_text, "")
-        self._emit(self.on_assistant_text, ack)
+        self._emit(self.on_assistant_text, "")
         self._emit_state(WakeState.SPEAKING)
         self._task_runner(lambda: self._speak_and_continue(ack, session, resume_state=WakeState.LISTENING))
         return True
@@ -1447,7 +1452,7 @@ class WakeConversation:
         return True
 
     def force_listen(self) -> bool:
-        """'🎙️ 말하기' 버튼: 듣는 중 상태로 맞추고 리스너를 즉시 재개한다."""
+        """듣는 중 상태로 맞추고 리스너를 즉시 재개한다(호환용 API, 팝업에는 버튼 없음)."""
         with self._lock:
             if self.state != WakeState.LISTENING or not self.visible:
                 return False
@@ -1559,7 +1564,7 @@ class WakeConversation:
             self.on_wake_count += 1
             ack = self._next_ack_locked()
             self.state = WakeState.SPEAKING
-        self._emit(self.on_assistant_text, ack)
+        self._emit(self.on_assistant_text, "")
         self._emit_state(WakeState.SPEAKING)
         self._task_runner(lambda: self._speak_and_continue(ack, session, resume_state=WakeState.LISTENING))
         return True

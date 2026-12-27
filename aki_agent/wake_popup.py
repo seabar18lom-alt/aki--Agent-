@@ -1,4 +1,10 @@
-"""aki-agent v0.7.2 '아키야' 호출 시 나타나는 우측 하단 미니 팝업 오버레이 UI (PySide6).
+"""aki-agent v0.7.3 '아키야' 호출 시 나타나는 우측 하단 미니 팝업 오버레이 UI (PySide6).
+
+v0.7.3 변경:
+- 하단 '🎙️ 말하기' 버튼 및 관련 레이아웃·활성/비활성 상태·QSS·`mic_clicked` 신호 제거.
+  남는 버튼은 '대화창 열기'·'📌 핀 고정' 두 개.
+- 호출어 인사(ack) 문구는 말풍선에 표시하지 않고 실제 응답만 `assistant_bubble`에 보여 준다.
+- 듣는 중 부제 문구를 '대화창을 이용하세요' 톤으로 다듬었다.
 
 v0.7.2 변경:
 - 카드를 반투명(rgba 알파)으로 바꿔 뒤가 은은히 비치게 함(가독성 유지).
@@ -34,7 +40,7 @@ POPUP_STATE_LABELS: dict[str, str] = {
 
 POPUP_SUBTITLES: dict[str, str] = {
     "idle": "'아키야'를 기다리는 중",
-    "listening": "듣고 있어요 — 말하거나 대화창을 이용하세요",
+    "listening": "듣고 있어요 — 말하거나 대화창에서 입력하세요",
     "thinking": "아키가 생각하는 중…",
     "speaking": "아키가 말하는 중…",
     "disabled": "음성 호출이 꺼져 있어요",
@@ -131,12 +137,6 @@ def build_popup_stylesheet() -> str:
         background: transparent;
     }}
     QWidget#chatInner {{ background: transparent; }}
-    QPushButton#micBtn {{
-        background-color: rgba(14, 165, 233, 235); color: #04263A; border: none; border-radius: 12px;
-        padding: 8px 12px; font-weight: 700; font-size: 12px;
-    }}
-    QPushButton#micBtn:hover {{ background-color: #38BDF8; }}
-    QPushButton#micBtn:disabled {{ background-color: rgba(14, 165, 233, 90); color: rgba(4, 38, 58, 150); }}
     QPushButton#ghostBtn, QPushButton#pinBtn {{
         background-color: rgba(148, 163, 184, 26); color: #CBD5E1;
         border: 1px solid rgba(148, 163, 184, 75);
@@ -280,7 +280,6 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             painter.end()
 
     class WakePopup(QWidget):
-        mic_clicked = Signal()
         open_chat_clicked = Signal()
         pin_toggled = Signal(bool)
         close_clicked = Signal()
@@ -400,14 +399,9 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             self.assistant_bubble.hide()
             self.chat_scroll.hide()
 
-            # --- 하단 버튼: 말하기 · 대화창 열기 · 핀 고정 ---
+            # --- 하단 버튼: 대화창 열기 · 핀 고정 (v0.7.3: '말하기' 버튼 제거) ---
             btn_row = QHBoxLayout()
             btn_row.setSpacing(8)
-            self.mic_btn = QPushButton("🎙️ 말하기")
-            self.mic_btn.setObjectName("micBtn")
-            self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.mic_btn.setToolTip("듣는 중으로 전환하고 마이크 리스너를 즉시 재개합니다")
-            self.mic_btn.clicked.connect(self.mic_clicked.emit)
             self.chat_btn = QPushButton("대화창 열기")
             self.chat_btn.setObjectName("ghostBtn")
             self.chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -418,7 +412,6 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             self.pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pin_btn.setToolTip("켜면 자동 숨김을 하지 않고 팝업을 유지합니다")
             self.pin_btn.toggled.connect(self.pin_toggled.emit)
-            btn_row.addWidget(self.mic_btn, 1)
             btn_row.addWidget(self.chat_btn, 1)
             btn_row.addWidget(self.pin_btn, 1)
             lay.addLayout(btn_row)
@@ -524,10 +517,6 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             if not self._notice_text:
                 self.sub_label.setText(POPUP_SUBTITLES.get(key, ""))
             self.pulse.set_state(key)
-            if key in ("thinking", "speaking"):
-                self.mic_btn.setEnabled(False)
-            else:
-                self.mic_btn.setEnabled(True)
             self._relayout()
 
         def set_level(self, level: float) -> None:
