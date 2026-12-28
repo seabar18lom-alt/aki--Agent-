@@ -11,7 +11,7 @@ from aki_agent.approval import ApprovalQueue
 from aki_agent.automation import AutomationLoop, ProcessedSourceStore
 from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
 from aki_agent.cmd_worker import CmdBlockedError, CmdWorker
-from aki_agent.config import AgentConfig, load_config
+from aki_agent.config import AgentConfig, load_config, resolve_path, update_remote_jobs_config
 from aki_agent.file_worker import FileWorker
 from aki_agent.skydive import (
     SkydiveBridge,
@@ -374,7 +374,13 @@ def cmd_automation(args: argparse.Namespace, cfg: AgentConfig) -> int:
 
 
 def _build_remote_handlers(cfg: AgentConfig):
+    from aki_agent.remote_task import RemoteTaskRunner
+
     brain, voice, *_ = build_components(cfg)
+    task_runner = RemoteTaskRunner(
+        brain,
+        max_prompt_chars=int((cfg.remote_jobs or {}).get("max_prompt_chars", 8000) or 8000),
+    )
 
     def _status_provider() -> dict:
         return {
@@ -411,7 +417,29 @@ def _build_remote_handlers(cfg: AgentConfig):
             "audio_file": audio_file,
         }
 
-    return _status_provider, _say_handler, _chat_handler
+    return _status_provider, _say_handler, _chat_handler, task_runner
+
+
+def cmd_remote_jobs_config(args: argparse.Namespace, base_dir: Path | None = None) -> int:
+    """v0.9.0: config/agent.json의 remote_jobs만 안전하게 켜고/경로 지정(다른 키 보존)."""
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    target = resolve_path(args.config, root) if getattr(args, "config", None) else (root / "config" / "agent.json")
+    enabled = True if getattr(args, "enable", False) else (False if getattr(args, "disable", False) else None)
+    changes = update_remote_jobs_config(
+        root,
+        config_path=target,
+        enabled=enabled,
+        remote_jobs_dir=getattr(args, "dir", None),
+        poll_interval_sec=getattr(args, "interval", None),
+    )
+    print(f"[remote_jobs 설정 저장] {target}")
+    if changes:
+        for key, value in changes.items():
+            print(f"- {key} = {value}")
+    else:
+        print("- 변경된 항목이 없습니다.")
+    print("적용하려면 아키 트레이 앱을 종료 후 다시 실행해 주세요.")
+    return 0
 
 
 def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
@@ -426,12 +454,13 @@ def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
     if args.interval is not None:
         jobs_cfg["poll_interval_sec"] = float(args.interval)
 
-    status_provider, say_handler, _ = _build_remote_handlers(cfg)
+    status_provider, say_handler, _, task_runner = _build_remote_handlers(cfg)
     watcher = JobWatcher(
         jobs_cfg,
         base_dir=cfg.base_dir,
         status_provider=status_provider,
         say_handler=say_handler,
+        task_runner=task_runner,
     )
     if watcher.jobs_dir is None:
         print("[안내] remote_jobs.remote_jobs_dir 경로가 비어 있습니다. 설정 파일 또는 --dir로 지정하세요.")
@@ -468,12 +497,13 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
     if args.port is not None:
         api_cfg["port"] = int(args.port)
 
-    status_provider, say_handler, chat_handler = _build_remote_handlers(cfg)
+    status_provider, say_handler, chat_handler, task_runner = _build_remote_handlers(cfg)
     watcher = JobWatcher(
         cfg.remote_jobs,
         base_dir=cfg.base_dir,
         status_provider=status_provider,
         say_handler=say_handler,
+        task_runner=task_runner,
     )
     server = RemoteAPIServer(
         api_cfg,
@@ -789,10 +819,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch = sub.add_parser("watch", help="곡 소스 폴더/댓글 주기 감시")
     p_watch.add_argument("--interval", type=float, default=None)
 
-    p_rjobs = sub.add_parser("watch-jobs", help="Google Drive 동기화 폴더 원격 작업(inbox/*.json) 감시")
+    p_rjobs = sub.add_parser("watch-jobs", help="Google Drive 동기화 폴더 원격 작업(inbox/*.json, 담당: 아키 inbox/*.md) 감시")
     p_rjobs.add_argument("--dir", default=None, help="원격 작업 폴더 경로 (remote_jobs_dir 덮어쓰기)")
     p_rjobs.add_argument("--once", action="store_true", help="1회만 폴링 후 종료")
     p_rjobs.add_argument("--interval", type=float, default=None, help="폴링 주기(초)")
+
+    p_rjcfg = sub.add_parser("remote-jobs", help="config/agent.json의 remote_jobs 설정만 켜기/경로 지정(다른 키 보존)")
+    p_rjcfg.add_argument("--dir", default=None, help="Google Drive 우체통 경로(예: G:\\내 드라이브\\AI-공용-작업실\\04_원격-작업-요청)")
+    p_rjcfg.add_argument("--enable", action="store_true", help="remote_jobs.enabled를 true로 설정")
+    p_rjcfg.add_argument("--disable", action="store_true", help="remote_jobs.enabled를 false로 설정")
+    p_rjcfg.add_argument("--interval", type=float, default=None, help="폴링 주기(초)")
 
     p_rapi = sub.add_parser("remote-api", help="폰용 경량 PWA 리모컨 HTTP 서버 실행 (127.0.0.1 / Tailscale IP 전용)")
     p_rapi.add_argument("--host", default=None, help="바인딩 호스트 (127.0.0.1 또는 Tailscale IP만 허용, 0.0.0.0 거부)")
@@ -823,6 +859,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "remote-jobs":
+        try:
+            return cmd_remote_jobs_config(args)
+        except Exception as exc:
+            print(f"[오류] {exc}")
+            return 1
     cfg = load_config(config_path=args.config, ensure_dirs=True)
 
     try:

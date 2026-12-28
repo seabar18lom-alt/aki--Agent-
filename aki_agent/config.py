@@ -415,3 +415,74 @@ def load_config(
     if ensure_dirs:
         cfg.ensure_runtime_dirs()
     return cfg
+
+
+def update_remote_jobs_config(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    enabled: bool | None = None,
+    remote_jobs_dir: str | None = None,
+    poll_interval_sec: float | None = None,
+    allow_markdown_mailbox: bool | None = None,
+    max_prompt_chars: int | None = None,
+    allow_shutdown: bool | None = None,
+    skydive_url: str | None = None,
+) -> dict[str, Any]:
+    """v0.9.0: `config/agent.json`의 `remote_jobs`만 안전하게 바꿔 저장한다.
+
+    기존 사용자 설정(`voice.gpt_sovits.*`, `file_access.*`, `skydive.*`, `progress.*` 등)은
+    그대로 보존하고, 전달된 키만 덮어쓴다. `agent.json`이 없으면 `agent.example.json`을
+    기초로 새로 만든다. 반환값은 실제로 바뀐 `remote_jobs` 항목 dict.
+    """
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    example_path = root / "config" / "agent.example.json"
+    if not example_path.exists():
+        pkg_example = Path(__file__).resolve().parent.parent / "config" / "agent.example.json"
+        if pkg_example.exists():
+            example_path = pkg_example
+    example_data: dict[str, Any] = _read_json(example_path) if example_path.exists() else {}
+    target = resolve_path(config_path, root) if config_path is not None else (root / "config" / "agent.json")
+    data: dict[str, Any] = _read_json(target) if target.exists() else dict(example_data)
+
+    rj = data.get("remote_jobs")
+    if not isinstance(rj, dict):
+        rj = {}
+        data["remote_jobs"] = rj
+
+    changes: dict[str, Any] = {}
+    if enabled is not None:
+        rj["enabled"] = bool(enabled)
+        changes["enabled"] = bool(enabled)
+    if remote_jobs_dir is not None:
+        clean_dir = str(remote_jobs_dir).strip()
+        rj["remote_jobs_dir"] = clean_dir
+        changes["remote_jobs_dir"] = clean_dir
+    if poll_interval_sec is not None:
+        val = max(0.5, float(poll_interval_sec))
+        rj["poll_interval_sec"] = val
+        changes["poll_interval_sec"] = val
+    if allow_markdown_mailbox is not None:
+        rj["allow_markdown_mailbox"] = bool(allow_markdown_mailbox)
+        changes["allow_markdown_mailbox"] = bool(allow_markdown_mailbox)
+    if max_prompt_chars is not None:
+        val_i = max(100, int(max_prompt_chars))
+        rj["max_prompt_chars"] = val_i
+        changes["max_prompt_chars"] = val_i
+    if allow_shutdown is not None:
+        rj["allow_shutdown"] = bool(allow_shutdown)
+        changes["allow_shutdown"] = bool(allow_shutdown)
+    if skydive_url is not None:
+        clean_url = str(skydive_url).strip().rstrip("/")
+        rj["skydive_url"] = clean_url
+        changes["skydive_url"] = clean_url
+
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(target))
+    return changes

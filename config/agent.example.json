@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -227,12 +227,14 @@
     "remote_jobs_dir": "",
     "poll_interval_sec": 5,
     "allow_shutdown": true,
+    "allow_markdown_mailbox": true,
+    "max_prompt_chars": 8000,
     "skydive_url": "http://127.0.0.1:8766",
     "skydive_task_path": "/task",
     "skydive_timeout_sec": 30,
     "allowed_apps": {},
     "allowed_repos": {},
-    "note": "Google Drive 동기화 폴더 경로를 remote_jobs_dir에 지정하고 enabled=true로 켜면 inbox/*.json을 폴링합니다. 화이트리스트 6종 action만 1회 실행하며 임의 셸/결제/영구삭제/비밀번호 열람은 즉시 failed/로 거부됩니다."
+    "note": "Google Drive 동기화 폴더 경로를 remote_jobs_dir에 지정하고 enabled=true로 켜면 inbox/*.json(화이트리스트 6종 + 자유 작업 agent.task)과 상단에 '담당: 아키' 또는 'target: aki'가 적힌 inbox/*.md를 폴링합니다. 다른 담당(예: 제미나이) 파일은 건드리지 않습니다. 자유 작업은 로컬 Ollama(qwen2.5:7b) 우선 + Gemini API 실패 시 자동 로컬 폴백으로 처리하고 결과를 done/·failed/ 및 results/의 .md·.json으로 남깁니다. 임의 셸/결제/영구삭제/비밀번호·민감파일 열람은 즉시 failed/로 거부됩니다."
   },
   "remote_api": {
     "enabled": false,

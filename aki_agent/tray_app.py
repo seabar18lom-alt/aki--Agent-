@@ -557,11 +557,20 @@ class TrayController:
         api_cfg = self.cfg.remote_api if isinstance(self.cfg.remote_api, dict) else {}
 
         if self.job_watcher is None and (bool(jobs_cfg.get("enabled", False)) or bool(api_cfg.get("enabled", False))):
+            from aki_agent.remote_task import RemoteTaskRunner
+
+            task_runner = RemoteTaskRunner(
+                self._brain_factory(self.cfg),
+                progress=self.progress,
+                max_prompt_chars=int(jobs_cfg.get("max_prompt_chars", 8000) or 8000),
+            )
             self.job_watcher = JobWatcher(
                 jobs_cfg,
                 base_dir=self.base_dir,
                 status_provider=self._remote_status_snapshot,
                 say_handler=self._remote_say,
+                task_runner=task_runner,
+                progress=self.progress,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:

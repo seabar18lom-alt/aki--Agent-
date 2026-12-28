@@ -37,6 +37,7 @@ hiddenimports = [
     "aki_agent.updater",
     "aki_agent.env_check",
     "aki_agent.job_watcher",
+    "aki_agent.remote_task",
     "aki_agent.remote_api",
     "aki_agent.wake_word",
     "aki_agent.wake_popup",

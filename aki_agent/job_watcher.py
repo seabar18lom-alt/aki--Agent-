@@ -1,16 +1,20 @@
-"""aki-agent v0.6.0 원격 작업 워처 (Google Drive 동기화 폴더 inbox/*.json 폴링).
+"""aki-agent v0.9.0 원격 작업 워처 (Google Drive 동기화 폴더 inbox/*.json · inbox/*.md 폴링).
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 6개 action만 1회 실행:
+- 화이트리스트 7개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
   4. `app.launch` (설정의 `allowed_apps` 별칭만 허용, 셸 실행기 차단)
   5. `git.pull_and_build` (설정의 `allowed_repos` 허용 저장소만 허용)
   6. `skydive.task` (`127.0.0.1:8766` 로컬 루프백 경유만 허용)
-- 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿 열람은 절대 거부하고 `failed/`로 이동.
+  7. `agent.task` (자유 형식 prompt를 하이브리드 두뇌로 처리, PC 조작은 Skydive 브리지 경유)
+- Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
+  다른 담당(제미나이 등) 파일은 건드리지 않는다.
+- 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
 - `request_id` 중복 실행 방지(`processed_ids.json`) 및 결과 JSON을 `done/` 또는 `failed/`에 원자 기록.
+- 자유 작업 결과는 사람이 읽는 `.md`와 구조화 `.json`으로 `results/`에도 기록한다.
 """
 
 from __future__ import annotations
@@ -33,6 +37,17 @@ from urllib.parse import urlparse
 import requests
 
 from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent.progress import get_progress_tracker
+from aki_agent.remote_task import (
+    DEFAULT_MAX_PROMPT_CHARS,
+    build_markdown_job_dict,
+    looks_like_free_form_job,
+    normalize_agent_task_payload,
+    parse_markdown_mailbox,
+    redact_sensitive_obj,
+    redact_sensitive_text,
+    render_result_markdown,
+)
 
 logger = logging.getLogger("aki_agent.job_watcher")
 
@@ -47,6 +62,7 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "app.launch",
         "git.pull_and_build",
         "skydive.task",
+        "agent.task",
     }
 )
 
@@ -77,11 +93,13 @@ _BLOCKED_EXECUTABLES: frozenset[str] = frozenset(
     }
 )
 
+# 한국어 조사가 영문 키워드에 붙어도 잡히도록 유니코드 \b 대신 ASCII 경계를 쓴다(ex. `cmd로`, `powershell에서`).
 _FORBIDDEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "forbidden_shell_exec",
         re.compile(
-            r"(?:\b(?:cmd|powershell|pwsh|shell|exec|eval|bash|sh|run_command|system\.exec|os\.system)\b|cmd\.exe|powershell\.exe)",
+            r"(?:(?<![A-Za-z0-9_])(?:cmd|powershell|pwsh|shell|exec|eval|bash|sh|run_command|system\.exec|os\.system)(?![A-Za-z0-9_])"
+            r"|cmd\.exe|powershell\.exe|pwsh\.exe|bash\.exe|명령\s*프롬프트|터미널(?:을|를)?\s*(?:열어|실행|켜))",
             re.IGNORECASE,
         ),
         "임의 cmd/powershell/exec 실행은 보안 정책상 절대 허용되지 않습니다.",
@@ -89,7 +107,8 @@ _FORBIDDEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "forbidden_payment",
         re.compile(
-            r"(?:\b(?:pay|payment|purchase|checkout|billing|transfer|wire|bank|refund)\b|결제|송금|이체|계좌이체|카드결제)",
+            r"(?:(?<![A-Za-z0-9_])(?:pay|payment|purchase|checkout|billing|transfer|wire|bank|refund)(?![A-Za-z0-9_])"
+            r"|결제|송금|이체|계좌이체|카드결제|환불)",
             re.IGNORECASE,
         ),
         "결제·송금 관련 작업은 원격 실행이 절대 허용되지 않습니다.",
@@ -97,7 +116,8 @@ _FORBIDDEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "forbidden_delete",
         re.compile(
-            r"(?:\b(?:delete|rm\s+-rf|rmdir|wipe|format|purge|erase|shred|destroy)\b|영구\s*삭제|파일\s*삭제|디스크\s*포맷)",
+            r"(?:(?<![A-Za-z0-9_])(?:delete|rm\s+-rf|rmdir|wipe|format|purge|erase|shred|destroy)(?![A-Za-z0-9_])"
+            r"|영구\s*삭제|파일\s*삭제|폴더\s*삭제|디스크\s*포맷|포맷\s*(?:해|진행|실행)|휴지통\s*비우|지워\s*버려)",
             re.IGNORECASE,
         ),
         "영구 삭제·포맷 관련 작업은 원격 실행이 절대 허용되지 않습니다.",
@@ -105,10 +125,12 @@ _FORBIDDEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "forbidden_secret_access",
         re.compile(
-            r"(?:\b(?:password|passwd|secret|credential|api_key|access_token|dump_env|read_secret|keychain)\b|비밀번호|비번\s*열람|토큰\s*열람|키\s*열람)",
+            r"(?:(?<![A-Za-z0-9_])(?:password|passwd|secret|credential|api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|id[\s_-]?token|dump_env|read_secret|keychain)(?![A-Za-z0-9_])"
+            r"|비밀번호|비번\s*(?:열람|알려|보여|읽|출력|줘|뭐)|토큰\s*(?:열람|값|파일|알려|보여|읽|출력)|시크릿\s*(?:열람|값|파일|알려|보여|읽|출력)|키\s*열람|API\s*키"
+            r"|\.env(?![A-Za-z0-9_])|tokens?\.json|client_secrets[^\s]*\.json|agent\.json|persona\.aki\.json|credentials?\.[A-Za-z0-9]+|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.netrc|\.npmrc|\.pem(?![A-Za-z0-9_])|\.p12(?![A-Za-z0-9_])|\.pfx(?![A-Za-z0-9_])|[^\s\"'\\/]+\.key(?![A-Za-z0-9_]))",
             re.IGNORECASE,
         ),
-        "비밀번호·API 키·토큰 열람 요청은 보안 정책상 절대 거부됩니다.",
+        "비밀번호·API 키·토큰·민감 파일 열람 요청은 보안 정책상 절대 거부됩니다.",
     ),
 )
 
@@ -158,6 +180,14 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(path))
+    return path
+
+
+def _atomic_write_text(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
     os.replace(str(tmp), str(path))
     return path
 
@@ -261,6 +291,8 @@ class JobWatcher:
         app_launcher: Callable[[list[str]], dict[str, Any]] | None = None,
         subprocess_runner: Callable[..., Any] | None = None,
         http_post: Callable[..., Any] | None = None,
+        task_runner: Any | None = None,
+        progress: Any | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -275,6 +307,11 @@ class JobWatcher:
 
         self.poll_interval_sec = max(0.5, float(cfg.get("poll_interval_sec", 5.0) or 5.0))
         self.allow_shutdown = bool(cfg.get("allow_shutdown", True))
+        self.allow_markdown_mailbox = bool(cfg.get("allow_markdown_mailbox", True))
+        try:
+            self.max_prompt_chars = max(100, int(cfg.get("max_prompt_chars", DEFAULT_MAX_PROMPT_CHARS) or DEFAULT_MAX_PROMPT_CHARS))
+        except (TypeError, ValueError):
+            self.max_prompt_chars = DEFAULT_MAX_PROMPT_CHARS
         self.skydive_url = str(cfg.get("skydive_url") or DEFAULT_SKYDIVE_URL).strip().rstrip("/")
         self.skydive_task_path = "/" + str(cfg.get("skydive_task_path") or "/task").lstrip("/")
         self.skydive_timeout_sec = float(cfg.get("skydive_timeout_sec", 30.0) or 30.0)
@@ -287,6 +324,8 @@ class JobWatcher:
         self._app_launcher = app_launcher or self._default_launch_app
         self._subprocess_runner = subprocess_runner or subprocess.run
         self._http_post = http_post or requests.post
+        self.task_runner = task_runner
+        self.progress = progress if progress is not None else get_progress_tracker()
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -294,6 +333,7 @@ class JobWatcher:
         self.inbox_dir = effective_root / "inbox"
         self.done_dir = effective_root / "done"
         self.failed_dir = effective_root / "failed"
+        self.results_dir = effective_root / "results"
         self.store = ProcessedRequestStore(effective_root / "processed_ids.json")
 
         self._stop_event = threading.Event()
@@ -303,6 +343,7 @@ class JobWatcher:
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
         self.done_dir.mkdir(parents=True, exist_ok=True)
         self.failed_dir.mkdir(parents=True, exist_ok=True)
+        self.results_dir.mkdir(parents=True, exist_ok=True)
 
     @property
     def is_running(self) -> bool:
@@ -547,6 +588,149 @@ class JobWatcher:
         res.record_path = str(target)
         return target
 
+    # --- 진행률 표시 ---------------------------------------------------
+    def _progress_start(self, action: str, payload: dict[str, Any], request_id: str) -> None:
+        tracker = self.progress
+        if tracker is None:
+            return
+        if action == "agent.task":
+            label = str(payload.get("title") or "").strip() or request_id
+            stage2 = "아키가 처리 중"
+        else:
+            label = action or request_id
+            stage2 = f"{action} 실행 중"
+        try:
+            tracker.start(f"원격 작업: {label[:40]}", ["요청 확인", stage2, "결과 기록"])
+            tracker.set_stage(2, stage2)
+        except Exception:
+            pass
+
+    def _progress_finish(self, ok: bool, message: str) -> None:
+        tracker = self.progress
+        if tracker is None:
+            return
+        try:
+            tracker.finish(bool(ok), str(message or "")[:80])
+        except Exception:
+            pass
+
+    # --- v0.9.0 자유 작업(agent.task) ------------------------------------
+    def _handle_agent_task(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
+        if self.task_runner is None:
+            raise JobWatcherError(
+                "자유 작업 실행기(Brain)가 연결되어 있지 않습니다. 트레이 앱 또는 run.bat watch-jobs로 실행해 주세요."
+            )
+        prompt = str(payload.get("prompt") or "").strip()
+        title = str(payload.get("title") or "").strip()
+        if len(prompt) > self.max_prompt_chars:
+            return self._task_failure_dict(
+                request_id,
+                payload,
+                _utc_now(),
+                "prompt_too_long",
+                f"작업 본문이 너무 깁니다({len(prompt)}자). 최대 {self.max_prompt_chars}자까지 처리할 수 있어요.",
+                source,
+            )
+        task = {
+            "request_id": request_id,
+            "prompt": prompt,
+            "title": title,
+            "source": source,
+            "filename": str(payload.get("source_file") or ""),
+        }
+        if hasattr(self.task_runner, "run"):
+            result = self.task_runner.run(task)
+        elif callable(self.task_runner):
+            result = self.task_runner(task)
+        else:  # pragma: no cover - 방어
+            raise JobWatcherError("자유 작업 실행기가 run() 또는 호출 가능한 객체가 아닙니다.")
+        if not isinstance(result, dict):
+            raise JobWatcherError("자유 작업 실행기가 올바른 결과(dict)를 반환하지 않았습니다.")
+        return result
+
+    def _task_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        started: str,
+        error_code: str,
+        error: str,
+        source: str,
+    ) -> dict[str, Any]:
+        return {
+            "request_id": request_id,
+            "status": "failed",
+            "title": str(payload.get("title") or ""),
+            "prompt": redact_sensitive_text(str(payload.get("prompt") or "")),
+            "started_at": started,
+            "finished_at": _utc_now(),
+            "brain": "",
+            "provider": "",
+            "model": "",
+            "used_fallback": False,
+            "escalated": False,
+            "routing_reason": "",
+            "tool_calls": [],
+            "needs_approval": False,
+            "approval_action_id": "",
+            "response": "",
+            "stdout": "",
+            "error_code": error_code,
+            "error": redact_sensitive_text(error),
+            "source": source,
+        }
+
+    def _write_task_result_files(self, res: JobResult, task_result: dict[str, Any], source: str) -> tuple[Path, Path]:
+        """자유 작업 결과를 results/에 구조화 JSON과 사람이 읽는 Markdown으로 원자 기록한다."""
+        self.ensure_dirs()
+        ok = res.status == "done"
+        doc: dict[str, Any] = {
+            "request_id": res.request_id,
+            "action": res.action or "agent.task",
+            "status": "ok" if ok else "failed",
+            "source": source,
+            "title": task_result.get("title", ""),
+            "started_at": task_result.get("started_at") or res.started_at,
+            "finished_at": task_result.get("finished_at") or res.finished_at,
+            "brain": task_result.get("brain", ""),
+            "provider": task_result.get("provider", ""),
+            "model": task_result.get("model", ""),
+            "used_fallback": bool(task_result.get("used_fallback", False)),
+            "escalated": bool(task_result.get("escalated", False)),
+            "routing_reason": task_result.get("routing_reason", ""),
+            "tool_calls": task_result.get("tool_calls", []),
+            "needs_approval": bool(task_result.get("needs_approval", False)),
+            "approval_action_id": task_result.get("approval_action_id", ""),
+            "response": task_result.get("response", ""),
+            "stdout": task_result.get("stdout", task_result.get("response", "")),
+            "error_code": "" if ok else (task_result.get("error_code") or res.error_code or "task_failed"),
+            "error": "" if ok else (task_result.get("error") or res.error or "원격 자유 작업 처리에 실패했습니다."),
+            "prompt": task_result.get("prompt", ""),
+        }
+        doc = redact_sensitive_obj(doc)
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", res.request_id or "unknown")[:80] or "unknown"
+        stamp = _utc_stamp()
+        json_path = self.results_dir / f"{safe_id}_{stamp}.json"
+        md_path = self.results_dir / f"{safe_id}_{stamp}.md"
+        _atomic_write_json(json_path, doc)
+        _atomic_write_text(md_path, render_result_markdown(doc))
+        return json_path, md_path
+
+    def _move_processed_markdown(self, path: Path, res: JobResult) -> None:
+        """처리한 inbox/*.md 원본 요청을 done/ 또는 failed/로 이동 보관한다."""
+        folder = self.done_dir if res.status == "done" else self.failed_dir
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", res.request_id or path.stem or "unknown")[:80] or "unknown"
+        target = folder / f"{safe_id}_{_utc_stamp()}_request{path.suffix.lower()}"
+        try:
+            os.replace(str(path), str(target))
+        except OSError:
+            try:
+                target.write_bytes(path.read_bytes())
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("[JobWatcher] 처리한 markdown 원본 이동 실패: %s", path.name)
+
+    # --- 통합 실행 및 기록 ---------------------------------------------
     def execute_job_dict(self, raw_job: Any, *, source: str = "inbox", stem_hint: str = "") -> JobResult:
         """단일 작업 딕셔너리를 검증·중복차단·1회 실행하고 done/ 또는 failed/에 기록한다."""
         started = _utc_now()
@@ -567,6 +751,9 @@ class JobWatcher:
         request_id = str(raw_job.get("request_id") or "").strip()
         action = str(raw_job.get("action") or "").strip()
         payload = raw_job.get("payload")
+        if payload is None and "params" in raw_job:
+            # README-작업요청-규격.md 예시는 params를 쓴다 — payload와 동일하게 호환한다.
+            payload = raw_job.get("params")
         if payload is None:
             payload = {}
         if not isinstance(payload, dict):
@@ -582,6 +769,12 @@ class JobWatcher:
             )
             self._write_record(res, stem_hint=stem_hint)
             return res
+
+        # v0.9.0: action이 없어도 최상위/params에 prompt가 있으면 자유 작업(agent.task)으로 인식한다.
+        if not action and looks_like_free_form_job(raw_job, payload):
+            action = "agent.task"
+        if action == "agent.task":
+            payload = normalize_agent_task_payload(raw_job, payload)
 
         if not request_id or not _REQUEST_ID_RE.match(request_id):
             res = JobResult(
@@ -609,6 +802,11 @@ class JobWatcher:
                 error=f"이미 처리된 request_id입니다(중복 실행 차단): {request_id}",
                 source=source,
             )
+            if action == "agent.task":
+                res.result = self._task_failure_dict(
+                    request_id, payload, started, "duplicate_request_id", res.error, source
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
@@ -627,11 +825,53 @@ class JobWatcher:
                 error=err_msg,
                 source=source,
             )
+            if action == "agent.task":
+                res.result = self._task_failure_dict(request_id, payload, started, err_code, err_msg, source)
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
+        self._progress_start(action, payload, request_id)
+
         # 화이트리스트 액션 실행
         try:
+            if action == "agent.task":
+                result_dict = self._handle_agent_task(request_id, payload, source)
+                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                if ok:
+                    self.store.mark(request_id, "done", action)
+                    res = JobResult(
+                        request_id=request_id,
+                        action=action,
+                        status="done",
+                        started_at=started,
+                        finished_at=_utc_now(),
+                        result=result_dict,
+                        source=source,
+                    )
+                else:
+                    self.store.mark(request_id, "failed", action)
+                    res = JobResult(
+                        request_id=request_id,
+                        action=action,
+                        status="failed",
+                        started_at=started,
+                        finished_at=_utc_now(),
+                        result=result_dict,
+                        error_code=str(result_dict.get("error_code") or "task_failed"),
+                        error=str(result_dict.get("error") or "원격 자유 작업 처리에 실패했습니다."),
+                        source=source,
+                    )
+                json_path, md_path = self._write_task_result_files(res, result_dict, source)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    label = str(result_dict.get("title") or request_id).strip()
+                    self._progress_finish(True, f"원격 작업 완료: {label}")
+                else:
+                    self._progress_finish(False, f"원격 작업 실패: {res.error}")
+                return res
             if action == "system.status":
                 out = self._handle_system_status(payload)
             elif action == "system.shutdown":
@@ -658,7 +898,11 @@ class JobWatcher:
                 error=str(exc),
                 source=source,
             )
+            if action == "agent.task":
+                res.result = self._task_failure_dict(request_id, payload, started, "execution_failed", str(exc), source)
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
+            self._progress_finish(False, f"원격 작업 실패: {exc}")
             return res
 
         self.store.mark(request_id, "done", action)
@@ -672,10 +916,34 @@ class JobWatcher:
             source=source,
         )
         self._write_record(res, stem_hint=stem_hint)
+        self._progress_finish(True, f"원격 작업 완료: {action}")
         return res
 
+    def _poll_markdown_inbox(self) -> list[JobResult]:
+        """inbox/*.md 중 `담당: 아키`/`target: aki` 파일만 처리한다(다른 담당 파일은 그대로 둔다)."""
+        results: list[JobResult] = []
+        if not self.allow_markdown_mailbox:
+            return results
+        for path in sorted(self.inbox_dir.glob("*.md")):
+            if not path.is_file():
+                continue
+            try:
+                raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                logger.warning("[JobWatcher] markdown 파일을 읽지 못했습니다: %s", path.name)
+                continue
+            parsed_md = parse_markdown_mailbox(raw_text, filename=path.name)
+            if parsed_md is None:
+                # 담당이 아키가 아니거나(예: 제미나이) 담당 표기가 없는 파일은 건드리지 않는다.
+                continue
+            job = build_markdown_job_dict(parsed_md, filename=path.name)
+            res = self.execute_job_dict(job, source="inbox_md", stem_hint=path.stem)
+            self._move_processed_markdown(path, res)
+            results.append(res)
+        return results
+
     def poll_once(self) -> list[JobResult]:
-        """inbox/*.json 파일을 스캔해 1회 처리하고 원본을 제거한 뒤 done/ 또는 failed/에 기록한다."""
+        """inbox/*.json과 담당이 아키인 inbox/*.md를 스캔해 1회 처리하고 done/ 또는 failed/에 기록한다."""
         if self.jobs_dir is None:
             return []
         self.ensure_dirs()
@@ -712,6 +980,7 @@ class JobWatcher:
             except OSError:
                 logger.warning("[JobWatcher] inbox 파일 삭제 실패: %s", path.name)
             results.append(res)
+        results.extend(self._poll_markdown_inbox())
         return results
 
     def recent_jobs(self, limit: int = 20) -> list[dict[str, Any]]:

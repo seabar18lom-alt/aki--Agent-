@@ -1,7 +1,9 @@
-"""aki-agent v0.8.0 — Windows Skydive PC 제어 + 실제 측정 기반 진행률 표시 + 자동 업데이트 핸드오버(임시 업데이터 자동 교체·재실행).
+"""aki-agent v0.9.0 — 원격 자유 명령 연결(Google Drive 우체통 agent.task · 담당: 아키 inbox/*.md → 하이브리드 두뇌/Ollama 폴백 · Skydive · 결과 기록).
 
-v0.8.0: Skydive 로컬 MCP 클라이언트(화면·창 읽기, 마우스·키보드 조작), 진행률 트레이 툴팁·미니 카드,
-업데이트 시 임시 폴더 업데이터 사본으로 자동 교체·재실행(영구 런처 보존).
+v0.9.0: 기존 화이트리스트 6종 액션은 그대로 두고, 자유 형식 원격 작업(`agent.task` JSON 및
+`담당: 아키`/`target: aki` markdown 우체통)을 아키의 하이브리드 두뇌(로컬 Ollama qwen2.5:7b
+우선, Gemini API 503/쿼터 초과 시 자동 로컬 폴백)와 Skydive PC 제어로 처리한다.
+결과는 `done/`·`failed/` 기록과 함께 `results/`의 사람이 읽는 `.md`와 구조화 `.json`으로 남긴다.
 """
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
