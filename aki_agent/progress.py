@@ -427,16 +427,14 @@ def card_stage_text(snap: ProgressSnapshot) -> str:
 
 
 def card_percent_text(snap: ProgressSnapshot) -> str:
-    if snap.percent is not None:
-        if snap.state == STATE_FAILED:
-            return f"{snap.percent}%"
-        return f"{snap.percent}%"
-    if snap.state == STATE_BUSY:
-        return "진행 중"
     if snap.state == STATE_DONE:
         return "완료"
     if snap.state == STATE_FAILED:
         return "실패"
+    if snap.state == STATE_BUSY:
+        if snap.percent is not None:
+            return f"{snap.percent}%"
+        return "진행 중"
     return ""
 
 
