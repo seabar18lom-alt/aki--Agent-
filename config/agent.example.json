@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -261,6 +261,24 @@
     "enabled": true,
     "max_steps": 8,
     "note": "v1.0.0 선택형 설정: 복합 PC/브라우저 명령 또는 payload.mode='multi_step'을 observe→plan→act→verify 루프로 실행합니다. max_steps는 기본 8(최대 상한 15)이며, 결제·송금·비밀번호·로그인·계정 삭제·파일 삭제는 자동 실행하지 않고 needs_approval로 안전 중단합니다. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
+  },
+  "comfyui": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:8188",
+    "output_dir": "outputs/comfyui",
+    "allowed_template_dirs": [
+      "workspace",
+      "inputs",
+      "templates",
+      "workflows"
+    ],
+    "default_template": "",
+    "timeout_sec": 300,
+    "poll_interval_sec": 1.0,
+    "auto_start": false,
+    "launch_cmd": [],
+    "startup_timeout_sec": 60,
+    "note": "v1.1.0 선택형 설정: 로컬 ComfyUI API(127.0.0.1:8188)로 워크플로 템플릿 JSON을 실행하는 원격 우체통 comfy.generate 워커입니다. 루프백 주소만 허용하고 allowed_template_dirs 안의 .json 파일에서 지정된 7개 입력(positive/prompt, negative, seed, width, height, steps, filename_prefix)만 치환합니다. 생성 이미지는 outputs/comfyui에 저장 후 25MB/허용 확장자 한도로 remote_jobs_dir/results/에 자동 복사됩니다. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
   },
   "progress": {
     "enabled": true,

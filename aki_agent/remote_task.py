@@ -1045,6 +1045,30 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
         lines.append(f"- **라우팅 사유**: {doc.get('routing_reason')}")
     if doc.get("needs_approval"):
         lines.append(f"- **승인 필요**: 예 (승인 ID: {doc.get('approval_action_id') or '(없음)'})")
+    # v1.1.0: ComfyUI 이미지 생성(comfy.generate) 결과 표시
+    if doc.get("action") == "comfy.generate" or doc.get("prompt_id"):
+        if doc.get("prompt_id"):
+            lines.append(f"- **ComfyUI Prompt ID**: `{doc.get('prompt_id')}`")
+        if doc.get("elapsed_sec") is not None:
+            try:
+                lines.append(f"- **소요 시간**: {float(doc.get('elapsed_sec')):.2f}초")
+            except (TypeError, ValueError):
+                pass
+        if doc.get("template"):
+            lines.append(f"- **워크플로 템플릿**: `{doc.get('template')}`")
+        applied = doc.get("applied_params") if isinstance(doc.get("applied_params"), dict) else {}
+        if applied:
+            parts: list[str] = []
+            if "seed" in applied:
+                parts.append(f"seed={applied['seed']}")
+            if "width" in applied or "height" in applied:
+                parts.append(f"size={applied.get('width', '?')}×{applied.get('height', '?')}")
+            if "steps" in applied:
+                parts.append(f"steps={applied['steps']}")
+            if "filename_prefix" in applied:
+                parts.append(f"prefix={applied['filename_prefix']}")
+            if parts:
+                lines.append(f"- **적용 파라미터**: {', '.join(parts)}")
     # v0.9.1: 원격 업데이트(agent.update) 결과 표시
     if "updated" in doc or "latest_version" in doc:
         lines.append(f"- **업데이트 적용**: updated={bool(doc.get('updated'))}, check_only={bool(doc.get('check_only'))}")

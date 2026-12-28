@@ -589,6 +589,7 @@ class TrayController:
                 progress=self.progress,
                 screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
                 updater_cfg=dict(self.cfg.updater or {}),
+                comfy_cfg=dict(self.cfg.comfyui or {}) if isinstance(getattr(self.cfg, "comfyui", None), dict) else None,
                 restart_handler=self._remote_update_restart_handler,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):

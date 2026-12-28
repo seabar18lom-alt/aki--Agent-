@@ -102,6 +102,10 @@ class AgentConfig:
     def agent_loop(self) -> dict[str, Any]:
         return self.raw.get("agent_loop", {})
 
+    @property
+    def comfyui(self) -> dict[str, Any]:
+        return self.raw.get("comfyui", {})
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 

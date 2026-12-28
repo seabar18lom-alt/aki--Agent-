@@ -71,6 +71,7 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "skydive.task",
         "agent.task",
         "agent.update",
+        "comfy.generate",
     }
 )
 
@@ -371,6 +372,8 @@ class JobWatcher:
         update_stager: Callable[..., Any] | None = None,
         update_handover: Callable[..., Any] | None = None,
         restart_handler: Callable[[str], Any] | None = None,
+        comfy_cfg: dict[str, Any] | None = None,
+        comfy_worker: Any | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -421,6 +424,10 @@ class JobWatcher:
         self._update_handover = update_handover or _updater.spawn_update_handover
         self._restart_handler = restart_handler
         self.restart_requested = False
+
+        # v1.1.0: ComfyUI 로컬 API(comfy.generate) 선택형 설정·워커
+        self._comfy_cfg = dict(comfy_cfg) if isinstance(comfy_cfg, dict) else None
+        self._comfy_worker = comfy_worker
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -1072,6 +1079,80 @@ class JobWatcher:
             "error": msg,
         }
 
+    # --- v1.1.0 ComfyUI 로컬 API(comfy.generate) -------------------------
+    def _resolve_comfy_cfg(self) -> dict[str, Any]:
+        if self._comfy_cfg is not None:
+            return dict(self._comfy_cfg)
+        for name in ("agent.json", "agent.example.json"):
+            path = self.base_dir / "config" / name
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            if isinstance(data, dict) and isinstance(data.get("comfyui"), dict):
+                return dict(data["comfyui"])
+        return {}
+
+    def _get_comfy_worker(self) -> Any:
+        if self._comfy_worker is not None:
+            return self._comfy_worker
+        from aki_agent.comfy_worker import ComfyUIWorker
+
+        cfg = self._resolve_comfy_cfg()
+        return ComfyUIWorker(
+            cfg,
+            base_dir=self.base_dir,
+            http_get=self._http_get,
+            http_post=self._http_post,
+            progress=self.progress,
+        )
+
+    def _handle_comfy_generate(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
+        worker = self._get_comfy_worker()
+        result = worker.generate(payload, request_id=request_id, results_dir=self.results_dir)
+        if not isinstance(result, dict):
+            raise JobWatcherError("ComfyUI 워커가 올바른 결과(dict)를 반환하지 않았습니다.")
+        result.setdefault("source", source)
+        result.pop("_artifacts_copied", None)
+        return result
+
+    def _comfy_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        error_code: str,
+        error: str,
+        started: str | None = None,
+    ) -> dict[str, Any]:
+        msg = redact_sensitive_text(error)
+        return {
+            "request_id": request_id,
+            "action": "comfy.generate",
+            "status": "failed",
+            "source": source,
+            "title": str((payload or {}).get("title") or "ComfyUI 이미지 생성"),
+            "started_at": started or _utc_now(),
+            "finished_at": _utc_now(),
+            "elapsed_sec": 0.0,
+            "brain": "comfyui",
+            "provider": "comfyui",
+            "model": "",
+            "prompt_id": "",
+            "template": str((payload or {}).get("template") or ""),
+            "applied_params": {},
+            "saved_images": [],
+            "response": msg,
+            "stdout": msg,
+            "tool_calls": [],
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": error_code,
+            "error": msg,
+        }
+
     def _write_task_result_files(
         self,
         res: JobResult,
@@ -1080,7 +1161,7 @@ class JobWatcher:
         *,
         stamp: str | None = None,
     ) -> tuple[Path, Path]:
-        """자유 작업·원격 업데이트 결과를 results/에 구조화 JSON과 사람이 읽는 Markdown으로 원자 기록한다."""
+        """자유 작업·원격 업데이트·ComfyUI 생성 결과를 results/에 JSON과 Markdown으로 원자 기록한다."""
         self.ensure_dirs()
         ok = res.status == "done"
         raw_status = str(task_result.get("status") or "").strip().lower()
@@ -1136,6 +1217,16 @@ class JobWatcher:
             "stop_reason",
             "trace",
             "screenshots",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
+        # v1.1.0: ComfyUI 이미지 생성(comfy.generate) 결과 필드
+        for key in (
+            "prompt_id",
+            "elapsed_sec",
+            "template",
+            "applied_params",
+            "saved_images",
         ):
             if key in task_result:
                 doc[key] = task_result.get(key)
@@ -1258,6 +1349,11 @@ class JobWatcher:
                     request_id, payload, source, "duplicate_request_id", res.error, started
                 )
                 self._write_task_result_files(res, res.result, source)
+            elif action == "comfy.generate":
+                res.result = self._comfy_failure_dict(
+                    request_id, payload, source, "duplicate_request_id", res.error, started
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
@@ -1281,6 +1377,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "agent.update":
                 res.result = self._update_failure_dict(request_id, payload, source, err_code, err_msg, started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "comfy.generate":
+                res.result = self._comfy_failure_dict(request_id, payload, source, err_code, err_msg, started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
@@ -1380,25 +1479,55 @@ class JobWatcher:
                 else:
                     self._progress_finish(False, f"원격 업데이트 실패: {res.error}")
                 return res
+            elif action == "comfy.generate":
+                result_dict = self._handle_comfy_generate(request_id, payload, source)
+                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                status = "done" if ok else "failed"
+                self.store.mark(request_id, status, action)
+                res = JobResult(
+                    request_id=request_id,
+                    action=action,
+                    status=status,
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    result=result_dict,
+                    error_code="" if ok else str(result_dict.get("error_code") or "comfy_failed"),
+                    error="" if ok else str(result_dict.get("error") or "ComfyUI 이미지 생성에 실패했습니다."),
+                    source=source,
+                )
+                json_path, md_path = self._write_task_result_files(res, result_dict, source)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    pid = str(result_dict.get("prompt_id") or request_id)
+                    self._progress_finish(True, f"ComfyUI 생성 완료: {pid}")
+                else:
+                    self._progress_finish(False, f"ComfyUI 생성 실패: {res.error}")
+                return res
             else:  # 방어적 안전망
                 raise JobWatcherError(f"허용되지 않은 action입니다: {action}")
         except Exception as exc:
             self.store.mark(request_id, "failed", action)
+            err_code = str(getattr(exc, "error_code", "") or "execution_failed")
             res = JobResult(
                 request_id=request_id,
                 action=action,
                 status="failed",
                 started_at=started,
                 finished_at=_utc_now(),
-                error_code="execution_failed",
+                error_code=err_code,
                 error=str(exc),
                 source=source,
             )
             if action == "agent.task":
-                res.result = self._task_failure_dict(request_id, payload, started, "execution_failed", str(exc), source)
+                res.result = self._task_failure_dict(request_id, payload, started, err_code, str(exc), source)
                 self._write_task_result_files(res, res.result, source)
             elif action == "agent.update":
-                res.result = self._update_failure_dict(request_id, payload, source, "execution_failed", str(exc), started)
+                res.result = self._update_failure_dict(request_id, payload, source, err_code, str(exc), started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "comfy.generate":
+                res.result = self._comfy_failure_dict(request_id, payload, source, err_code, str(exc), started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             self._progress_finish(False, f"원격 작업 실패: {exc}")

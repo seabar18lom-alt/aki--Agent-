@@ -479,6 +479,7 @@ def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
         task_runner=task_runner,
         screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
         updater_cfg=dict(cfg.updater or {}),
+        comfy_cfg=dict(cfg.comfyui or {}) if isinstance(getattr(cfg, "comfyui", None), dict) else None,
     )
     if watcher.jobs_dir is None:
         print("[안내] remote_jobs.remote_jobs_dir 경로가 비어 있습니다. 설정 파일 또는 --dir로 지정하세요.")
@@ -528,6 +529,7 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
         task_runner=task_runner,
         screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
         updater_cfg=dict(cfg.updater or {}),
+        comfy_cfg=dict(cfg.comfyui or {}) if isinstance(getattr(cfg, "comfyui", None), dict) else None,
         restart_handler=lambda _msg: restart_event.set(),
     )
     server = RemoteAPIServer(

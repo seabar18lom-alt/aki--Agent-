@@ -1,17 +1,17 @@
-"""aki-agent v1.0.2 — 멀티 모니터 포커스 동기화("on another monitor") 및 open_url 기본 브라우저 직행.
+"""aki-agent v1.1.0 — ComfyUI 로컬 API(127.0.0.1:8188) 템플릿 실행 워커 및 원격 우체통 comfy.generate 연동.
 
-v1.0.2: 실전 Windows 멀티 모니터 테스트(aki-test-006-youtube-ananta-v101)에서 발견된
-포커스 모니터 불일치 문제를 수정했다.
-1) 멀티 모니터 포커스 동기화: Skydive 응답·오류 JSON·프레임의 `focus.monitor`(없으면 기본 1)를
-   추적해 해당 모니터로 fresh screenshot을 동기화하고, `"on another monitor"`·`"Focused window changed"`
-   오류 발생 시 `focus.monitor` 번호로 즉시 fresh screenshot 후 1회 자동 재시도한다.
-   최종·오류 종료 캡처도 현재 포커스 모니터를 우선 촬영해 `results/`에 복사한다.
-2) `open_url` 안정화: `Win+R` 키보드 단축키 대신 `http://`/`https://` 검증 후 Python
-   `webbrowser.open(url)`(Windows 기본 브라우저)로 즉시 열고 1.5초 대기 뒤 `focus.monitor`로
-   fresh screenshot 1회를 촬영한다.
+v1.1.0:
+1) `aki_agent/comfy_worker.py` 신규 추가:
+   - 로컬 ComfyUI HTTP API(`http://127.0.0.1:8188`, `config/agent.json` 선택형 `comfyui` 섹션으로 변경 가능)에
+     워크플로 템플릿 JSON을 로드해 지정된 안전 입력 7종(`positive`/`prompt`, `negative`, `seed`, `width`,
+     `height`, `steps`, `filename_prefix`)만 깊은 복사본에 치환한다.
+   - `/prompt` 제출 후 `/history/{prompt_id}` 폴링 완료 대기(기본 300초, 서버 미기동 시 한국어 안내 및
+     선택형 `auto_start`), 생성 이미지를 로컬 `outputs/comfyui`에 저장하고 v0.9.1 `copy_screenshot_artifacts`
+     동일 안전 한도(25MB, 허용 이미지 확장자 한정, 심볼릭 링크 탈출 차단)로 `remote_jobs_dir/results/`에 자동 복사한다.
+2) 원격 우체통(`aki_agent/job_watcher.py`, `aki_agent/remote_task.py`):
+   - `ALLOWED_ACTIONS`에 `"comfy.generate"` 화이트리스트 추가.
+   - `results/*.json`·`results/*.md`에 `prompt_id`, 소요시간(`elapsed_sec`), 적용 파라미터, `artifacts` 링크를 기록한다.
+   - 기존 `config/agent.json` 100% 보존 및 단발/멀티스텝/`agent.update` 기능 회귀 없음.
 """
 
-__version__ = "1.0.2"
-
-
-
+__version__ = "1.1.0"
