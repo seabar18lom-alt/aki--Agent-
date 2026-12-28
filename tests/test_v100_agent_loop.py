@@ -262,6 +262,7 @@ class TestMultiStepHappyPath(unittest.TestCase):
                     {"choices": [{"message": {"content": __import__("json").dumps(plans[idx], ensure_ascii=False)}}]},
                 )
 
+            opened_urls: list[str] = []
             with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "unit-test-gemini-key"}, clear=False):
                 brain = _make_brain(root, post=fake_post, skydive_handler=bridge.handle_text)
                 loop = AgentLoop(
@@ -272,6 +273,7 @@ class TestMultiStepHappyPath(unittest.TestCase):
                     screenshot_dir="outputs/skydive",
                     sleep_fn=lambda s: waits.append(s),
                     clock=_FakeClock(),
+                    url_opener=lambda u: (opened_urls.append(u), True)[1],
                 )
                 runner = RemoteTaskRunner(brain, agent_loop=loop, base_dir=root, screenshot_dir="outputs/skydive")
                 watcher = JobWatcher(
@@ -296,7 +298,8 @@ class TestMultiStepHappyPath(unittest.TestCase):
             self.assertEqual(res.result["stop_reason"], "done")
             self.assertEqual(res.result["steps_executed"], 5)
             self.assertEqual(res.result["brain"], "gemini_fallback")
-            self.assertEqual(waits, [2.0])
+            self.assertEqual(opened_urls, ["https://www.youtube.com/results?search_query=무한대+공식+트레일러"])
+            self.assertEqual(waits, [1.5, 2.0])
 
             # trace 5단계 검증
             trace = res.result["trace"]
@@ -768,9 +771,9 @@ class TestFastPathRegressionAndConfigCompatibility(unittest.TestCase):
             self.assertEqual(cfg.agent_loop["max_steps"], 8)
 
     def test_f4_v100_version_example_changelog_and_spec_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.0.1")
+        self.assertEqual(aki_agent.__version__, "1.0.2")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.0.1")
+        self.assertEqual(example["version"], "1.0.2")
         self.assertEqual(example["agent_loop"]["enabled"], True)
         self.assertEqual(example["agent_loop"]["max_steps"], 8)
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.0.0.md").is_file())

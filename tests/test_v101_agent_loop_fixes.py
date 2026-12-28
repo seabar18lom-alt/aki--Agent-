@@ -199,8 +199,17 @@ class TestSkydiveFrameSyncAndAutoRetry(unittest.TestCase):
                 idx["n"] += 1
                 return _HTTPResp(200, {"message": {"content": __import__("json").dumps(p, ensure_ascii=False)}})
 
+            opened_urls: list[str] = []
             brain, _, client = _make_setup(root, server, post=fake_post)
-            loop = AgentLoop(brain, client, base_dir=root, screenshot_dir="outputs/skydive", sleep_fn=lambda _s: None, clock=_FakeClock())
+            loop = AgentLoop(
+                brain,
+                client,
+                base_dir=root,
+                screenshot_dir="outputs/skydive",
+                sleep_fn=lambda _s: None,
+                clock=_FakeClock(),
+                url_opener=lambda u: (opened_urls.append(u), True)[1],
+            )
             runner = RemoteTaskRunner(brain, agent_loop=loop, base_dir=root, screenshot_dir="outputs/skydive")
             watcher = JobWatcher(
                 {"enabled": True, "remote_jobs_dir": str(jobs_dir)},
@@ -418,9 +427,9 @@ class TestRepeatLoopPreventionAndFinalScreenshot(unittest.TestCase):
             ]
         )
         self.assertIn("이미 입력함", warn)
-        self.assertEqual(aki_agent.__version__, "1.0.1")
+        self.assertEqual(aki_agent.__version__, "1.0.2")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.0.1")
+        self.assertEqual(example["version"], "1.0.2")
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.0.1.md").is_file())
 
 

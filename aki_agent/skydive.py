@@ -290,6 +290,78 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
+_FOCUS_MONITOR_JSON_RE = re.compile(
+    r'"focus"\s*:\s*\{[^{}]*"monitor"\s*:\s*(\d+)',
+    re.IGNORECASE,
+)
+_MONITOR_KV_RE = re.compile(
+    r'(?:"monitor"|monitor)\s*[:=]\s*(\d+)',
+    re.IGNORECASE,
+)
+
+
+def extract_focus_monitor(source: Any, default: int | None = None) -> int | None:
+    """Skydive 응답·오류 JSON·FrameInfo·ToolResult에서 focus.monitor 번호(>=1)를 추출한다."""
+    if source is None:
+        return default
+    if isinstance(source, FrameInfo):
+        mon = extract_focus_monitor(source.focus, default=None)
+        if mon is not None:
+            return mon
+        return int(source.monitor) if int(source.monitor or 0) >= 1 else default
+    if isinstance(source, ToolResult):
+        mon = extract_focus_monitor(source.structured, default=None)
+        if mon is not None:
+            return mon
+        for txt in source.texts or []:
+            mon = extract_focus_monitor(txt, default=None)
+            if mon is not None:
+                return mon
+        return default
+    if isinstance(source, dict):
+        focus = source.get("focus")
+        if isinstance(focus, dict):
+            fm = _to_int(focus.get("monitor"), 0)
+            if fm >= 1:
+                return fm
+        m_val = _to_int(source.get("monitor"), 0)
+        if m_val >= 1:
+            return m_val
+        return default
+    if isinstance(source, str):
+        raw = source.strip()
+        if not raw:
+            return default
+        # 1) 순수 JSON 또는 문자열 안의 첫 JSON 객체 파싱 시도
+        candidates: list[str] = [raw]
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start != -1 and end > start:
+            candidates.append(raw[start : end + 1])
+        for cand in candidates:
+            try:
+                parsed = json.loads(cand)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                mon = extract_focus_monitor(parsed, default=None)
+                if mon is not None:
+                    return mon
+        # 2) 부분 문자열/에러 메시지에서 focus.monitor 또는 monitor 정규식 추출
+        m = _FOCUS_MONITOR_JSON_RE.search(raw)
+        if m:
+            val = _to_int(m.group(1), 0)
+            if val >= 1:
+                return val
+        m2 = _MONITOR_KV_RE.search(raw)
+        if m2:
+            val = _to_int(m2.group(1), 0)
+            if val >= 1:
+                return val
+        return default
+    return default
+
+
 def _default_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
     """표준 라이브러리 HTTP POST. 연결 거부·타임아웃을 친절한 SkydiveError로 바꾼다."""
     req = Request(url, data=body, headers=headers, method="POST")
@@ -357,6 +429,26 @@ class SkydiveClient:
         self._tools_cache: list[dict[str, Any]] | None = None
         self._frames: dict[str, FrameInfo] = {}
         self._last_frame: FrameInfo | None = None
+        self._focus_monitor: int | None = None
+
+    def _update_focus_monitor(self, source: Any) -> int | None:
+        mon = extract_focus_monitor(source, default=None)
+        if mon is not None and mon >= 1:
+            with self._lock:
+                self._focus_monitor = mon
+        return mon
+
+    def focus_monitor(self, default: int = 1) -> int:
+        """가장 최근 Skydive 응답/프레임에서 관찰된 포커스 모니터 번호를 반환한다(없으면 default)."""
+        with self._lock:
+            if self._focus_monitor is not None and self._focus_monitor >= 1:
+                return int(self._focus_monitor)
+            frame = self._last_frame
+        if frame is not None:
+            mon = extract_focus_monitor(frame, default=None)
+            if mon is not None and mon >= 1:
+                return mon
+        return max(1, int(default))
 
     # -- 토큰 · 경로 -------------------------------------------------------
     def token_path(self) -> Path:
@@ -448,6 +540,8 @@ class SkydiveClient:
                         self._sleep(min(2.0, max(0.0, float(self.cfg.retry_delay_sec))))
                         continue
                     raise SkydiveBusyError(BUSY_MESSAGE)
+                self._update_focus_monitor(err if isinstance(err, dict) else msg)
+                self._update_focus_monitor(msg)
                 raise SkydiveRpcError(_sanitize(f"스카이다이브 오류: {msg}", token), code=code)
             if "result" not in data:
                 raise SkydiveError("스카이다이브 응답 형식이 올바르지 않아요.")
@@ -495,13 +589,15 @@ class SkydiveClient:
                 texts.append(str(item.get("text", "")))
             elif item.get("type") == "image":
                 images.append({"mime_type": str(item.get("mimeType", "")), "data": str(item.get("data", ""))})
-        return ToolResult(
+        tool_res = ToolResult(
             tool=name,
             texts=texts,
             images=images,
             structured=result.get("structuredContent"),
             is_error=bool(result.get("isError", False)),
         )
+        self._update_focus_monitor(tool_res)
+        return tool_res
 
     # -- 이미지 저장 -------------------------------------------------------
     def _save_image_b64(self, b64_data: str, mime_type: str, monitor: int) -> str:
@@ -569,6 +665,7 @@ class SkydiveClient:
         with self._lock:
             self._frames[str(mon)] = frame
             self._last_frame = frame
+        self._update_focus_monitor(frame)
         return frame
 
     # -- 도구 래퍼 ---------------------------------------------------------
@@ -638,6 +735,7 @@ class SkydiveClient:
         with self._lock:
             self._frames[str(mon)] = frame
             self._last_frame = frame
+        self._update_focus_monitor(frame)
         return frame
 
     def last_frame(self, monitor: int | None = None) -> FrameInfo | None:

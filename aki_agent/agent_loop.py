@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import time
+import webbrowser
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,7 @@ from aki_agent.skydive import (
     SkydiveTokenMissing,
     SkydiveUnavailable,
     ToolResult,
+    extract_focus_monitor,
 )
 
 logger = logging.getLogger("aki_agent.agent_loop")
@@ -44,6 +46,7 @@ DEFAULT_MAX_STEPS = 8
 MAX_STEPS_LIMIT = 15
 DEFAULT_OBSERVE_MAX_CHARS = 1800
 DEFAULT_MAX_WAIT_SEC = 10.0
+DEFAULT_OPEN_URL_WAIT_SEC = 1.5
 DEFAULT_JSON_RETRY_LIMIT = 1
 
 SUPPORTED_LOOP_ACTIONS: frozenset[str] = frozenset(
@@ -219,6 +222,7 @@ class AgentLoopConfig:
     max_steps: int = DEFAULT_MAX_STEPS
     observe_max_chars: int = DEFAULT_OBSERVE_MAX_CHARS
     max_wait_sec: float = DEFAULT_MAX_WAIT_SEC
+    open_url_wait_sec: float = DEFAULT_OPEN_URL_WAIT_SEC
     json_retry_limit: int = DEFAULT_JSON_RETRY_LIMIT
     prefer_gemini: bool = True
 
@@ -233,6 +237,10 @@ class AgentLoopConfig:
         except (TypeError, ValueError):
             self.max_wait_sec = DEFAULT_MAX_WAIT_SEC
         try:
+            self.open_url_wait_sec = max(0.0, min(10.0, float(self.open_url_wait_sec)))
+        except (TypeError, ValueError):
+            self.open_url_wait_sec = DEFAULT_OPEN_URL_WAIT_SEC
+        try:
             self.json_retry_limit = max(0, min(3, int(self.json_retry_limit)))
         except (TypeError, ValueError):
             self.json_retry_limit = DEFAULT_JSON_RETRY_LIMIT
@@ -246,6 +254,11 @@ class AgentLoopConfig:
             max_steps=clamp_max_steps(data.get("max_steps", DEFAULT_MAX_STEPS), DEFAULT_MAX_STEPS),
             observe_max_chars=int(data.get("observe_max_chars", DEFAULT_OBSERVE_MAX_CHARS) or DEFAULT_OBSERVE_MAX_CHARS),
             max_wait_sec=float(data.get("max_wait_sec", DEFAULT_MAX_WAIT_SEC) if data.get("max_wait_sec") is not None else DEFAULT_MAX_WAIT_SEC),
+            open_url_wait_sec=float(
+                data.get("open_url_wait_sec", DEFAULT_OPEN_URL_WAIT_SEC)
+                if data.get("open_url_wait_sec") is not None
+                else DEFAULT_OPEN_URL_WAIT_SEC
+            ),
             json_retry_limit=int(data.get("json_retry_limit", DEFAULT_JSON_RETRY_LIMIT) if data.get("json_retry_limit") is not None else DEFAULT_JSON_RETRY_LIMIT),
             prefer_gemini=bool(data.get("prefer_gemini", True)),
         )
@@ -427,13 +440,13 @@ def parse_plan_json(raw_text: str) -> tuple[dict[str, Any] | None, str]:
 _WINDOW_CHANGE_ACTIONS: frozenset[str] = frozenset({"open_app", "open_url", "focus_window"})
 
 _STALE_SCREENSHOT_ERR_RE = re.compile(
-    r"(?:no\s+previous\s+screenshot|foreground\s+window\s+changed)",
+    r"(?:no\s+previous\s+screenshot|foreground\s+window\s+changed|focused\s+window\s+changed|on\s+another\s+monitor)",
     re.IGNORECASE,
 )
 
 
 def is_stale_screenshot_error(text: Any) -> bool:
-    """Skydive 응답에 'No previous screenshot' 또는 'Foreground window changed'가 있는지 판별한다."""
+    """Skydive 응답에 프레임/모니터 불일치('No previous screenshot' / 'Foreground/Focused window changed' / 'on another monitor')가 있는지 판별한다."""
     return bool(_STALE_SCREENSHOT_ERR_RE.search(str(text or "")))
 
 
@@ -534,6 +547,7 @@ class AgentLoop:
         screenshot_dir: str | Path | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
+        url_opener: Callable[[str], Any] | None = None,
     ) -> None:
         self.brain = brain
         self.client = skydive_client
@@ -547,6 +561,8 @@ class AgentLoop:
         self.screenshot_dir = screenshot_dir
         self._sleep = sleep_fn or time.sleep
         self._clock = clock or time.monotonic
+        self._url_opener = url_opener or webbrowser.open
+        self._last_focus_monitor: int | None = None
 
     # -- 내부 유틸 --------------------------------------------------------
     def _resolve_screenshot_dir(self) -> Path:
@@ -558,26 +574,74 @@ class AgentLoop:
         raw = getattr(client_cfg, "screenshot_dir", None) if client_cfg is not None else None
         return resolve_screenshot_dir(raw, self.base_dir)
 
-    def _sync_skydive_frame(self, *, monitor: int | None = None) -> str:
-        """Skydive 서버의 'previous screenshot' 상태를 fresh screenshot 1회로 동기화한다.
+    def _resolve_focus_monitor(self, *, error_hint: str = "", default: int = 1) -> int:
+        """직전 오류/Skydive 응답/마지막 프레임의 focus.monitor를 읽어 우선 모니터 번호를 결정한다."""
+        if error_hint:
+            mon = extract_focus_monitor(error_hint, default=None)
+            if mon is not None and mon >= 1:
+                self._last_focus_monitor = mon
+                return mon
+        if self.client is not None:
+            client_focus = getattr(self.client, "_focus_monitor", None)
+            if isinstance(client_focus, int) and client_focus >= 1:
+                self._last_focus_monitor = client_focus
+                return client_focus
+            if hasattr(self.client, "last_frame"):
+                try:
+                    lf = self.client.last_frame()
+                except Exception:
+                    lf = None
+                mon = extract_focus_monitor(lf, default=None)
+                if mon is not None and mon >= 1:
+                    self._last_focus_monitor = mon
+                    return mon
+            if hasattr(self.client, "focus_monitor"):
+                try:
+                    mon = int(self.client.focus_monitor(default=default))
+                    if mon >= 1:
+                        return mon
+                except Exception:
+                    pass
+        if self._last_focus_monitor is not None and self._last_focus_monitor >= 1:
+            return int(self._last_focus_monitor)
+        return max(1, int(default))
+
+    def _capture_focused_frame(self, *, monitor: int | None = None, error_hint: str = "") -> Any:
+        """포커스된 모니터(focus.monitor, 없으면 기본 1)로 fresh screenshot을 촬영한다.
+
+        촬영 응답의 focus.monitor가 방금 촬영한 모니터와 다르면 해당 포커스 모니터로 1회 추가 동기화한다.
+        """
+        target_mon = int(monitor) if monitor is not None else self._resolve_focus_monitor(error_hint=error_hint, default=1)
+        frame = self.client.screenshot(monitor=target_mon)
+        reported_focus = extract_focus_monitor(getattr(frame, "focus", None), default=None)
+        if reported_focus is not None and reported_focus >= 1:
+            self._last_focus_monitor = reported_focus
+            if monitor is None and reported_focus != target_mon:
+                frame = self.client.screenshot(monitor=reported_focus)
+        elif getattr(frame, "monitor", 0):
+            self._last_focus_monitor = int(frame.monitor)
+        return frame
+
+    def _sync_skydive_frame(self, *, monitor: int | None = None, error_hint: str = "") -> str:
+        """Skydive 서버의 'previous screenshot' 상태를 focus.monitor의 fresh screenshot으로 동기화한다.
 
         중간 상태 동기화용 캡처이므로 results/ 자동 복사 목록에는 넣지 않는다.
         """
         if self.client is None or not hasattr(self.client, "screenshot"):
             return ""
         try:
-            frame = self.client.screenshot(monitor=monitor)
+            frame = self._capture_focused_frame(monitor=monitor, error_hint=error_hint)
             return str(getattr(frame, "image_path", "") or "")
         except Exception as exc:
             logger.debug("[AgentLoop] Skydive 프레임 동기화 스크린샷 생략: %s", exc)
             return ""
 
-    def _try_best_effort_screenshot(self) -> str:
-        """안전 중단·오류·max_steps 종료 시 가능하면 현재 화면 스크린샷을 남긴다(실패해도 예외 전파 안 함)."""
+    def _try_best_effort_screenshot(self, *, monitor: int | None = None) -> str:
+        """안전 중단·오류·max_steps 종료 시 포커스된 모니터(없으면 monitor 1) 화면 스크린샷을 남긴다."""
         if self.client is None or not hasattr(self.client, "screenshot"):
             return ""
         try:
-            frame = self.client.screenshot()
+            frame = self._capture_focused_frame(monitor=monitor)
             return str(getattr(frame, "image_path", "") or "")
         except Exception as exc:
             logger.debug("[AgentLoop] 종료/안전 중단 스크린샷 생략: %s", exc)
@@ -846,22 +910,23 @@ class AgentLoop:
     ) -> dict[str, Any]:
         """단일 행동을 Skydive로 실행하고 결과를 검증한다.
 
-        v1.0.1:
-        - 'No previous screenshot' / 'Foreground window changed' 오류가 나면 즉시 fresh screenshot 1회를
-          촬영하고 같은 행동을 최대 1회 자동 재시도한다.
-        - open_app / open_url / focus_window 성공 직후에는 fresh screenshot 1회로 Skydive의
-          previous screenshot 상태를 갱신한다(중간 동기화 캡처는 results/에 복사하지 않는다).
+        v1.0.1 / v1.0.2:
+        - 'No previous screenshot' / 'Foreground/Focused window changed' / 'on another monitor' 오류가 나면
+          응답의 focus.monitor 번호로 즉시 fresh screenshot 1회를 촬영하고 같은 행동을 최대 1회 자동 재시도한다.
+        - open_app / open_url / focus_window 성공 직후에는 focus.monitor로 fresh screenshot 1회를 촬영해
+          Skydive의 previous screenshot 상태를 갱신한다(중간 동기화 캡처는 results/에 복사하지 않는다).
         """
         act = str(action or "").strip().lower()
         outcome = self._execute_action_once(act, args, reason)
 
         if act in _CONTROL_ACTIONS and self.client is not None:
             if not outcome.get("ok") and is_stale_screenshot_error(outcome.get("detail", "")):
+                err_hint = str(outcome.get("detail") or "")
                 logger.info(
-                    "[AgentLoop] Skydive 프레임 불일치 감지(%s) → fresh screenshot 후 1회 자동 재시도",
+                    "[AgentLoop] Skydive 프레임/모니터 불일치 감지(%s) → focus.monitor fresh screenshot 후 1회 자동 재시도",
                     act,
                 )
-                self._sync_skydive_frame()
+                self._sync_skydive_frame(error_hint=err_hint)
                 outcome = self._execute_action_once(act, args, reason)
                 outcome["retried_after_screenshot"] = True
                 prev_verify = str(outcome.get("verify") or "").strip()
@@ -881,7 +946,7 @@ class AgentLoop:
         args: dict[str, Any],
         reason: str,
     ) -> dict[str, Any]:
-        """단일 행동을 Skydive로 1회 실행한다."""
+        """단일 행동을 Skydive(또는 open_url의 경우 기본 브라우저)로 1회 실행한다."""
         saved_screenshots: list[str] = []
 
         if act == "done":
@@ -933,7 +998,7 @@ class AgentLoop:
             if act == "screenshot":
                 raw_mon = args.get("monitor")
                 mon = int(raw_mon) if raw_mon is not None and str(raw_mon).strip() != "" else None
-                frame = self.client.screenshot(monitor=mon)
+                frame = self._capture_focused_frame(monitor=mon)
                 img_path = str(getattr(frame, "image_path", "") or "")
                 if img_path:
                     saved_screenshots.append(img_path)
@@ -963,6 +1028,25 @@ class AgentLoop:
                         "terminal": "",
                     }
                 target = self._resolve_app_target(raw_app)
+                if target.lower().startswith(("http://", "https://")):
+                    opened = self._url_opener(target)
+                    if opened is False:
+                        return {
+                            "ok": False,
+                            "detail": f"기본 브라우저로 웹 앱을 열지 못했어요: {target}",
+                            "verify": f"webbrowser.open({target}) 실패",
+                            "screenshots": [],
+                            "terminal": "",
+                        }
+                    if self.cfg.open_url_wait_sec > 0:
+                        self._sleep(self.cfg.open_url_wait_sec)
+                    return {
+                        "ok": True,
+                        "detail": f"웹 앱 열기({target}): webbrowser.open 완료",
+                        "verify": f"webbrowser.open({target}) 성공",
+                        "screenshots": [],
+                        "terminal": "",
+                    }
                 results = self.client.open_via_run(target)
                 ok, detail, saved = self._collect_tool_result_summary(results)
                 return {
@@ -984,13 +1068,23 @@ class AgentLoop:
                         "screenshots": [],
                         "terminal": "",
                     }
-                results = self.client.open_url(url)
-                ok, detail, saved = self._collect_tool_result_summary(results)
+                # v1.0.2: 포커스 모니터·IME·Win+R 영향을 받지 않도록 기본 브라우저로 즉시 연다.
+                opened = self._url_opener(url)
+                if opened is False:
+                    return {
+                        "ok": False,
+                        "detail": f"기본 브라우저로 URL을 열지 못했어요: {url}",
+                        "verify": f"webbrowser.open({url}) 실패",
+                        "screenshots": [],
+                        "terminal": "",
+                    }
+                if self.cfg.open_url_wait_sec > 0:
+                    self._sleep(self.cfg.open_url_wait_sec)
                 return {
-                    "ok": ok,
-                    "detail": f"URL 열기({url}): {detail}",
-                    "verify": f"open_url({url}) {'성공' if ok else '실패'}",
-                    "screenshots": saved,
+                    "ok": True,
+                    "detail": f"URL 열기({url}): 기본 브라우저(webbrowser.open)로 열었어요.",
+                    "verify": f"open_url({url}) 성공 (webbrowser.open)",
+                    "screenshots": [],
                     "terminal": "",
                 }
 
@@ -1163,6 +1257,7 @@ class AgentLoop:
         from aki_agent.remote_task import copy_screenshot_artifacts
 
         started_at = _utc_now()
+        self._last_focus_monitor = None
         effective_max_steps = clamp_max_steps(
             self.cfg.max_steps if max_steps is None else max_steps,
             self.cfg.max_steps,
