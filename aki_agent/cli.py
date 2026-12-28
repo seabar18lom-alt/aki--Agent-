@@ -377,9 +377,15 @@ def _build_remote_handlers(cfg: AgentConfig):
     from aki_agent.remote_task import RemoteTaskRunner
 
     brain, voice, *_ = build_components(cfg)
+    raw_cfg = cfg.raw if isinstance(cfg.raw, dict) else {}
+    sk_cfg = raw_cfg.get("skydive") if isinstance(raw_cfg.get("skydive"), dict) else {}
+    loop_cfg = raw_cfg.get("agent_loop") if isinstance(raw_cfg.get("agent_loop"), dict) else None
     task_runner = RemoteTaskRunner(
         brain,
         max_prompt_chars=int((cfg.remote_jobs or {}).get("max_prompt_chars", 8000) or 8000),
+        agent_loop_cfg=loop_cfg,
+        base_dir=cfg.base_dir,
+        screenshot_dir=sk_cfg.get("screenshot_dir"),
     )
 
     def _status_provider() -> dict:

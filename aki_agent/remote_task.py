@@ -555,7 +555,135 @@ def normalize_agent_task_payload(raw_job: dict[str, Any], payload: dict[str, Any
                 break
     if title:
         out["title"] = title
+    for opt_key in ("mode", "max_steps"):
+        if opt_key not in out and opt_key in raw_job and raw_job.get(opt_key) not in (None, ""):
+            out[opt_key] = raw_job.get(opt_key)
     return out
+
+
+# ---------------------------------------------------------------------------
+# v1.0.0: 단발 fast path vs 복합 멀티스텝 에이전트 루프 라우팅 판별
+# ---------------------------------------------------------------------------
+
+_MULTI_STEP_PC_CONTEXT_RE = re.compile(
+    r"(?:크롬|엣지|브라우저|유튜브|제미나이|챗지피티|네이버|구글|노션|메모장|계산기|탐색기|카카오톡|카톡"
+    r"|화면|스크린\s?샷|캡처|캡쳐|웹\s?사이트|사이트|https?://"
+    r"|(?<![A-Za-z0-9_])(?:chrome|msedge|edge|browser|youtube|gemini|chatgpt|google|naver|notion|notepad|screenshot)(?![A-Za-z0-9_]))",
+    re.IGNORECASE,
+)
+
+_MULTI_STEP_ACTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "open",
+        re.compile(
+            r"(?:열어서|열고|열어\s*(?:줘|주세요|봐)?|켜서|켜고|켜\s*(?:줘|주세요|봐)?|띄워|띄우고|실행해|실행하고"
+            r"|들어가서|들어가고|이동해|접속해|방문해"
+            r"|(?<![A-Za-z0-9_])(?:open|launch|go\s+to|visit)(?![A-Za-z0-9_]))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "search",
+        re.compile(
+            r"(?:검색해|검색하고|검색한|찾아서|찾아보고|(?<![A-Za-z0-9_])search(?![A-Za-z0-9_]))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "interact",
+        re.compile(
+            r"(?:클릭해|클릭하고|눌러서|누르고|선택해|선택하고|재생해|재생하고|재생\s*중|재생중|틀어서|틀고"
+            r"|물어봐|물어보고|질문해|질문하고|입력해|입력하고|타이핑해|쳐서|작성해|작성하고|복사해|붙여넣|스크롤"
+            r"|(?<![A-Za-z0-9_])(?:click|type|ask|play|scroll)(?![A-Za-z0-9_]))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "capture",
+        re.compile(
+            r"(?:캡처|캡쳐|스크린\s?샷|화면\s*(?:찍|저장)|(?<![A-Za-z0-9_])screenshot(?![A-Za-z0-9_]))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "wait",
+        re.compile(
+            r"(?:\d+\s*초\s*(?:기다|대기)|기다렸다|대기\s*후|(?<![A-Za-z0-9_])wait(?![A-Za-z0-9_]))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "save",
+        re.compile(
+            r"(?:구글\s*드라이브에?\s*저장|드라이브에?\s*저장|results에?\s*저장|저장해\s*(?:줘|주세요)?)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_MULTI_STEP_CHAIN_RE = re.compile(
+    r"(?:켜서|켜고|열어서|열고|들어가서|들어가고|이동해서|이동하고|접속해서|접속하고"
+    r"|검색하고|검색해서|검색한\s*(?:뒤|후)|찾아서|클릭하고|클릭해서|입력하고|입력해서"
+    r"|눌러서|누르고|재생하고|재생해서|재생\s*중|재생중|캡처하고|캡쳐하고|캡처해서|캡쳐해서"
+    r"|물어보고|물어봐서|한\s*(?:뒤|후|다음)|하고\s*나서|다음에|그리고|->|→"
+    r"|(?<![A-Za-z0-9_])(?:and\s+then|then)(?![A-Za-z0-9_]))",
+    re.IGNORECASE,
+)
+
+
+def should_use_multi_step(
+    prompt: str,
+    task: dict[str, Any] | None = None,
+    *,
+    enabled: bool = True,
+) -> tuple[bool, str]:
+    """복합 PC/브라우저 명령 또는 `mode='multi_step'`만 에이전트 루프로 라우팅한다.
+
+    "현재 화면 보여줘", "메모장 열어줘", 단순 채팅, 단발 제어 요청은 기존 fast path를 유지한다.
+    """
+    if not enabled:
+        return False, "agent_loop_disabled"
+
+    raw_mode = str((task or {}).get("mode") or "").strip().lower()
+    if raw_mode in ("multi_step", "multistep", "agent_loop", "loop"):
+        return True, "explicit_mode:multi_step"
+    if raw_mode in ("single", "fast", "fast_path", "chat", "direct"):
+        return False, f"explicit_mode:{raw_mode}"
+
+    text = str(prompt or "").strip()
+    if not text:
+        return False, "empty"
+
+    if not _MULTI_STEP_PC_CONTEXT_RE.search(text):
+        return False, "no_pc_context"
+
+    matched_cats: list[str] = []
+    for name, pat in _MULTI_STEP_ACTION_PATTERNS:
+        if pat.search(text):
+            matched_cats.append(name)
+
+    if len(matched_cats) >= 2 and _MULTI_STEP_CHAIN_RE.search(text):
+        return True, "compound_pc_task:" + "+".join(matched_cats)
+
+    return False, "fast_path"
+
+
+def _extract_skydive_bridge(handler: Any) -> Any | None:
+    """brain._skydive_handler(또는 SkydiveCallRecorder)에서 원본 SkydiveBridge를 추출한다."""
+    cur = handler
+    for _ in range(4):
+        if cur is None:
+            return None
+        if hasattr(cur, "client") and hasattr(cur, "handle_text"):
+            return cur
+        bound_self = getattr(cur, "__self__", None)
+        if bound_self is not None and hasattr(bound_self, "client") and hasattr(bound_self, "handle_text"):
+            return bound_self
+        if isinstance(cur, SkydiveCallRecorder):
+            cur = cur._handler
+            continue
+        break
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +729,7 @@ class SkydiveCallRecorder:
 # ---------------------------------------------------------------------------
 
 class RemoteTaskRunner:
-    """자유 형식 작업 하나를 Brain(하이브리드)로 처리하고 구조화 결과를 돌려준다."""
+    """자유 형식 작업 하나를 Brain(하이브리드) 또는 멀티스텝 AgentLoop로 처리한다."""
 
     def __init__(
         self,
@@ -609,13 +737,33 @@ class RemoteTaskRunner:
         *,
         progress: Any = None,
         max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS,
+        agent_loop_cfg: Any = None,
+        agent_loop: Any | None = None,
+        skydive_client: Any | None = None,
+        skydive_bridge: Any | None = None,
+        approvals: Any | None = None,
+        base_dir: str | Path | None = None,
+        screenshot_dir: str | Path | None = None,
     ) -> None:
+        from aki_agent.agent_loop import AgentLoopConfig
+
         self.brain = brain
         self.progress = progress
         try:
             self.max_prompt_chars = max(100, int(max_prompt_chars or DEFAULT_MAX_PROMPT_CHARS))
         except (TypeError, ValueError):
             self.max_prompt_chars = DEFAULT_MAX_PROMPT_CHARS
+        if isinstance(agent_loop_cfg, AgentLoopConfig):
+            self.agent_loop_cfg = agent_loop_cfg
+        else:
+            self.agent_loop_cfg = AgentLoopConfig.from_dict(
+                agent_loop_cfg if isinstance(agent_loop_cfg, dict) else None
+            )
+        self._agent_loop = agent_loop
+        self._base_dir = Path(base_dir).resolve() if base_dir else None
+        self._screenshot_dir = screenshot_dir
+        self._approvals = approvals
+
         self.skydive_recorder: SkydiveCallRecorder | None = None
         handler = getattr(brain, "_skydive_handler", None)
         if callable(handler) and not isinstance(handler, SkydiveCallRecorder):
@@ -627,6 +775,36 @@ class RemoteTaskRunner:
         elif isinstance(handler, SkydiveCallRecorder):
             self.skydive_recorder = handler
 
+        self._skydive_bridge = skydive_bridge or _extract_skydive_bridge(handler)
+        self._skydive_client = skydive_client or (
+            getattr(self._skydive_bridge, "client", None) if self._skydive_bridge is not None else None
+        )
+        if self._approvals is None and self._skydive_bridge is not None:
+            self._approvals = getattr(self._skydive_bridge, "_approvals", None)
+        if self._base_dir is None and self._skydive_bridge is not None:
+            self._base_dir = getattr(self._skydive_bridge, "base_dir", None)
+
+    def _get_agent_loop(self) -> Any:
+        if self._agent_loop is not None:
+            return self._agent_loop
+        from aki_agent.agent_loop import AgentLoop
+
+        approvals = self._approvals
+        if approvals is None and self._skydive_bridge is not None and hasattr(self._skydive_bridge, "_get_approvals"):
+            try:
+                approvals = self._skydive_bridge._get_approvals()
+            except Exception:
+                approvals = None
+        return AgentLoop(
+            self.brain,
+            self._skydive_client,
+            config=self.agent_loop_cfg,
+            approvals=approvals,
+            progress=self.progress,
+            base_dir=self._base_dir,
+            screenshot_dir=self._screenshot_dir,
+        )
+
     @classmethod
     def from_config(
         cls,
@@ -636,7 +814,7 @@ class RemoteTaskRunner:
         http_post: Callable[..., Any] | None = None,
         now_provider: Callable[[], datetime] | None = None,
     ) -> "RemoteTaskRunner":
-        """AgentConfig에서 Brain(+Skydive 브리지)과 실행기를 만든다."""
+        """AgentConfig에서 Brain(+Skydive 브리지+AgentLoop)과 실행기를 만든다."""
         from aki_agent.approval import ApprovalQueue
         from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
 
@@ -665,10 +843,17 @@ class RemoteTaskRunner:
             skydive_handler=skydive_handler,
         )
         jobs_cfg = getattr(cfg, "remote_jobs", {}) or {}
+        raw_cfg = getattr(cfg, "raw", {}) or {}
+        sk_cfg = raw_cfg.get("skydive") if isinstance(raw_cfg, dict) else {}
+        loop_cfg = raw_cfg.get("agent_loop") if isinstance(raw_cfg, dict) else None
         return cls(
             brain,
             progress=progress,
             max_prompt_chars=int(jobs_cfg.get("max_prompt_chars", DEFAULT_MAX_PROMPT_CHARS) or DEFAULT_MAX_PROMPT_CHARS),
+            agent_loop_cfg=loop_cfg,
+            approvals=approvals,
+            base_dir=cfg.base_dir,
+            screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
         )
 
     def _base_result(self, request_id: str, title: str, prompt: str, started: str) -> dict[str, Any]:
@@ -709,7 +894,7 @@ class RemoteTaskRunner:
         return base
 
     def run(self, task: dict[str, Any]) -> dict[str, Any]:
-        """작업 dict(`request_id`, `prompt`, `title`, `source`)를 실행하고 결과 dict를 반환한다."""
+        """작업 dict(`request_id`, `prompt`, `title`, `source`, 선택 `mode`, `max_steps`)를 실행하고 결과 dict를 반환한다."""
         request_id = str(task.get("request_id") or "").strip()
         title = str(task.get("title") or "").strip()[:120]
         prompt = str(task.get("prompt") or "").strip()
@@ -724,6 +909,30 @@ class RemoteTaskRunner:
                 "prompt_too_long",
                 f"작업 본문이 너무 깁니다({len(prompt)}자). 최대 {self.max_prompt_chars}자까지 처리할 수 있어요.",
             )
+
+        # v1.0.0: 복합 PC 명령 또는 payload.mode="multi_step"은 AgentLoop로 라우팅 (단발 fast path 유지)
+        use_loop, loop_reason = should_use_multi_step(
+            prompt,
+            task,
+            enabled=self.agent_loop_cfg.enabled,
+        )
+        if use_loop and (
+            loop_reason.startswith("explicit_mode:")
+            or self._agent_loop is not None
+            or self._skydive_client is not None
+        ):
+            loop = self._get_agent_loop()
+            loop_res = loop.run(
+                prompt,
+                request_id=request_id,
+                title=title,
+                max_steps=task.get("max_steps"),
+                results_dir=task.get("results_dir"),
+                screenshot_dir=task.get("screenshot_dir"),
+            )
+            if isinstance(loop_res, dict) and not loop_res.get("routing_reason"):
+                loop_res["routing_reason"] = loop_reason
+            return loop_res
 
         if self.skydive_recorder is not None:
             self.skydive_recorder.clear()
@@ -805,7 +1014,12 @@ class RemoteTaskRunner:
 def render_result_markdown(doc: dict[str, Any]) -> str:
     """결과 JSON 문서를 사람이 읽는 Markdown으로 렌더링한다."""
     status = str(doc.get("status") or "failed")
-    status_label = "ok (성공)" if status == "ok" else "failed (실패)"
+    if status == "ok":
+        status_label = "ok (성공)"
+    elif status == "needs_approval":
+        status_label = "needs_approval (승인 필요 — 안전 중단)"
+    else:
+        status_label = "failed (실패)"
     lines: list[str] = [
         f"# 아키 원격 작업 결과 — {doc.get('request_id', '')}",
         "",
@@ -817,6 +1031,16 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
         + (f" (provider={doc.get('provider')}, model={doc.get('model')})" if doc.get("provider") else ""),
         f"- **API 폴백 여부**: used_fallback={bool(doc.get('used_fallback'))}, escalated={bool(doc.get('escalated'))}",
     ]
+    if doc.get("mode") == "multi_step" or doc.get("trace"):
+        steps_exec = doc.get("steps_executed", len(doc.get("trace") or []))
+        max_steps = doc.get("max_steps", "")
+        stop_reason = doc.get("stop_reason", "")
+        lines.append(
+            f"- **실행 모드**: {doc.get('mode') or 'multi_step'} "
+            f"(실행 단계: {steps_exec}/{max_steps or steps_exec}"
+            + (f", 종료 사유: {stop_reason}" if stop_reason else "")
+            + ")"
+        )
     if doc.get("routing_reason"):
         lines.append(f"- **라우팅 사유**: {doc.get('routing_reason')}")
     if doc.get("needs_approval"):
@@ -840,9 +1064,45 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- **업데이터 핸드오버**: spawned={bool(handover.get('spawned'))}")
             if handover.get("error"):
                 lines.append(f"  - 오류: {handover.get('error')}")
-    if status != "ok":
+    if status not in ("ok", "needs_approval"):
         lines.append(f"- **오류 코드**: {doc.get('error_code') or '(없음)'}")
         lines.append(f"- **오류**: {doc.get('error') or '(없음)'}")
+
+    # v1.0.0: 멀티스텝 단계별 실행 로그(step 1..N)
+    trace = doc.get("trace") or []
+    if trace:
+        lines.extend(["", "## 단계별 실행 로그", ""])
+        for entry in trace:
+            if not isinstance(entry, dict):
+                lines.append(f"- {entry}")
+                continue
+            step_no = entry.get("step", "?")
+            act = entry.get("action") or ""
+            ok_val = entry.get("ok")
+            dur = entry.get("duration_ms")
+            started_step = entry.get("started_at") or ""
+            flags = [f"ok={ok_val}"]
+            if entry.get("needs_approval"):
+                flags.append("needs_approval")
+            if dur is not None:
+                flags.append(f"{dur}ms")
+            if started_step:
+                flags.append(str(started_step))
+            planner_p = entry.get("planner_provider") or ""
+            planner_m = entry.get("planner_model") or ""
+            planner_txt = f" | planner={planner_p}/{planner_m}" if planner_p else ""
+            lines.append(f"- **step {step_no}** `{act}` ({', '.join(flags)}){planner_txt}")
+            if entry.get("reason"):
+                lines.append(f"  - 이유: {str(entry.get('reason')).replace(chr(10), ' ')[:300]}")
+            if entry.get("verify") or entry.get("detail"):
+                v_txt = str(entry.get("verify") or "").strip()
+                d_txt = str(entry.get("detail") or "").replace("\n", " ").strip()[:240]
+                if v_txt and d_txt and v_txt != d_txt:
+                    lines.append(f"  - 검증: {v_txt} ({d_txt})")
+                else:
+                    lines.append(f"  - 검증: {v_txt or d_txt}")
+            if entry.get("screenshot_path"):
+                lines.append(f"  - 스크린샷: `{entry.get('screenshot_path')}`")
 
     lines.extend(["", "## 도구 호출 / 동작", ""])
     tool_calls = doc.get("tool_calls") or []
@@ -896,3 +1156,4 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
     if doc.get("prompt"):
         lines.extend(["## 요청 원문", "", "```text", str(doc.get("prompt")), "```", ""])
     return "\n".join(lines).rstrip() + "\n"
+

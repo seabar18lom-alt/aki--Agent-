@@ -683,3 +683,70 @@ class Brain:
                 used_fallback=True,
                 routing_reason="unexpected_error",
             )
+
+    def complete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        prefer_api: bool = True,
+        reason_prefix: str = "agent_loop",
+    ) -> BrainReply:
+        """멀티스텝 계획 등 구조화 호출용: 대화 메모리를 오염시키지 않고 LLM 1회를 실행한다.
+
+        `prefer_api=True`이면 Gemini 등 설정된 외부 API를 우선 호출하고,
+        503·할당량 초과(429)·네트워크/타임아웃·비용 상한·API 키 누락 시
+        로컬 Ollama로 자동 폴백한다. 민감 정보 패턴이 감지되면 외부 API로 전송하지 않고
+        로컬 Ollama를 사용한다.
+        """
+        fb = self._fallback_cfg()
+        fb_enabled = bool(fb.get("enabled", False))
+        sensitive = self._messages_contain_sensitive(messages)
+
+        if prefer_api and fb_enabled and not sensitive:
+            can, why = self._api_precheck(fb)
+            if can:
+                _, _, est_cost = self._estimate_api_cost(messages, fb)
+                if self.cost_tracker.can_spend(est_cost):
+                    try:
+                        return self._call_fallback_api(
+                            messages,
+                            escalated=True,
+                            reason=f"{reason_prefix}:gemini",
+                        )
+                    except Exception as api_exc:
+                        logger.warning(
+                            "[에이전트 루프] 외부 API 호출 실패 → 로컬 Ollama로 자동 폴백합니다: %s",
+                            api_exc,
+                        )
+                        try:
+                            reply = self._call_ollama(messages)
+                            reply.used_fallback = True
+                            reply.routing_reason = f"{reason_prefix}:api_failed_ollama_fallback"
+                            return reply
+                        except Exception as ollama_exc:
+                            raise BrainError(
+                                f"외부 API와 로컬 Ollama 모두 응답하지 못했어요. "
+                                f"외부 API: {api_exc} / Ollama: {ollama_exc}"
+                            ) from ollama_exc
+                logger.info("[에이전트 루프] 일일 API 비용 상한 초과 → 로컬 Ollama 폴백")
+                reply = self._call_ollama(messages)
+                reply.used_fallback = True
+                reply.routing_reason = f"{reason_prefix}:cost_limit_ollama_fallback"
+                return reply
+            logger.info("[에이전트 루프] 외부 API 사용 불가(%s) → 로컬 Ollama 사용", why)
+            reply = self._call_ollama(messages)
+            reply.used_fallback = True
+            reply.routing_reason = f"{reason_prefix}:api_unavailable_ollama_fallback({why})"
+            return reply
+
+        if prefer_api and sensitive:
+            logger.warning("[보안] 에이전트 루프 프롬프트에서 민감 정보 감지 → 외부 API 차단, 로컬 Ollama 유지")
+            reply = self._call_ollama(messages)
+            reply.used_fallback = False
+            reply.routing_reason = f"{reason_prefix}:sensitive_guard_local"
+            return reply
+
+        reply = self._call_ollama(messages)
+        reply.routing_reason = f"{reason_prefix}:local"
+        return reply
+

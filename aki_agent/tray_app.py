@@ -570,12 +570,16 @@ class TrayController:
         if self.job_watcher is None and (bool(jobs_cfg.get("enabled", False)) or bool(api_cfg.get("enabled", False))):
             from aki_agent.remote_task import RemoteTaskRunner
 
+            sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
+            loop_cfg = self.cfg.raw.get("agent_loop") if isinstance(self.cfg.raw, dict) else None
             task_runner = RemoteTaskRunner(
                 self._brain_factory(self.cfg),
                 progress=self.progress,
                 max_prompt_chars=int(jobs_cfg.get("max_prompt_chars", 8000) or 8000),
+                agent_loop_cfg=loop_cfg,
+                base_dir=self.base_dir,
+                screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
             )
-            sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
             self.job_watcher = JobWatcher(
                 jobs_cfg,
                 base_dir=self.base_dir,

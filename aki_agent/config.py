@@ -98,6 +98,10 @@ class AgentConfig:
     def remote_api(self) -> dict[str, Any]:
         return self.raw.get("remote_api", {})
 
+    @property
+    def agent_loop(self) -> dict[str, Any]:
+        return self.raw.get("agent_loop", {})
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 

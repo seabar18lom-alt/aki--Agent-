@@ -933,6 +933,8 @@ class JobWatcher:
     def _copy_result_artifacts(self, request_id: str, result: dict[str, Any]) -> None:
         """작업 결과가 만든 스크린샷을 results/로 복사하고 artifacts/artifact_warnings를 남긴다(실패해도 작업은 유지)."""
         try:
+            if isinstance(result, dict) and result.pop("_artifacts_copied", False):
+                return
             paths = collect_result_screenshot_paths(result)
             if not paths:
                 return
@@ -976,13 +978,19 @@ class JobWatcher:
                 f"작업 본문이 너무 깁니다({len(prompt)}자). 최대 {self.max_prompt_chars}자까지 처리할 수 있어요.",
                 source,
             )
-        task = {
+        task: dict[str, Any] = {
             "request_id": request_id,
             "prompt": prompt,
             "title": title,
             "source": source,
             "filename": str(payload.get("source_file") or ""),
+            "results_dir": str(self.results_dir),
+            "screenshot_dir": str(self.screenshot_dir),
         }
+        if payload.get("mode") not in (None, ""):
+            task["mode"] = str(payload.get("mode"))
+        if payload.get("max_steps") not in (None, ""):
+            task["max_steps"] = payload.get("max_steps")
         if hasattr(self.task_runner, "run"):
             result = self.task_runner.run(task)
         elif callable(self.task_runner):
@@ -991,7 +999,7 @@ class JobWatcher:
             raise JobWatcherError("자유 작업 실행기가 run() 또는 호출 가능한 객체가 아닙니다.")
         if not isinstance(result, dict):
             raise JobWatcherError("자유 작업 실행기가 올바른 결과(dict)를 반환하지 않았습니다.")
-        # v0.9.1: 작업이 만든 스크린샷을 results/로 자동 복사(실패해도 작업 결과는 유지)
+        # v0.9.1 / v1.0.0: 작업이 만든 스크린샷을 results/로 자동 복사(이미 복사했으면 중복 방지)
         self._copy_result_artifacts(request_id, result)
         return result
 
@@ -1075,6 +1083,11 @@ class JobWatcher:
         """자유 작업·원격 업데이트 결과를 results/에 구조화 JSON과 사람이 읽는 Markdown으로 원자 기록한다."""
         self.ensure_dirs()
         ok = res.status == "done"
+        raw_status = str(task_result.get("status") or "").strip().lower()
+        if raw_status == "needs_approval":
+            doc_status = "needs_approval"
+        else:
+            doc_status = "ok" if ok else "failed"
         raw_response = task_result.get("response", "")
         if not isinstance(raw_response, str):
             try:
@@ -1089,7 +1102,7 @@ class JobWatcher:
         doc: dict[str, Any] = {
             "request_id": res.request_id,
             "action": res.action or "agent.task",
-            "status": "ok" if ok else "failed",
+            "status": doc_status,
             "source": source,
             "title": task_result.get("title", ""),
             "started_at": task_result.get("started_at") or res.started_at,
@@ -1105,12 +1118,27 @@ class JobWatcher:
             "approval_action_id": task_result.get("approval_action_id", ""),
             "response": raw_response,
             "stdout": raw_stdout,
-            "error_code": "" if ok else (task_result.get("error_code") or res.error_code or "task_failed"),
+            "error_code": (
+                task_result.get("error_code", "")
+                if doc_status == "needs_approval"
+                else ("" if ok else (task_result.get("error_code") or res.error_code or "task_failed"))
+            ),
             "error": "" if ok else (task_result.get("error") or res.error or "원격 자유 작업 처리에 실패했습니다."),
             "prompt": task_result.get("prompt", ""),
             "artifacts": list(task_result.get("artifacts") or []),
             "artifact_warnings": list(task_result.get("artifact_warnings") or []),
         }
+        # v1.0.0: 멀티스텝 에이전트 루프 단계별 로그(step 1..N) 및 메타 필드
+        for key in (
+            "mode",
+            "max_steps",
+            "steps_executed",
+            "stop_reason",
+            "trace",
+            "screenshots",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
         # v0.9.1: 원격 업데이트(agent.update) 결과 필드
         for key in (
             "updated",
@@ -1263,7 +1291,8 @@ class JobWatcher:
         try:
             if action == "agent.task":
                 result_dict = self._handle_agent_task(request_id, payload, source)
-                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                status_val = str(result_dict.get("status") or "").strip().lower()
+                ok = status_val in ("ok", "needs_approval")
                 if ok:
                     self.store.mark(request_id, "done", action)
                     res = JobResult(

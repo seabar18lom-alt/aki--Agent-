@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "0.9.1",
+  "version": "1.0.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -256,6 +256,11 @@
     "frame_max_age_sec": 30,
     "max_text_chars": 1500,
     "note": "Windows Skydive 로컬 MCP(127.0.0.1:8766) PC 제어. 토큰은 %LOCALAPPDATA%\\GUI-Owl-MCP\\hermes-token.txt에서 런타임에만 읽고 절대 저장·로그하지 않는다. approval_mode=direct는 하연님이 2026-12-28 '그럴 목적으로 시키는 거'라고 승인한 UI 조작 모드(결제·삭제·로그인 등 민감 조작은 approval 큐로 보냄). approval_mode=approval이면 모든 mouse/keyboard가 승인 대기한다."
+  },
+  "agent_loop": {
+    "enabled": true,
+    "max_steps": 8,
+    "note": "v1.0.0 선택형 설정: 복합 PC/브라우저 명령 또는 payload.mode='multi_step'을 observe→plan→act→verify 루프로 실행합니다. max_steps는 기본 8(최대 상한 15)이며, 결제·송금·비밀번호·로그인·계정 삭제·파일 삭제는 자동 실행하지 않고 needs_approval로 안전 중단합니다. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
   },
   "progress": {
     "enabled": true,
