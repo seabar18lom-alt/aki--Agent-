@@ -567,9 +567,19 @@ def clear_update_pending(target_dir: Path) -> None:
 
 
 def resolve_launcher_for_handover(target_dir: Path) -> Path | None:
-    """자동 업데이트 핸드오버에 복사해 쓸 영구 런처(AkiAgentLauncher.exe)를 찾는다(삭제·이동하지 않음)."""
+    """자동 업데이트 핸드오버에 복사해 쓸 새 런처를 찾는다(삭제·이동하지 않음).
+
+    v0.8.0: **스테이징된 새 버전의 `dist/AkiAgentLauncher.exe`를 우선** 쓰는다.
+    (기존 설치 폴더의 런처가 v0.7.3처럼 `--apply-pending-and-relaunch` 플래그를 모르거나
+     파일이 사라졌어도 자동 핸드오버가 동작하게 하기 위함)
+    """
     root = Path(target_dir).resolve()
-    for candidate in (root.joinpath(*LAUNCHER_EXE_REL), root / "AkiAgentLauncher.exe"):
+    candidates = (
+        root / UPDATE_STAGING_DIR / "dist" / "AkiAgentLauncher.exe",
+        root.joinpath(*LAUNCHER_EXE_REL),
+        root / "AkiAgentLauncher.exe",
+    )
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
@@ -586,7 +596,7 @@ def spawn_update_handover(
 ) -> dict[str, Any]:
     """v0.8.0: 임시 폴더로 업데이터(런처) 사본을 복사해 detached로 띄운다.
 
-    - 사본: `%TEMP%\\aki_updater_<pid>_<ts>\\AkiAgentUpdater.exe`
+    - 사본: `%TEMP%\\aki_updater_<pid>_<ts>\\AkiAgentUpdater.exe` (소스: 스테이징된 새 런처 우선 → 설치 폴더 런처)
     - 인자: `--apply-pending-and-relaunch <app_dir> --wait-pid <pid>`
     - 부모 앱은 곧 종료되고, 사본이 PID 종료 대기 → 스테이징 적용 → `dist\\AkiAgent.exe` 재실행을 한다.
     - 영구 `dist\\AkiAgentLauncher.exe`는 복사 원본으로만 읽고 삭제·이동·교체하지 않는다.

@@ -33,7 +33,7 @@
 ## 3) 자동 업데이트 핸드오버 — 영구 런처 보존 (`updater.py` + `aki_bootstrap.py` + `tray_app.py`)
 - 앱에서 업데이트를 적용하면:
   1. `.update_staging`에 다운로드·SHA-256 검증·압축 해제 후 `.update_pending.json` 예약(진행률 표시).
-  2. `dist\AkiAgentLauncher.exe`를 `%TEMP%\aki_updater_<pid>_<시각>\AkiAgentUpdater.exe`로 **복사**해 `--apply-pending-and-relaunch <app_dir> --wait-pid <pid>` 인자로 detached 실행(`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`).
+  2. `.update_staging`의 새 버전에 들어 있는 `dist\AkiAgentLauncher.exe`(새 플래그 지원)를 우선 소스로, 없으면 설치 폴더의 런처를 `%TEMP%\aki_updater_<pid>_<시각>\AkiAgentUpdater.exe`로 **복사**해 `--apply-pending-and-relaunch <app_dir> --wait-pid <pid>` 인자로 detached 실행(`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`). → 기존 설치 런처가 v0.7.3처럼 새 플래그를 모르거나 파일이 사라졌어도 v0.7.3 → v0.8.0 자동 업데이트가 동작합니다.
   3. 본 앱은 "앱을 종료하고 업데이트합니다. 자동으로 다시 켜집니다."를 띄우고 1.8초 뒤 정상 종료.
   4. 임시 업데이터가 본 앱 PID 종료를 최대 30초 대기 → `.update_staging`을 설치 폴더에 안전 교체(실패 시 백업 롤백, 파일 잠금 재시도) → `dist\AkiAgentLauncher.exe`는 **삭제·이동·교체하지 않고 그대로 둠** → `dist\AkiAgent.exe`를 새 버전으로 자동 재실행.
   5. 적용에 실패하면 원래 버전으로 롤백하고 `.update_last_error.json`을 남겨 다음 앱 시작 때 트레이 알림으로 알립니다. 손상된 예약본은 정리합니다.

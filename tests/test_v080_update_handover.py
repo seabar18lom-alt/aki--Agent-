@@ -114,6 +114,20 @@ class TestSpawnHandover(unittest.TestCase):
             self.assertTrue((app / "dist" / "AkiAgentLauncher.exe").is_file())
             self.assertEqual((app / "dist" / "AkiAgentLauncher.exe").read_bytes(), b"OLD-LAUNCHER-EXE")
 
+    def test_spawn_prefers_staged_new_launcher_over_old_installed(self):
+        """기존 설치 런처가 v0.7.3(새 플래그 미지원)이어도 스테이징된 새 런처로 핸드오버한다."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = _make_app(root)
+            _stage_pending(app, "0.8.0")  # .update_staging/dist/AkiAgentLauncher.exe (NEW)
+            tmp = root / "temp"
+            calls = []
+            res = spawn_update_handover(app, 777, temp_dir=tmp, popen_fn=lambda a, **k: calls.append(a))
+            self.assertTrue(res["spawned"])
+            self.assertEqual(Path(res["temp_exe"]).read_bytes(), b"NEW-LAUNCHER-EXE")
+            # 기존 영구 런처는 건드리지 않음
+            self.assertEqual((app / "dist" / "AkiAgentLauncher.exe").read_bytes(), b"OLD-LAUNCHER-EXE")
+
     def test_spawn_missing_launcher_returns_error_without_raising(self):
         with tempfile.TemporaryDirectory() as td:
             app = _make_app(Path(td))
@@ -193,6 +207,8 @@ class TestPerformUpdateWithHandoverAndProgress(unittest.TestCase):
             args, kwargs = calls[0]
             self.assertEqual(args[args.index(WAIT_PID_FLAG) + 1], "5555")
             self.assertTrue(Path(args[0]).is_file())
+            # 임시 업데이터는 스테이징된 새 런처(플래그 지원)를 복사한 것
+            self.assertEqual(Path(args[0]).read_bytes(), b"NEW-LAUNCHER-EXE")
             # 스테이징·예약 파일 준비
             self.assertTrue((app / ".update_staging" / "aki_agent" / "__init__.py").is_file())
             pending = json.loads((app / ".update_pending.json").read_text(encoding="utf-8"))
