@@ -421,6 +421,67 @@ def parse_plan_json(raw_text: str) -> tuple[dict[str, Any] | None, str]:
 
 
 # ---------------------------------------------------------------------------
+# v1.0.1: Skydive 프레임 동기화 오류 감지 및 반복 루프 경고 헬퍼
+# ---------------------------------------------------------------------------
+
+_WINDOW_CHANGE_ACTIONS: frozenset[str] = frozenset({"open_app", "open_url", "focus_window"})
+
+_STALE_SCREENSHOT_ERR_RE = re.compile(
+    r"(?:no\s+previous\s+screenshot|foreground\s+window\s+changed)",
+    re.IGNORECASE,
+)
+
+
+def is_stale_screenshot_error(text: Any) -> bool:
+    """Skydive 응답에 'No previous screenshot' 또는 'Foreground window changed'가 있는지 판별한다."""
+    return bool(_STALE_SCREENSHOT_ERR_RE.search(str(text or "")))
+
+
+def _action_signature(action: str, args: dict[str, Any] | None) -> str:
+    act = str(action or "").strip().lower()
+    clean_args = args if isinstance(args, dict) else {}
+    try:
+        args_json = json.dumps(clean_args, ensure_ascii=False, sort_keys=True)
+    except Exception:
+        args_json = str(clean_args)
+    return f"{act}:{args_json}"
+
+
+def detect_repeat_action_warning(history: list[dict[str, Any]]) -> str:
+    """직전 2단계 이상 연속으로 동일한 action+args가 반복되면 플래너 강제 경고 문구를 만든다."""
+    if len(history) < 2:
+        return ""
+    last = history[-1]
+    last_act = str(last.get("action") or "").strip().lower()
+    if not last_act or last_act in ("done", "abort", "safety_guard", "observe", "plan", "invalid_json"):
+        return ""
+    last_args = last.get("args") if isinstance(last.get("args"), dict) else {}
+    sig = _action_signature(last_act, last_args)
+    streak = 0
+    for item in reversed(history):
+        if _action_signature(str(item.get("action") or ""), item.get("args")) == sig:
+            streak += 1
+        else:
+            break
+    if streak < 2:
+        return ""
+    try:
+        args_preview = _truncate(_redact(json.dumps(last_args, ensure_ascii=False)), 100)
+    except Exception:
+        args_preview = _truncate(_redact(str(last_args)), 100)
+    if last_act == "type":
+        return (
+            f"직전 {streak}단계 연속으로 동일한 텍스트 입력(type {args_preview})을 반복했습니다. "
+            "이미 입력함! 같은 텍스트를 다시 입력하지 말고 즉시 hotkey({\"keys\": [\"ENTER\"]}), "
+            "클릭, open_url, screenshot 등 다음 행동을 선택하세요."
+        )
+    return (
+        f"직전 {streak}단계 연속으로 동일한 행동({last_act} {args_preview})을 반복했습니다. "
+        "같은 행동을 반복하지 말고 Enter(hotkey)/클릭/open_url/screenshot 등 다음 행동을 선택하세요."
+    )
+
+
+# ---------------------------------------------------------------------------
 # 플래너 시스템 프롬프트
 # ---------------------------------------------------------------------------
 
@@ -442,6 +503,11 @@ JSON 바깥에 어떤 설명, 인사, 마크다운 코드펜스도 붙이지 마
 - screenshot: {"monitor": 1} — 현재 화면 캡처 (결과 폴더/구글드라이브 저장이 필요하면 완료 전 반드시 실행)
 - done: {"summary": "완료 요약(한국어)"} — 목표 달성 완료
 - abort: {"summary": "중단 사유(한국어)"} — 진행 불가 시 안전 중단
+
+효율 실행 힌트:
+- YouTube 등 웹 검색이 목표라면 검색창을 찾아 입력하기보다 `open_url`로 `https://www.youtube.com/results?search_query=<검색어>` (또는 구글 `https://www.google.com/search?q=<검색어>`)로 바로 이동하세요.
+- `type`으로 검색어나 입력을 보낸 뒤에는 같은 텍스트를 반복 입력하지 말고 `press_enter: true`를 쓰거나 다음 단계에서 반드시 `hotkey({"keys": ["ENTER"]})` 또는 클릭을 수행하세요.
+- 동일한 action+args를 반복하지 말고, 목표 화면이 준비되면 `screenshot` 후 `done`으로 마무리하세요.
 
 안전 규칙(절대 위반 금지):
 - 결제·송금·이체·구매, 비밀번호·로그인·인증번호, 계정 삭제·회원 탈퇴, 파일/폴더 삭제·포맷, cmd/powershell 실행은 절대 시도하지 말고 즉시 abort하세요.
@@ -492,15 +558,29 @@ class AgentLoop:
         raw = getattr(client_cfg, "screenshot_dir", None) if client_cfg is not None else None
         return resolve_screenshot_dir(raw, self.base_dir)
 
+    def _sync_skydive_frame(self, *, monitor: int | None = None) -> str:
+        """Skydive 서버의 'previous screenshot' 상태를 fresh screenshot 1회로 동기화한다.
+
+        중간 상태 동기화용 캡처이므로 results/ 자동 복사 목록에는 넣지 않는다.
+        """
+        if self.client is None or not hasattr(self.client, "screenshot"):
+            return ""
+        try:
+            frame = self.client.screenshot(monitor=monitor)
+            return str(getattr(frame, "image_path", "") or "")
+        except Exception as exc:
+            logger.debug("[AgentLoop] Skydive 프레임 동기화 스크린샷 생략: %s", exc)
+            return ""
+
     def _try_best_effort_screenshot(self) -> str:
-        """안전 중단 시 가능하면 현재 화면 스크린샷을 남긴다(실패해도 예외 전파 안 함)."""
+        """안전 중단·오류·max_steps 종료 시 가능하면 현재 화면 스크린샷을 남긴다(실패해도 예외 전파 안 함)."""
         if self.client is None or not hasattr(self.client, "screenshot"):
             return ""
         try:
             frame = self.client.screenshot()
             return str(getattr(frame, "image_path", "") or "")
         except Exception as exc:
-            logger.debug("[AgentLoop] 안전 중단 스크린샷 생략: %s", exc)
+            logger.debug("[AgentLoop] 종료/안전 중단 스크린샷 생략: %s", exc)
             return ""
 
     def _enqueue_approval(self, reason_code: str, desc: str, payload: dict[str, Any]) -> str:
@@ -643,15 +723,25 @@ class AgentLoop:
             st = item.get("step")
             act = item.get("action")
             ok = item.get("ok")
+            raw_args = item.get("args")
+            args_part = ""
+            if isinstance(raw_args, dict) and raw_args:
+                try:
+                    args_part = " " + _truncate(_redact(json.dumps(raw_args, ensure_ascii=False)), 80)
+                except Exception:
+                    args_part = ""
             rsn = _truncate(str(item.get("reason") or ""), 80)
             vrf = _truncate(str(item.get("verify") or item.get("detail") or ""), 120)
-            history_lines.append(f"- step {st}: {act} (ok={ok}) | 이유={rsn} | 결과={vrf}")
+            history_lines.append(f"- step {st}: {act}{args_part} (ok={ok}) | 이유={rsn} | 결과={vrf}")
         history_block = "\n".join(history_lines) if history_lines else "(아직 실행한 단계 없음)"
+
+        repeat_warning = detect_repeat_action_warning(history)
+        warning_block = f"\n\n[반복 경고]\n{repeat_warning}" if repeat_warning else ""
 
         user_prompt = (
             f"[목표]\n{_truncate(_redact(goal), 800)}\n\n"
             f"[진행 단계]\n현재 step {step_num} / 최대 {max_steps}\n\n"
-            f"[이전 실행 로그]\n{history_block}\n\n"
+            f"[이전 실행 로그]\n{history_block}{warning_block}\n\n"
             f"[현재 화면 관찰]\n{observation.get('summary', '(없음)')}\n\n"
             "다음 행동 1개를 순수 JSON으로만 출력하세요."
         )
@@ -754,8 +844,44 @@ class AgentLoop:
         args: dict[str, Any],
         reason: str,
     ) -> dict[str, Any]:
-        """단일 행동을 Skydive로 실행하고 결과를 검증한다."""
+        """단일 행동을 Skydive로 실행하고 결과를 검증한다.
+
+        v1.0.1:
+        - 'No previous screenshot' / 'Foreground window changed' 오류가 나면 즉시 fresh screenshot 1회를
+          촬영하고 같은 행동을 최대 1회 자동 재시도한다.
+        - open_app / open_url / focus_window 성공 직후에는 fresh screenshot 1회로 Skydive의
+          previous screenshot 상태를 갱신한다(중간 동기화 캡처는 results/에 복사하지 않는다).
+        """
         act = str(action or "").strip().lower()
+        outcome = self._execute_action_once(act, args, reason)
+
+        if act in _CONTROL_ACTIONS and self.client is not None:
+            if not outcome.get("ok") and is_stale_screenshot_error(outcome.get("detail", "")):
+                logger.info(
+                    "[AgentLoop] Skydive 프레임 불일치 감지(%s) → fresh screenshot 후 1회 자동 재시도",
+                    act,
+                )
+                self._sync_skydive_frame()
+                outcome = self._execute_action_once(act, args, reason)
+                outcome["retried_after_screenshot"] = True
+                prev_verify = str(outcome.get("verify") or "").strip()
+                suffix = "fresh screenshot 후 1회 자동 재시도"
+                outcome["verify"] = f"{prev_verify} ({suffix})" if prev_verify else suffix
+
+            if outcome.get("ok") and act in _WINDOW_CHANGE_ACTIONS:
+                self._sync_skydive_frame()
+            # 제어 단계의 중간 동기화 이미지는 results/ 과다 복사를 막기 위해 노출하지 않는다.
+            outcome["screenshots"] = []
+
+        return outcome
+
+    def _execute_action_once(
+        self,
+        act: str,
+        args: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any]:
+        """단일 행동을 Skydive로 1회 실행한다."""
         saved_screenshots: list[str] = []
 
         if act == "done":
@@ -1192,6 +1318,10 @@ class AgentLoop:
                 approval_action_id=action_id,
             )
 
+        # v1.0.1: 루프 시작 시 fresh screenshot 1회로 Skydive previous screenshot 상태 동기화
+        # (중간 동기화 캡처이므로 results/ 복사 목록에는 넣지 않는다)
+        self._sync_skydive_frame()
+
         # 메인 루프: step 1 .. effective_max_steps
         for step_num in range(1, effective_max_steps + 1):
             step_started_iso = _utc_now()
@@ -1238,6 +1368,8 @@ class AgentLoop:
                 plan_obj, plan_meta = self.plan(goal_clean, step_num, effective_max_steps, observation, trace)
             except (BrainError, Exception) as exc:
                 err_msg = str(exc) or "멀티스텝 계획(LLM) 호출에 실패했어요."
+                err_shot = self._try_best_effort_screenshot()
+                _remember_shot(err_shot)
                 dur_ms = max(0, int(round((self._clock() - step_t0) * 1000)))
                 trace.append(
                     {
@@ -1255,7 +1387,7 @@ class AgentLoop:
                         "needs_approval": False,
                         "detail": err_msg,
                         "verify": "LLM 호출 실패로 안전 중단",
-                        "screenshot_path": "",
+                        "screenshot_path": err_shot,
                     }
                 )
                 return _finalize(
@@ -1279,6 +1411,8 @@ class AgentLoop:
 
             if plan_obj is None:
                 parse_err = str(plan_meta.get("parse_error") or "올바른 JSON 계획이 아닙니다.")
+                err_shot = self._try_best_effort_screenshot()
+                _remember_shot(err_shot)
                 dur_ms = max(0, int(round((self._clock() - step_t0) * 1000)))
                 fail_msg = (
                     f"단계 {step_num}에서 플래너 JSON 응답을 해석하지 못해(1회 재시도 포함) 안전하게 중단했어요: {parse_err}"
@@ -1300,7 +1434,7 @@ class AgentLoop:
                         "needs_approval": False,
                         "detail": f"{parse_err} | raw={plan_meta.get('raw_preview', '')}",
                         "verify": "깨진 JSON 1회 재시도 후 안전 중단",
-                        "screenshot_path": "",
+                        "screenshot_path": err_shot,
                     }
                 )
                 return _finalize(
@@ -1392,25 +1526,26 @@ class AgentLoop:
             step_detail = str(outcome.get("detail") or "")
             step_verify = str(outcome.get("verify") or "")
 
-            trace.append(
-                {
-                    "step": step_num,
-                    "started_at": step_started_iso,
-                    "finished_at": _utc_now(),
-                    "duration_ms": dur_ms,
-                    "action": action,
-                    "args": _redact_obj(args),
-                    "reason": _redact(reason),
-                    "planner_provider": last_provider,
-                    "planner_model": last_model,
-                    "used_fallback": bool(plan_meta.get("used_fallback", False)),
-                    "ok": step_ok,
-                    "needs_approval": False,
-                    "detail": _redact(step_detail),
-                    "verify": _redact(step_verify),
-                    "screenshot_path": step_shots[0] if step_shots else "",
-                }
-            )
+            trace_entry: dict[str, Any] = {
+                "step": step_num,
+                "started_at": step_started_iso,
+                "finished_at": _utc_now(),
+                "duration_ms": dur_ms,
+                "action": action,
+                "args": _redact_obj(args),
+                "reason": _redact(reason),
+                "planner_provider": last_provider,
+                "planner_model": last_model,
+                "used_fallback": bool(plan_meta.get("used_fallback", False)),
+                "ok": step_ok,
+                "needs_approval": False,
+                "detail": _redact(step_detail),
+                "verify": _redact(step_verify),
+                "screenshot_path": step_shots[0] if step_shots else "",
+            }
+            if outcome.get("retried_after_screenshot"):
+                trace_entry["retried_after_screenshot"] = True
+            trace.append(trace_entry)
             tc_entry: dict[str, Any] = {
                 "tool": "skydive_loop",
                 "step": step_num,
@@ -1431,6 +1566,11 @@ class AgentLoop:
                     response=step_detail or "멀티스텝 작업을 완료했어요.",
                 )
             if terminal == "abort":
+                err_shot = self._try_best_effort_screenshot()
+                if err_shot:
+                    _remember_shot(err_shot)
+                    if not trace_entry["screenshot_path"]:
+                        trace_entry["screenshot_path"] = err_shot
                 return _finalize(
                     status="failed",
                     stop_reason="abort",
@@ -1447,12 +1587,18 @@ class AgentLoop:
                     error=step_detail,
                 )
 
-        # 최대 단계 도달
-        limit_msg = f"최대 단계 수({effective_max_steps}단계)에 도달해 작업을 안전하게 중단했어요."
+        # 최대 단계 도달 — 종료 시점 현재 화면 스크린샷 1장 저장·results/ 복사
+        final_shot = self._try_best_effort_screenshot()
+        if final_shot:
+            _remember_shot(final_shot)
+        limit_msg = (
+            f"최대 단계 수({effective_max_steps}단계)에 도달해 작업을 안전하게 중단했어요."
+            + (f"\n종료 화면 캡처 저장: {final_shot}" if final_shot else "")
+        )
         return _finalize(
             status="failed",
             stop_reason="max_steps_exceeded",
             response=limit_msg,
             error_code="max_steps_exceeded",
-            error=limit_msg,
+            error=f"최대 단계 수({effective_max_steps}단계)에 도달해 작업을 안전하게 중단했어요.",
         )

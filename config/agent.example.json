@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
