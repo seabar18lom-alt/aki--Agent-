@@ -456,6 +456,8 @@ class TrayController:
         self.last_audio_path: Path | None = None
         self.job_watcher: JobWatcher | None = job_watcher
         self.remote_api: RemoteAPIServer | None = remote_api
+        # v0.9.1: 원격 agent.update가 업데이트 핸드오버를 띄운 뒤 앱을 종료시키는 훅(트레이 메인에서 연결)
+        self.remote_restart_hook: Callable[[str], Any] | None = None
         self.wake_listener: WakeWordListener | None = None
         self.last_wake_status: str = "음성 호출 대기"
         # v0.7.2: 보이스 폴백 1회 안내·서버 첫 음성 지연 기동 상태
@@ -551,6 +553,15 @@ class TrayController:
             "audio_file": audio_file,
         }
 
+    def _remote_update_restart_handler(self, message: str) -> None:
+        """v0.9.1: 원격 agent.update가 임시 업데이터를 띄운 뒤 트레이 앱을 조용히 종료하도록 알린다."""
+        hook = self.remote_restart_hook
+        if callable(hook):
+            try:
+                hook(str(message or ""))
+            except Exception:
+                pass
+
     def start_remote_services(self) -> dict[str, bool]:
         started = {"job_watcher": False, "remote_api": False}
         jobs_cfg = self.cfg.remote_jobs if isinstance(self.cfg.remote_jobs, dict) else {}
@@ -564,6 +575,7 @@ class TrayController:
                 progress=self.progress,
                 max_prompt_chars=int(jobs_cfg.get("max_prompt_chars", 8000) or 8000),
             )
+            sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
             self.job_watcher = JobWatcher(
                 jobs_cfg,
                 base_dir=self.base_dir,
@@ -571,6 +583,9 @@ class TrayController:
                 say_handler=self._remote_say,
                 task_runner=task_runner,
                 progress=self.progress,
+                screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+                updater_cfg=dict(self.cfg.updater or {}),
+                restart_handler=self._remote_update_restart_handler,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1228,6 +1243,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         controller.shutdown()
         tray.hide()
         app.quit()
+
+    # v0.9.1: 원격 agent.update가 핸드오버를 띄우면 알림을 잠깐 보여 준 뒤 앱을 조용히 종료한다.
+    controller.remote_restart_hook = lambda msg: bridge.update_done.emit(True, msg, True)
 
     def _on_progress_signal(snap: ProgressSnapshot):
         # 임의의 워커 스레드에서 불릴 수 있으므로 Qt 시그널로 메인 스레드에 넘긴다.

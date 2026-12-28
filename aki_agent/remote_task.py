@@ -1,4 +1,4 @@
-"""aki-agent v0.9.0 원격 자유 작업(agent.task / inbox/*.md) 처리 모듈.
+"""aki-agent v0.9.1 원격 자유 작업(agent.task / inbox/*.md) · 결과·스크린샷 자동 복사 모듈.
 
 무엇
 - Google Drive 동기화 우체통(`04_원격-작업-요청/inbox`)에 올라온 자유 형식 요청을
@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from aki_agent.brain import SENSITIVE_PATTERNS
 from aki_agent.skydive import build_skydive_handler
@@ -41,6 +43,33 @@ logger = logging.getLogger("aki_agent.remote_task")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 DEFAULT_MAX_PROMPT_CHARS = 8000
 REDACTED = "[REDACTED]"
+
+# v0.9.1: 원격 작업이 만든 스크린샷을 results/로 자동 복사할 때의 안전 한도
+SCREENSHOT_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+DEFAULT_MAX_ARTIFACT_BYTES = 25 * 1024 * 1024  # 25 MB
+DEFAULT_SCREENSHOT_DIR = "outputs/skydive"
+
+_LABELED_SCREENSHOT_RE = re.compile(r"(?:화면\s*캡처\s*저장|결과\s*화면\s*저장)\s*[:：]\s*(.+)")
+_QUOTED_IMAGE_PATH_RE = re.compile(r"[\"']([^\"'\r\n]+?\.(?:jpe?g|png|webp))[\"']", re.IGNORECASE)
+_IMAGE_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp)(?:$|[?#])", re.IGNORECASE)
+_MARKDOWN_LINK_RE = re.compile(r"^\[[^\]]*\]\(([^)]+)\)$")
+_IMAGE_PATH_HINT_KEYS: frozenset[str] = frozenset(
+    {
+        "image",
+        "images",
+        "image_path",
+        "imagepath",
+        "screenshot",
+        "screenshot_path",
+        "screenshots",
+        "saved_images",
+        "saved_image",
+        "path",
+        "file",
+        "file_path",
+        "files",
+    }
+)
 
 # 자유 작업 payload에서 요청 본문으로 인정하는 키(우선순위 순).
 PROMPT_KEYS: tuple[str, ...] = ("prompt", "text", "task", "message", "request", "question", "내용", "요청")
@@ -73,6 +102,216 @@ def redact_sensitive_obj(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [redact_sensitive_obj(v) for v in obj]
     return obj
+
+
+# ---------------------------------------------------------------------------
+# v0.9.1: 스크린샷 결과 자동 복사(results/로 복사해 폰 Drive에서 바로 보기)
+# ---------------------------------------------------------------------------
+
+def _clean_path_token(raw: Any) -> str:
+    token = str(raw or "").strip().strip("`").strip()
+    token = token.rstrip(",;").strip()
+    m = _MARKDOWN_LINK_RE.match(token)
+    if m:
+        token = m.group(1).strip()
+    return token.strip().strip("\"'`").strip()
+
+
+def extract_screenshot_paths(value: Any) -> list[str]:
+    """문자열/딕셔너리/리스트에서 스크린샷 이미지 경로 후보를 추출한다.
+
+    - `화면 캡처 저장: <path>` / `결과 화면 저장: <path>` 라벨 줄
+    - 따옴표로 감싼 이미지 경로
+    - 경로 구분자(`/`, `\\`)가 있거나 image/screenshot 류 키 아래에 있는 `.jpg/.jpeg/.png/.webp` 문자열
+    실제 복사 허용 여부(스크린샷 폴더 안·이미지 확장자·크기 한도)는 `copy_screenshot_artifacts()`가 다시 검사한다.
+    """
+    found: list[str] = []
+
+    def _add(raw: Any) -> None:
+        path = _clean_path_token(raw)
+        if path and _IMAGE_EXT_RE.search(path) and path not in found:
+            found.append(path)
+
+    def _walk(obj: Any, key_hint: str = "") -> None:
+        if isinstance(obj, str):
+            for line in obj.splitlines():
+                m = _LABELED_SCREENSHOT_RE.search(line)
+                if m:
+                    _add(m.group(1))
+            for m in _QUOTED_IMAGE_PATH_RE.finditer(obj):
+                _add(m.group(1))
+            s = obj.strip()
+            if "\n" not in s and len(s) <= 600 and _IMAGE_EXT_RE.search(s):
+                if "/" in s or "\\" in s or key_hint.lower() in _IMAGE_PATH_HINT_KEYS:
+                    _add(s)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                _walk(v, str(k))
+        elif isinstance(obj, (list, tuple, set)):
+            for item in obj:
+                _walk(item, key_hint)
+
+    _walk(value)
+    return found
+
+
+def collect_result_screenshot_paths(result: Any) -> list[str]:
+    """작업 결과 딕셔너리(tool_calls·response·stdout 등)에서 스크린샷 경로 후보를 모은다.
+
+    요청 원문(prompt)과 이미 기록된 artifacts/artifact_warnings는 제외해 사용자 입력·중복 복사를 피한다.
+    """
+    if isinstance(result, dict):
+        scan: Any = {
+            k: v for k, v in result.items() if k not in ("prompt", "artifacts", "artifact_warnings")
+        }
+    else:
+        scan = result
+    return extract_screenshot_paths(scan)
+
+
+def resolve_screenshot_dir(screenshot_dir: str | Path | None = None, base_dir: str | Path | None = None) -> Path:
+    """설정된 `skydive.screenshot_dir`(상대 경로면 base_dir 기준)를 절대 경로로 푼다."""
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    raw = str(screenshot_dir or "").strip() or DEFAULT_SCREENSHOT_DIR
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = root / p
+    return p.resolve()
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        rel = os.path.relpath(str(child), str(parent))
+    except ValueError:
+        return False
+    if rel == ".":
+        return True
+    return not rel.startswith(".." + os.sep) and rel != ".." and not os.path.isabs(rel)
+
+
+def _safe_artifact_token(text: str, max_len: int = 40) -> str:
+    token = re.sub(r"[^A-Za-z0-9._-]+", "_", str(text or "")).strip("._-")
+    return token[:max_len] or "file"
+
+
+def copy_screenshot_artifacts(
+    paths: Iterable[str] | None,
+    *,
+    screenshot_dir: str | Path,
+    results_dir: str | Path,
+    request_id: str,
+    base_dir: str | Path | None = None,
+    max_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
+    now: Callable[[], datetime] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """스크린샷 이미지 파일들을 results/로 안전하게 복사한다.
+
+    - `screenshot_dir` 안의 `.jpg/.jpeg/.png/.webp` 파일만 허용(심볼릭 링크로 밖을 가리켜도 거부).
+    - `max_bytes`(기본 25 MB)보다 큰 파일은 복사하지 않고 경고를 남긴다.
+    - 복사 실패(권한·디스크 오류·원본 없음)는 예외를 던지지 않고 경고로 돌려줘 작업 전체를 깨지 않는다.
+    - 파일 이름은 `<request_id>_<UTC시각>_<원본이름>`으로 만들고, 이미 있으면 `_2`, `_3`을 붙여 덮어쓰지 않는다.
+
+    반환: (artifacts, warnings)
+    """
+    root = resolve_screenshot_dir(screenshot_dir, base_dir)
+    results = Path(results_dir)
+    artifacts: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    seen_sources: set[str] = set()
+    stamp_dt = now() if now is not None else datetime.now(timezone.utc)
+    stamp = stamp_dt.strftime("%Y%m%d-%H%M%S")
+    req_token = _safe_artifact_token(request_id or "task", 40)
+    try:
+        max_bytes_int = int(max_bytes)
+    except (TypeError, ValueError):
+        max_bytes_int = DEFAULT_MAX_ARTIFACT_BYTES
+
+    candidates: list[Path] = []
+    for raw in paths or []:
+        raw_str = _clean_path_token(raw)
+        if not raw_str:
+            continue
+        candidate = Path(raw_str).expanduser()
+        if not candidate.is_absolute():
+            options: list[Path] = []
+            if base_dir is not None:
+                options.append(Path(base_dir).resolve() / candidate)
+            options.append(root / candidate)
+            options.append(root / candidate.name)
+            candidate = next((o for o in options if o.exists()), options[0])
+        candidates.append(candidate)
+
+    try:
+        results.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return [], [f"결과 폴더(results)를 만들지 못해 캡처 파일을 복사하지 못했어요: {exc}"]
+
+    for candidate in candidates:
+        name_hint = candidate.name or str(candidate)
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        source_key = str(resolved)
+        if source_key in seen_sources:
+            continue
+        seen_sources.add(source_key)
+
+        if not _is_within(resolved, root):
+            warnings.append(f"스크린샷 폴더 밖의 파일이라 복사하지 않았어요: {name_hint}")
+            continue
+        if resolved.suffix.lower() not in SCREENSHOT_EXTENSIONS:
+            warnings.append(f"이미지(jpg·jpeg·png·webp) 파일이 아니어서 복사하지 않았어요: {name_hint}")
+            continue
+        if not resolved.is_file():
+            warnings.append(f"스크린샷 원본 파일을 찾을 수 없어요: {name_hint}")
+            continue
+        try:
+            size = resolved.stat().st_size
+        except OSError as exc:
+            warnings.append(f"스크린샷 파일 크기를 확인하지 못했어요({name_hint}): {exc}")
+            continue
+        if size <= 0:
+            warnings.append(f"빈 스크린샷 파일이라 복사하지 않았어요: {name_hint}")
+            continue
+        if size > max_bytes_int:
+            limit_mb = max_bytes_int / (1024 * 1024)
+            warnings.append(
+                f"스크린샷 파일이 너무 커서({size / (1024 * 1024):.1f} MB > {limit_mb:g} MB) 복사하지 않았어요: {name_hint}"
+            )
+            continue
+
+        dest_name = f"{req_token}_{stamp}_{_safe_artifact_token(resolved.name, 120)}"
+        dest = results / dest_name
+        counter = 2
+        while dest.exists():
+            dest = results / f"{Path(dest_name).stem}_{counter}{Path(dest_name).suffix}"
+            counter += 1
+        try:
+            shutil.copy2(resolved, dest)
+        except Exception as exc:
+            warnings.append(f"스크린샷 복사에 실패했어요({name_hint}): {exc}")
+            continue
+        copied_size = size
+        try:
+            copied_size = dest.stat().st_size
+        except OSError:
+            pass
+        digest = ""
+        try:
+            digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+        except OSError:
+            digest = ""
+        artifacts.append(
+            {
+                "kind": "screenshot",
+                "name": dest.name,
+                "path": dest.name,
+                "size_bytes": int(copied_size),
+                "sha256": digest,
+            }
+        )
+    return artifacts, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -340,17 +579,20 @@ class SkydiveCallRecorder:
             ok = bool(getattr(resp, "ok", True))
             needs = bool(getattr(resp, "needs_approval", False))
             aid = str(getattr(resp, "action_id", "") or "")
-            summary = redact_sensitive_text(getattr(resp, "text", "") or "")[:500]
-            self.calls.append(
-                {
-                    "tool": "skydive",
-                    "action": kind,
-                    "ok": ok,
-                    "needs_approval": needs,
-                    "approval_action_id": aid,
-                    "summary": summary,
-                }
-            )
+            raw_text = getattr(resp, "text", "") or ""
+            summary = redact_sensitive_text(raw_text)[:500]
+            entry: dict[str, Any] = {
+                "tool": "skydive",
+                "action": kind,
+                "ok": ok,
+                "needs_approval": needs,
+                "approval_action_id": aid,
+                "summary": summary,
+            }
+            saved = extract_screenshot_paths(raw_text)
+            if saved:
+                entry["saved_images"] = saved
+            self.calls.append(entry)
         return resp
 
 
@@ -450,6 +692,8 @@ class RemoteTaskRunner:
             "stdout": "",
             "error_code": "",
             "error": "",
+            "artifacts": [],
+            "artifact_warnings": [],
         }
 
     def _fail(
@@ -577,6 +821,25 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
         lines.append(f"- **라우팅 사유**: {doc.get('routing_reason')}")
     if doc.get("needs_approval"):
         lines.append(f"- **승인 필요**: 예 (승인 ID: {doc.get('approval_action_id') or '(없음)'})")
+    # v0.9.1: 원격 업데이트(agent.update) 결과 표시
+    if "updated" in doc or "latest_version" in doc:
+        lines.append(f"- **업데이트 적용**: updated={bool(doc.get('updated'))}, check_only={bool(doc.get('check_only'))}")
+        if doc.get("current_version") or doc.get("latest_version"):
+            lines.append(
+                f"- **버전**: 현재 v{doc.get('current_version') or '(알 수 없음)'}"
+                f" → 최신 v{doc.get('latest_version') or '(알 수 없음)'}"
+            )
+        if doc.get("target_version"):
+            lines.append(f"- **업데이트 대상**: v{doc.get('target_version')}")
+        if doc.get("sha256_verified"):
+            lines.append("- **SHA-256 검증**: 통과")
+        if doc.get("restarting"):
+            lines.append("- **재시작 예약**: 예 (앱 종료 후 임시 업데이터가 교체·재실행)")
+        handover = doc.get("handover") if isinstance(doc.get("handover"), dict) else {}
+        if handover:
+            lines.append(f"- **업데이터 핸드오버**: spawned={bool(handover.get('spawned'))}")
+            if handover.get("error"):
+                lines.append(f"  - 오류: {handover.get('error')}")
     if status != "ok":
         lines.append(f"- **오류 코드**: {doc.get('error_code') or '(없음)'}")
         lines.append(f"- **오류**: {doc.get('error') or '(없음)'}")
@@ -605,7 +868,31 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
     else:
         lines.append("- (도구 호출 없음 — 두뇌 응답만 수행)")
 
-    lines.extend(["", "## 응답", "", str(doc.get("response") or doc.get("stdout") or "(응답 없음)"), ""])
+    # v0.9.1: results/로 복사된 스크린샷 파일 링크
+    artifacts = doc.get("artifacts") or []
+    if artifacts:
+        lines.extend(["", "## 캡처 파일", ""])
+        for item in artifacts:
+            if not isinstance(item, dict):
+                lines.append(f"- {item}")
+                continue
+            name = str(item.get("name") or item.get("path") or "")
+            if not name:
+                continue
+            kind = str(item.get("kind") or "file")
+            try:
+                size_text = f"{int(item.get('size_bytes') or 0):,} bytes"
+            except (TypeError, ValueError):
+                size_text = ""
+            suffix = f"{kind}, {size_text}" if size_text else kind
+            lines.append(f"- [{name}]({name}) ({suffix})")
+    artifact_warnings = doc.get("artifact_warnings") or []
+    if artifact_warnings:
+        lines.extend(["", "## 캡처 복사 경고", ""])
+        for warning in artifact_warnings:
+            lines.append(f"- {warning}")
+
+    lines.extend(["", "## 응답", "", str(doc.get("response") or doc.get("stdout") or doc.get("message") or "(응답 없음)"), ""])
     if doc.get("prompt"):
         lines.extend(["## 요청 원문", "", "```text", str(doc.get("prompt")), "```", ""])
     return "\n".join(lines).rstrip() + "\n"

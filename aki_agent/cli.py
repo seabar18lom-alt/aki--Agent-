@@ -464,12 +464,15 @@ def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
         jobs_cfg["poll_interval_sec"] = float(args.interval)
 
     status_provider, say_handler, _, task_runner = _build_remote_handlers(cfg)
+    sk_cfg = cfg.raw.get("skydive") if isinstance(cfg.raw, dict) else {}
     watcher = JobWatcher(
         jobs_cfg,
         base_dir=cfg.base_dir,
         status_provider=status_provider,
         say_handler=say_handler,
         task_runner=task_runner,
+        screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+        updater_cfg=dict(cfg.updater or {}),
     )
     if watcher.jobs_dir is None:
         print("[안내] remote_jobs.remote_jobs_dir 경로가 비어 있습니다. 설정 파일 또는 --dir로 지정하세요.")
@@ -507,12 +510,19 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
         api_cfg["port"] = int(args.port)
 
     status_provider, say_handler, chat_handler, task_runner = _build_remote_handlers(cfg)
+    import threading as _threading
+
+    sk_cfg = cfg.raw.get("skydive") if isinstance(cfg.raw, dict) else {}
+    restart_event = _threading.Event()
     watcher = JobWatcher(
         cfg.remote_jobs,
         base_dir=cfg.base_dir,
         status_provider=status_provider,
         say_handler=say_handler,
         task_runner=task_runner,
+        screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+        updater_cfg=dict(cfg.updater or {}),
+        restart_handler=lambda _msg: restart_event.set(),
     )
     server = RemoteAPIServer(
         api_cfg,
@@ -529,7 +539,7 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
     url = server.start()
     print(f"[원격 PWA 리모컨 실행 중] {url} (Ctrl+C로 종료)")
     try:
-        while server.is_running:
+        while server.is_running and not restart_event.is_set():
             time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n[원격 PWA 리모컨 종료 중...]")

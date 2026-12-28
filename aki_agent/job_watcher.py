@@ -1,8 +1,8 @@
-"""aki-agent v0.9.0 원격 작업 워처 (Google Drive 동기화 폴더 inbox/*.json · inbox/*.md 폴링).
+"""aki-agent v0.9.1 원격 작업 워처 (Google Drive 동기화 폴더 inbox/*.json · inbox/*.md 폴링).
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 7개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task`):
+- 화이트리스트 8개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
@@ -10,11 +10,13 @@
   5. `git.pull_and_build` (설정의 `allowed_repos` 허용 저장소만 허용)
   6. `skydive.task` (`127.0.0.1:8766` 로컬 루프백 경유만 허용)
   7. `agent.task` (자유 형식 prompt를 하이브리드 두뇌로 처리, PC 조작은 Skydive 브리지 경유)
+  8. `agent.update` (v0.9.1: 설정된 공식 GitHub `updater.manifest_url`로 최신 버전 확인·SHA-256 검증·자동 핸드오버, payload URL 변경 거부)
 - Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
   다른 담당(제미나이 등) 파일은 건드리지 않는다.
 - 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
 - `request_id` 중복 실행 방지(`processed_ids.json`) 및 결과 JSON을 `done/` 또는 `failed/`에 원자 기록.
 - 자유 작업 결과는 사람이 읽는 `.md`와 구조화 `.json`으로 `results/`에도 기록한다.
+- v0.9.1: `agent.task`·`skydive.task`가 만든 스크린샷 이미지는 안전 검사를 거쳐 `results/`로 자동 복사한다.
 """
 
 from __future__ import annotations
@@ -37,16 +39,21 @@ from urllib.parse import urlparse
 import requests
 
 from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent import updater as _updater
 from aki_agent.progress import get_progress_tracker
 from aki_agent.remote_task import (
+    DEFAULT_MAX_ARTIFACT_BYTES,
     DEFAULT_MAX_PROMPT_CHARS,
     build_markdown_job_dict,
+    collect_result_screenshot_paths,
+    copy_screenshot_artifacts,
     looks_like_free_form_job,
     normalize_agent_task_payload,
     parse_markdown_mailbox,
     redact_sensitive_obj,
     redact_sensitive_text,
     render_result_markdown,
+    resolve_screenshot_dir,
 )
 
 logger = logging.getLogger("aki_agent.job_watcher")
@@ -63,8 +70,71 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "git.pull_and_build",
         "skydive.task",
         "agent.task",
+        "agent.update",
     }
 )
+
+# v0.9.1: 원격 업데이트(agent.update)는 공식 저장소의 GitHub 릴리스만 허용한다.
+OFFICIAL_UPDATE_REPO = "seabar18lom-alt/aki--Agent-"
+_TRUSTED_UPDATE_HOSTS: frozenset[str] = frozenset({"api.github.com", "github.com"})
+_TRUSTED_DOWNLOAD_HOST_SUFFIXES: tuple[str, ...] = (".github.com", ".githubusercontent.com")
+_UNTRUSTED_UPDATE_KEYS: frozenset[str] = frozenset(
+    {
+        "url",
+        "manifest",
+        "manifest_url",
+        "download",
+        "download_url",
+        "update_url",
+        "source_url",
+        "repo_url",
+        "repo",
+        "host",
+        "endpoint",
+        "api_url",
+        "base_url",
+        "mirror",
+        "sha256",
+        "asset_url",
+        "channel",
+    }
+)
+
+
+def is_trusted_update_manifest_url(url: str) -> bool:
+    """공식 GitHub 저장소(seabar18lom-alt/aki--Agent-)의 릴리스 API/페이지 주소인지 검사한다."""
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _TRUSTED_UPDATE_HOSTS:
+        return False
+    path = (parsed.path or "").lower()
+    repo = OFFICIAL_UPDATE_REPO.lower()
+    return path.startswith(f"/repos/{repo}/") or path.startswith(f"/{repo}/")
+
+
+def is_trusted_update_download_url(url: str) -> bool:
+    """업데이트 zip 다운로드 주소가 GitHub(또는 GitHub 자산 CDN) HTTPS 인지 검사한다."""
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        return False
+    if host in _TRUSTED_UPDATE_HOSTS:
+        return True
+    return any(host.endswith(suffix) for suffix in _TRUSTED_DOWNLOAD_HOST_SUFFIXES)
+
+
+def _payload_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes", "y", "on"):
+            return True
+        if low in ("0", "false", "no", "n", "off", ""):
+            return False
+    return default
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
@@ -293,6 +363,14 @@ class JobWatcher:
         http_post: Callable[..., Any] | None = None,
         task_runner: Any | None = None,
         progress: Any | None = None,
+        screenshot_dir: str | Path | None = None,
+        max_artifact_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
+        updater_cfg: dict[str, Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
+        update_checker: Callable[..., Any] | None = None,
+        update_stager: Callable[..., Any] | None = None,
+        update_handover: Callable[..., Any] | None = None,
+        restart_handler: Callable[[str], Any] | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -326,6 +404,23 @@ class JobWatcher:
         self._http_post = http_post or requests.post
         self.task_runner = task_runner
         self.progress = progress if progress is not None else get_progress_tracker()
+
+        # v0.9.1: 스크린샷 자동 복사 설정(skydive.screenshot_dir 기준, results/로 복사)
+        raw_shot = screenshot_dir if screenshot_dir is not None else cfg.get("screenshot_dir")
+        self.screenshot_dir = resolve_screenshot_dir(raw_shot, self.base_dir)
+        try:
+            self.max_artifact_bytes = max(1, int(max_artifact_bytes or DEFAULT_MAX_ARTIFACT_BYTES))
+        except (TypeError, ValueError):
+            self.max_artifact_bytes = DEFAULT_MAX_ARTIFACT_BYTES
+
+        # v0.9.1: 원격 업데이트(agent.update) 설정 — payload로 URL을 바꿀 수 없고 설정만 쓴다.
+        self._updater_cfg = dict(updater_cfg) if isinstance(updater_cfg, dict) else None
+        self._http_get = http_get
+        self._update_checker = update_checker or _updater.check_for_update
+        self._update_stager = update_stager or _updater.stage_update_for_launcher
+        self._update_handover = update_handover or _updater.spawn_update_handover
+        self._restart_handler = restart_handler
+        self.restart_requested = False
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -614,6 +709,256 @@ class JobWatcher:
         except Exception:
             pass
 
+    # --- v0.9.1 원격 업데이트(agent.update) -------------------------------
+    def _resolve_updater_cfg(self) -> dict[str, Any]:
+        if self._updater_cfg is not None:
+            return dict(self._updater_cfg)
+        for name in ("agent.json", "agent.example.json"):
+            path = self.base_dir / "config" / name
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            if isinstance(data, dict) and isinstance(data.get("updater"), dict):
+                return dict(data["updater"])
+        return {}
+
+    @staticmethod
+    def _untrusted_update_override_keys(payload: dict[str, Any], raw_job: dict[str, Any] | None = None) -> list[str]:
+        bad: list[str] = []
+        sources: list[dict[str, Any]] = [payload or {}]
+        if isinstance(raw_job, dict):
+            sources.append(raw_job)
+            nested = raw_job.get("params")
+            if isinstance(nested, dict):
+                sources.append(nested)
+        for src in sources:
+            for key, value in src.items():
+                k = str(key or "").strip().lower()
+                if k in _UNTRUSTED_UPDATE_KEYS and value not in (None, ""):
+                    if k not in bad:
+                        bad.append(k)
+        return bad
+
+    def _handle_agent_update(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        raw_job: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """v0.9.1: GitHub Releases 최신 릴리스 확인·검증·스테이징(핸드오버는 결과 기록 뒤 실행)."""
+        started = _utc_now()
+        check_only = _payload_bool(payload.get("check_only"), False)
+        current = str(PACKAGE_VERSION)
+        base: dict[str, Any] = {
+            "request_id": request_id,
+            "action": "agent.update",
+            "status": "failed",
+            "source": source,
+            "title": str(payload.get("title") or "원격 업데이트"),
+            "started_at": started,
+            "finished_at": _utc_now(),
+            "check_only": check_only,
+            "current_version": current,
+            "latest_version": "",
+            "target_version": "",
+            "updated": False,
+            "sha256_verified": False,
+            "restarting": False,
+            "message": "",
+            "response": "",
+            "stdout": "",
+            "tool_calls": [],
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": "",
+            "error": "",
+        }
+
+        def _finish_fail(code: str, message: str) -> dict[str, Any]:
+            base["status"] = "failed"
+            base["error_code"] = code
+            base["error"] = redact_sensitive_text(message)
+            base["message"] = base["error"]
+            base["response"] = base["error"]
+            base["finished_at"] = _utc_now()
+            return base
+
+        untrusted = self._untrusted_update_override_keys(payload, raw_job)
+        if untrusted:
+            return _finish_fail(
+                "untrusted_update_source",
+                "업데이트 주소·해시는 요청 payload로 바꿀 수 없어요(거부된 키: "
+                + ", ".join(untrusted)
+                + "). 설정된 공식 GitHub 릴리스(updater.manifest_url)만 사용합니다.",
+            )
+
+        upd_cfg = self._resolve_updater_cfg()
+        manifest_url = str(upd_cfg.get("manifest_url") or "").strip()
+        if not bool(upd_cfg.get("enabled", False)) or not manifest_url:
+            return _finish_fail(
+                "update_disabled",
+                "업데이트 채널이 꺼져 있거나 updater.manifest_url이 비어 있어요(config/agent.json의 updater 설정을 확인해 주세요).",
+            )
+        if not is_trusted_update_manifest_url(manifest_url):
+            return _finish_fail(
+                "untrusted_update_source",
+                f"설정된 updater.manifest_url이 공식 저장소({OFFICIAL_UPDATE_REPO})의 GitHub 주소가 아니어서 업데이트를 거부했어요: {manifest_url}",
+            )
+
+        try:
+            info = self._update_checker(upd_cfg, current, http_get=self._http_get)
+        except Exception as exc:
+            return _finish_fail("update_check_failed", f"업데이트 확인 실패: {exc}")
+        if info is None:
+            return _finish_fail("update_disabled", "업데이트 채널이 꺼져 있어 최신 버전을 확인하지 못했어요.")
+
+        latest = str(getattr(info, "latest_version", "") or "").strip().lstrip("vV")
+        base["latest_version"] = latest
+        # 릴리스 태그가 v0.9.2 형태여도 결과·예약 파일에는 0.9.2로 통일한다.
+        try:
+            setattr(info, "latest_version", latest)
+        except Exception:
+            pass
+        has_update = bool(getattr(info, "has_update", False)) or (
+            bool(latest) and _updater.is_newer_version(current, latest)
+        )
+        if not has_update:
+            base["status"] = "ok"
+            msg = f"이미 최신 버전(v{current})입니다."
+            base["message"] = msg
+            base["response"] = msg
+            base["finished_at"] = _utc_now()
+            return base
+        if check_only:
+            base["status"] = "ok"
+            msg = f"새 버전 v{latest} 사용 가능 (현재 v{current}). check_only=true라 적용하지 않았어요."
+            base["message"] = msg
+            base["response"] = msg
+            base["finished_at"] = _utc_now()
+            return base
+
+        download_url = str(getattr(info, "download_url", "") or "").strip()
+        if not is_trusted_update_download_url(download_url):
+            return _finish_fail(
+                "untrusted_update_source",
+                f"릴리스 다운로드 주소가 GitHub HTTPS 주소가 아니어서 업데이트를 거부했어요: {download_url or '(비어 있음)'}",
+            )
+        if not str(getattr(info, "sha256", "") or "").strip():
+            return _finish_fail("update_verification_failed", "업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
+
+        try:
+            staged = self._update_stager(
+                info,
+                self.base_dir,
+                timeout_sec=float(upd_cfg.get("timeout_sec", 60.0) or 60.0),
+                http_get=self._http_get,
+                preserve_paths=_updater.DEFAULT_PRESERVE_PATHS,
+                progress=self.progress,
+            )
+        except Exception as exc:
+            return _finish_fail("update_apply_failed", f"업데이트 준비(다운로드·SHA-256 검증) 실패: {exc}")
+        if not isinstance(staged, dict):
+            return _finish_fail("update_apply_failed", "업데이트 준비 결과 형식이 올바르지 않아요.")
+        if staged.get("mode") == "up_to_date":
+            base["status"] = "ok"
+            msg = str(staged.get("message") or f"이미 최신 버전(v{current})입니다.")
+            base["message"] = msg
+            base["response"] = msg
+            base["finished_at"] = _utc_now()
+            return base
+        if staged.get("mode") != "staged_for_launcher":
+            return _finish_fail("update_apply_failed", f"예상하지 못한 업데이트 준비 결과: {staged.get('mode')}")
+
+        base["status"] = "ok"
+        base["updated"] = True
+        base["target_version"] = latest
+        base["sha256_verified"] = True
+        base["restarting"] = True
+        base["staging_dir"] = str(staged.get("staging_dir") or "")
+        base["pending_file"] = str(staged.get("pending_file") or "")
+        msg = (
+            f"v{latest} 업데이트를 준비했어요(SHA-256 검증 완료). "
+            "지금 앱을 종료하고 임시 업데이터로 교체·재실행합니다."
+        )
+        base["message"] = msg
+        base["response"] = msg
+        base["finished_at"] = _utc_now()
+        base["_handover_pending"] = True
+        return base
+
+    def _trigger_update_handover(self, result_dict: dict[str, Any]) -> dict[str, Any]:
+        """v0.8.0 임시 업데이터 사본(--apply-pending-and-relaunch)을 detached로 띄운다."""
+        try:
+            handover = self._update_handover(self.base_dir, os.getpid(), temp_dir=None, popen_fn=None)
+        except Exception as exc:
+            handover = {"spawned": False, "temp_exe": "", "error": f"임시 업데이터 실행 실패: {exc}"}
+        if not isinstance(handover, dict):
+            handover = {"spawned": False, "temp_exe": "", "error": "업데이터 핸드오버 결과 형식 오류"}
+        clean = {
+            "spawned": bool(handover.get("spawned", False)),
+            "temp_exe": redact_sensitive_text(str(handover.get("temp_exe") or "")),
+            "error": redact_sensitive_text(str(handover.get("error") or "")),
+        }
+        result_dict["handover"] = clean
+        if not clean["spawned"]:
+            target = str(result_dict.get("target_version") or result_dict.get("latest_version") or "")
+            result_dict["restarting"] = False
+            msg = (
+                f"v{target} 업데이트 준비·SHA-256 검증은 끝났지만 자동 업데이터를 시작하지 못했어요"
+                f"({clean['error'] or '알 수 없는 이유'}). 앱을 다시 켜면 AkiAgentLauncher.exe가 교체합니다."
+            )
+            result_dict["message"] = msg
+            result_dict["response"] = msg
+        return clean
+
+    def _request_app_restart(self, message: str) -> None:
+        """결과 기록 후 앱 종료(트레이 훅)와 워처 루프 정지를 요청한다. 훅이 없으면 루프만 멈춘다."""
+        self.restart_requested = True
+        try:
+            self._stop_event.set()
+        except Exception:
+            pass
+        handler = self._restart_handler
+        if callable(handler):
+            try:
+                handler(str(message or ""))
+            except Exception as exc:
+                logger.warning("[JobWatcher] 재시작 핸들러 호출 실패: %s", exc)
+
+    # --- v0.9.1 캡처 파일 자동 복사 -------------------------------------
+    def _copy_result_artifacts(self, request_id: str, result: dict[str, Any]) -> None:
+        """작업 결과가 만든 스크린샷을 results/로 복사하고 artifacts/artifact_warnings를 남긴다(실패해도 작업은 유지)."""
+        try:
+            paths = collect_result_screenshot_paths(result)
+            if not paths:
+                return
+            artifacts, warnings = copy_screenshot_artifacts(
+                paths,
+                screenshot_dir=self.screenshot_dir,
+                results_dir=self.results_dir,
+                request_id=request_id,
+                base_dir=self.base_dir,
+                max_bytes=self.max_artifact_bytes,
+            )
+            existing = [a for a in (result.get("artifacts") or []) if isinstance(a, dict)]
+            result["artifacts"] = existing + artifacts
+            if warnings:
+                existing_warnings = list(result.get("artifact_warnings") or [])
+                result["artifact_warnings"] = existing_warnings + warnings
+                for warning in warnings:
+                    logger.warning("[JobWatcher] 캡처 파일 복사 경고(%s): %s", request_id, warning)
+        except Exception as exc:
+            logger.warning("[JobWatcher] 캡처 파일 복사 중 예기치 않은 오류(%s): %s", request_id, exc)
+            try:
+                result.setdefault("artifact_warnings", [])
+                result["artifact_warnings"].append(f"캡처 파일 복사 처리 중 오류: {exc}")
+            except Exception:
+                pass
+
     # --- v0.9.0 자유 작업(agent.task) ------------------------------------
     def _handle_agent_task(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
         if self.task_runner is None:
@@ -646,6 +991,8 @@ class JobWatcher:
             raise JobWatcherError("자유 작업 실행기가 run() 또는 호출 가능한 객체가 아닙니다.")
         if not isinstance(result, dict):
             raise JobWatcherError("자유 작업 실행기가 올바른 결과(dict)를 반환하지 않았습니다.")
+        # v0.9.1: 작업이 만든 스크린샷을 results/로 자동 복사(실패해도 작업 결과는 유지)
+        self._copy_result_artifacts(request_id, result)
         return result
 
     def _task_failure_dict(
@@ -678,12 +1025,67 @@ class JobWatcher:
             "error_code": error_code,
             "error": redact_sensitive_text(error),
             "source": source,
+            "artifacts": [],
+            "artifact_warnings": [],
         }
 
-    def _write_task_result_files(self, res: JobResult, task_result: dict[str, Any], source: str) -> tuple[Path, Path]:
-        """자유 작업 결과를 results/에 구조화 JSON과 사람이 읽는 Markdown으로 원자 기록한다."""
+    def _update_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        error_code: str,
+        error: str,
+        started: str | None = None,
+    ) -> dict[str, Any]:
+        msg = redact_sensitive_text(error)
+        return {
+            "request_id": request_id,
+            "action": "agent.update",
+            "status": "failed",
+            "source": source,
+            "title": str((payload or {}).get("title") or "원격 업데이트"),
+            "started_at": started or _utc_now(),
+            "finished_at": _utc_now(),
+            "check_only": _payload_bool((payload or {}).get("check_only"), False),
+            "current_version": str(PACKAGE_VERSION),
+            "latest_version": "",
+            "target_version": "",
+            "updated": False,
+            "sha256_verified": False,
+            "restarting": False,
+            "message": msg,
+            "response": msg,
+            "stdout": msg,
+            "tool_calls": [],
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": error_code,
+            "error": msg,
+        }
+
+    def _write_task_result_files(
+        self,
+        res: JobResult,
+        task_result: dict[str, Any],
+        source: str,
+        *,
+        stamp: str | None = None,
+    ) -> tuple[Path, Path]:
+        """자유 작업·원격 업데이트 결과를 results/에 구조화 JSON과 사람이 읽는 Markdown으로 원자 기록한다."""
         self.ensure_dirs()
         ok = res.status == "done"
+        raw_response = task_result.get("response", "")
+        if not isinstance(raw_response, str):
+            try:
+                raw_response = json.dumps(raw_response, ensure_ascii=False, indent=2)
+            except Exception:
+                raw_response = str(raw_response)
+        if not raw_response:
+            raw_response = str(task_result.get("message", "") or "")
+        raw_stdout = task_result.get("stdout", raw_response)
+        if not isinstance(raw_stdout, str):
+            raw_stdout = raw_response
         doc: dict[str, Any] = {
             "request_id": res.request_id,
             "action": res.action or "agent.task",
@@ -701,15 +1103,31 @@ class JobWatcher:
             "tool_calls": task_result.get("tool_calls", []),
             "needs_approval": bool(task_result.get("needs_approval", False)),
             "approval_action_id": task_result.get("approval_action_id", ""),
-            "response": task_result.get("response", ""),
-            "stdout": task_result.get("stdout", task_result.get("response", "")),
+            "response": raw_response,
+            "stdout": raw_stdout,
             "error_code": "" if ok else (task_result.get("error_code") or res.error_code or "task_failed"),
             "error": "" if ok else (task_result.get("error") or res.error or "원격 자유 작업 처리에 실패했습니다."),
             "prompt": task_result.get("prompt", ""),
+            "artifacts": list(task_result.get("artifacts") or []),
+            "artifact_warnings": list(task_result.get("artifact_warnings") or []),
         }
+        # v0.9.1: 원격 업데이트(agent.update) 결과 필드
+        for key in (
+            "updated",
+            "check_only",
+            "current_version",
+            "latest_version",
+            "target_version",
+            "sha256_verified",
+            "restarting",
+            "message",
+            "handover",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
         doc = redact_sensitive_obj(doc)
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", res.request_id or "unknown")[:80] or "unknown"
-        stamp = _utc_stamp()
+        stamp = stamp or _utc_stamp()
         json_path = self.results_dir / f"{safe_id}_{stamp}.json"
         md_path = self.results_dir / f"{safe_id}_{stamp}.md"
         _atomic_write_json(json_path, doc)
@@ -807,6 +1225,11 @@ class JobWatcher:
                     request_id, payload, started, "duplicate_request_id", res.error, source
                 )
                 self._write_task_result_files(res, res.result, source)
+            elif action == "agent.update":
+                res.result = self._update_failure_dict(
+                    request_id, payload, source, "duplicate_request_id", res.error, started
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
@@ -827,6 +1250,9 @@ class JobWatcher:
             )
             if action == "agent.task":
                 res.result = self._task_failure_dict(request_id, payload, started, err_code, err_msg, source)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "agent.update":
+                res.result = self._update_failure_dict(request_id, payload, source, err_code, err_msg, started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
@@ -884,6 +1310,47 @@ class JobWatcher:
                 out = self._handle_git_pull_and_build(payload)
             elif action == "skydive.task":
                 out = self._handle_skydive_task(request_id, payload)
+                # v0.9.1: skydive.task 응답에 스크린샷 경로가 있으면 results/로 복사
+                self._copy_result_artifacts(request_id, out)
+            elif action == "agent.update":
+                result_dict = self._handle_agent_update(request_id, payload, source, raw_job=raw_job)
+                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                status = "done" if ok else "failed"
+                self.store.mark(request_id, status, action)
+                res = JobResult(
+                    request_id=request_id,
+                    action=action,
+                    status=status,
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    result=result_dict,
+                    error_code="" if ok else str(result_dict.get("error_code") or "update_failed"),
+                    error="" if ok else str(result_dict.get("error") or "원격 업데이트 처리에 실패했습니다."),
+                    source=source,
+                )
+                # 1) 핸드오버 실행 전에 results/에 결과를 먼저 기록한다(앱이 곧 종료되므로).
+                stamp = _utc_stamp()
+                json_path, md_path = self._write_task_result_files(res, result_dict, source, stamp=stamp)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                # 2) 준비된 업데이트가 있으면 v0.8.0 임시 업데이터 핸드오버를 detached로 띄운다.
+                if ok and result_dict.pop("_handover_pending", False):
+                    handover = self._trigger_update_handover(result_dict)
+                    # 핸드오버 실패 시 같은 결과 파일을 최종 상태로 다시 쓴다(예약본은 다음 실행 때 적용).
+                    json_path, md_path = self._write_task_result_files(res, result_dict, source, stamp=stamp)
+                    result_dict["result_json"] = str(json_path)
+                    result_dict["result_md"] = str(md_path)
+                    if handover.get("spawned"):
+                        self._request_app_restart(str(result_dict.get("message") or ""))
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    self._progress_finish(
+                        True,
+                        f"원격 업데이트 완료: v{result_dict.get('current_version')} → v{result_dict.get('latest_version') or result_dict.get('current_version')}",
+                    )
+                else:
+                    self._progress_finish(False, f"원격 업데이트 실패: {res.error}")
+                return res
             else:  # 방어적 안전망
                 raise JobWatcherError(f"허용되지 않은 action입니다: {action}")
         except Exception as exc:
@@ -901,6 +1368,9 @@ class JobWatcher:
             if action == "agent.task":
                 res.result = self._task_failure_dict(request_id, payload, started, "execution_failed", str(exc), source)
                 self._write_task_result_files(res, res.result, source)
+            elif action == "agent.update":
+                res.result = self._update_failure_dict(request_id, payload, source, "execution_failed", str(exc), started)
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             self._progress_finish(False, f"원격 작업 실패: {exc}")
             return res
@@ -915,6 +1385,14 @@ class JobWatcher:
             result=out,
             source=source,
         )
+        # v0.9.1: skydive.task가 스크린샷을 복사했으면 results/에도 결과 .json/.md를 남긴다.
+        if action == "skydive.task" and isinstance(out, dict) and (out.get("artifacts") or out.get("artifact_warnings")):
+            try:
+                jp, mp = self._write_task_result_files(res, out, source)
+                out["result_json"] = str(jp)
+                out["result_md"] = str(mp)
+            except Exception as exc:
+                logger.warning("[JobWatcher] skydive.task 결과 파일 기록 실패: %s", exc)
         self._write_record(res, stem_hint=stem_hint)
         self._progress_finish(True, f"원격 작업 완료: {action}")
         return res
