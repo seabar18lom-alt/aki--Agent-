@@ -420,6 +420,15 @@ def _build_remote_handlers(cfg: AgentConfig):
     return _status_provider, _say_handler, _chat_handler, task_runner
 
 
+def _safe_print(text: str) -> None:
+    """Windows CI 등 콘솔 인코딩(cp1252 등)이 한글을 못 받아도 죽지 않게 출력한다."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        sys.stdout.write(str(text).encode(enc, errors="replace").decode(enc, errors="replace") + "\n")
+
+
 def cmd_remote_jobs_config(args: argparse.Namespace, base_dir: Path | None = None) -> int:
     """v0.9.0: config/agent.json의 remote_jobs만 안전하게 켜고/경로 지정(다른 키 보존)."""
     root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
@@ -432,13 +441,13 @@ def cmd_remote_jobs_config(args: argparse.Namespace, base_dir: Path | None = Non
         remote_jobs_dir=getattr(args, "dir", None),
         poll_interval_sec=getattr(args, "interval", None),
     )
-    print(f"[remote_jobs 설정 저장] {target}")
+    _safe_print(f"[remote_jobs 설정 저장] {target}")
     if changes:
         for key, value in changes.items():
-            print(f"- {key} = {value}")
+            _safe_print(f"- {key} = {value}")
     else:
-        print("- 변경된 항목이 없습니다.")
-    print("적용하려면 아키 트레이 앱을 종료 후 다시 실행해 주세요.")
+        _safe_print("- 변경된 항목이 없습니다.")
+    _safe_print("적용하려면 아키 트레이 앱을 종료 후 다시 실행해 주세요.")
     return 0
 
 
