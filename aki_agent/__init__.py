@@ -1,6 +1,7 @@
-"""aki-agent v0.7.3 — single-launch tray voice-enabled personal work agent with bootstrap launcher, wake word popup (radial pulse, translucent card), time-aware Korean replies, and GPT-SoVITS auto-start.
+"""aki-agent v0.8.0 — Windows Skydive PC 제어 + 실제 측정 기반 진행률 표시 + 자동 업데이트 핸드오버(임시 업데이터 자동 교체·재실행).
 
-v0.7.3: 가중치 빈 경로 거짓 경고·temperature 빈칸 수정, 팝업 ack 말풍선·'말하기' 버튼 제거.
+v0.8.0: Skydive 로컬 MCP 클라이언트(화면·창 읽기, 마우스·키보드 조작), 진행률 트레이 툴팁·미니 카드,
+업데이트 시 임시 폴더 업데이터 사본으로 자동 교체·재실행(영구 런처 보존).
 """
 
-__version__ = "0.7.3"
+__version__ = "0.8.0"

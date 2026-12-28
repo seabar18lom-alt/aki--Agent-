@@ -27,11 +27,21 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent.approval import ApprovalQueue
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, load_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
 from aki_agent.job_watcher import JobWatcher
+from aki_agent.progress import (
+    STATE_BUSY,
+    ProgressSnapshot,
+    ProgressTracker,
+    create_progress_card,
+    get_progress_tracker,
+    resolve_progress_enabled,
+)
 from aki_agent.remote_api import RemoteAPIServer
+from aki_agent.skydive import build_skydive_handler
 from aki_agent.updater import (
     UpdateError,
     UpdateInfo,
@@ -98,6 +108,8 @@ class TraySettings:
     updater_enabled: bool = False
     updater_manifest_url: str = ""
     updater_auto_apply: bool = False
+    # v0.8.0: 작업 진행률 표시(트레이 툴팁·미니 진행 카드). None이면 기존 config 값을 건드리지 않는다.
+    progress_enabled: bool | None = None
     # v0.7.0 '아키야' 호출어·팝업 설정: None이면 기존 config/agent.json 값을 건드리지 않는다.
     wake_word_enabled: bool | None = None
     wake_word_phrases: list[str] | None = None
@@ -230,6 +242,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         updater_enabled=bool(upd.get("enabled", False)),
         updater_manifest_url=str(upd.get("manifest_url", "") or ""),
         updater_auto_apply=bool(upd.get("auto_apply", False)),
+        progress_enabled=resolve_progress_enabled(cfg.raw),
         wake_word_enabled=bool(wake.enabled),
         wake_word_phrases=list(wake.phrases),
         wake_word_stt_backend=str(wake.stt_backend),
@@ -290,6 +303,11 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
     upd["enabled"] = bool(settings.updater_enabled)
     upd["manifest_url"] = str(settings.updater_manifest_url).strip()
     upd["auto_apply"] = bool(settings.updater_auto_apply)
+
+    if settings.progress_enabled is not None:
+        prog = data.setdefault("progress", {})
+        if isinstance(prog, dict):
+            prog["enabled"] = bool(settings.progress_enabled)
 
     if any(
         val is not None
@@ -416,11 +434,14 @@ class TrayController:
         app_version: str | None = None,
         job_watcher: JobWatcher | None = None,
         remote_api: RemoteAPIServer | None = None,
+        progress: ProgressTracker | None = None,
     ) -> None:
         self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
         self.cfg = cfg or load_config(base_dir=self.base_dir, ensure_dirs=True)
+        self.progress = progress if progress is not None else get_progress_tracker()
+        self.progress.set_enabled(resolve_progress_enabled(self.cfg.raw))
         gs_srv = (self.cfg.voice.get("gpt_sovits", {}) or {}).get("server", {}) or {}
-        self.server = server_manager or GPTSoVITSServerManager(gs_srv, base_dir=self.base_dir)
+        self.server = server_manager or GPTSoVITSServerManager(gs_srv, base_dir=self.base_dir, progress=self.progress)
         self.playback = playback or AudioPlaybackController()
         self._brain_factory = brain_factory or self._default_brain
         self._voice_factory = voice_factory or self._default_voice
@@ -459,7 +480,12 @@ class TrayController:
         )
         fb_limit = float(cfg.brain.get("fallback_api", {}).get("daily_cost_limit_usd", 0.5))
         tracker = DailyCostTracker(cfg.api_usage_file, fb_limit)
-        return Brain(cfg.brain, cfg.persona, memory, tracker)
+        skydive_handler = build_skydive_handler(
+            cfg.raw,
+            base_dir=cfg.base_dir,
+            approvals=ApprovalQueue(cfg.pending_actions_file),
+        )
+        return Brain(cfg.brain, cfg.persona, memory, tracker, skydive_handler=skydive_handler)
 
     def _default_voice(self, cfg: AgentConfig) -> VoiceEngine:
         return VoiceEngine(
@@ -467,6 +493,7 @@ class TrayController:
             cfg.audio_output_dir,
             base_dir=cfg.base_dir,
             playback=self.playback,
+            progress=self.progress,
         )
 
     def _remote_status_snapshot(self) -> dict[str, Any]:
@@ -826,6 +853,7 @@ class TrayController:
             is_frozen_exe=is_frozen_exe,
             timeout_sec=float((self.cfg.updater or {}).get("timeout_sec", 60.0)),
             backup_dir_name=str((self.cfg.updater or {}).get("backup_dir", ".backup_prev")),
+            progress=self.progress,
         )
 
     def reload_config(self) -> AgentConfig:
@@ -852,6 +880,14 @@ class TrayController:
 
     def tooltip_text(self) -> str:
         base = f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
+        # v0.8.0: 실제 측정 기반 작업 진행률(작업 중일 때만 표시, 유휴면 없음)
+        try:
+            snap = self.progress.snapshot()
+            line = snap.tooltip_line() if (snap.enabled and snap.state == STATE_BUSY) else ""
+            if line:
+                base += f"\n⏳ {line}"
+        except Exception:
+            pass
         if self.last_wake_status:
             base += f"\n음성 호출: {self.last_wake_status}"
         try:
@@ -866,6 +902,20 @@ class TrayController:
         except Exception:
             pass
         return base
+
+    def pop_update_last_error(self) -> str:
+        """v0.8.0: 지난 자동 업데이트 핸드오버 실패 메시지가 있으면 읽고 지운다(한 번만 알림)."""
+        path = self.base_dir / ".update_last_error.json"
+        try:
+            if not path.is_file():
+                return ""
+            data = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink(missing_ok=True)
+            if isinstance(data, dict):
+                return str(data.get("message", "") or "").strip()
+        except Exception:
+            return ""
+        return ""
 
     def stop_audio(self) -> bool:
         """현재 재생 중인 합성 음성을 즉시 중지한다."""
@@ -1057,9 +1107,9 @@ class TrayController:
         return False
 
 
-def _create_default_icon():
+def _create_default_icon(busy: bool = False):
     from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
@@ -1067,7 +1117,14 @@ def _create_default_icon():
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setBrush(QColor("#2B5B9E"))
     painter.setPen(QColor("#F4D35E"))
-    painter.drawEllipse(4, 4, 56, 56)
+    painter.drawEllipse(6, 6, 52, 52)
+    if busy:
+        # v0.8.0: 작업 중이면 바깥에 주황 링을 둘러 트레이 아이콘만 봐도 '작업 중'임을 알 수 있게 한다.
+        pen = QPen(QColor("#F59E0B"))
+        pen.setWidth(5)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(3, 3, 58, 58)
     painter.setPen(QColor("#FFFFFF"))
     font = QFont("Malgun Gothic", 26, QFont.Weight.Bold)
     painter.setFont(font)
@@ -1147,6 +1204,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         wake_notice = Signal(str)
         wake_alert = Signal(str)
         wake_startup = Signal()
+        progress_changed = Signal(object)
 
     bridge = Bridge()
     update_lock = threading.Lock()
@@ -1154,9 +1212,17 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     chat_busy = {"active": False}
 
     def _quit():
+        try:
+            controller.progress.unsubscribe(_on_progress_signal)
+        except Exception:
+            pass
         controller.shutdown()
         tray.hide()
         app.quit()
+
+    def _on_progress_signal(snap: ProgressSnapshot):
+        # 임의의 워커 스레드에서 불릴 수 있으므로 Qt 시그널로 메인 스레드에 넘긴다.
+        bridge.progress_changed.emit(snap)
 
     def _run_update_worker(upd: UpdateInfo):
         with update_lock:
@@ -1172,16 +1238,30 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 if mode == "up_to_date":
                     bridge.update_done.emit(True, str(res.get("message", "이미 최신 버전입니다.")), False)
                 elif mode == "staged_for_launcher":
-                    bridge.update_done.emit(
-                        True,
-                        str(
-                            res.get(
-                                "message",
-                                f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료하면 다음 실행 때 AkiAgentLauncher.exe(런처)가 교체해서 켜 드립니다.",
-                            )
-                        ),
-                        True,
-                    )
+                    handover = res.get("handover") if isinstance(res.get("handover"), dict) else {}
+                    spawned = bool(handover.get("spawned", True))
+                    if spawned:
+                        bridge.update_done.emit(
+                            True,
+                            str(
+                                res.get(
+                                    "message",
+                                    f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료하고 업데이트합니다. 자동으로 다시 켜집니다.",
+                                )
+                            ),
+                            True,
+                        )
+                    else:
+                        bridge.update_done.emit(
+                            False,
+                            str(
+                                res.get(
+                                    "message",
+                                    f"v{upd.latest_version} 업데이트를 준비했지만 자동 업데이터를 시작하지 못했어요.",
+                                )
+                            ),
+                            False,
+                        )
                 elif res.get("requires_exit"):
                     bridge.update_done.emit(
                         True,
@@ -1226,7 +1306,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         title = "aki-agent 업데이트 완료" if ok else "aki-agent 업데이트 오류"
         tray.showMessage(title, msg, icon, 6000)
         if should_exit:
-            _quit()
+            # 알림이 잠깐 보이고 임시 업데이터가 PID 종료를 감지할 시간을 준 뒤 조용히 종료한다.
+            QTimer.singleShot(1800, _quit)
 
     def _manual_check_update():
         def _worker():
@@ -1541,6 +1622,27 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     wake_popup.pin_toggled.connect(_on_wake_pin)
     wake_popup.close_clicked.connect(lambda: _ensure_wake_conversation().hide_manual("user"))
 
+    # --- v0.8.0 실제 측정 기반 진행률 표시(트레이 아이콘·툴팁 · 미니 진행 카드 · 호출 팝업 상태 영역) ---
+    icon_busy = _create_default_icon(busy=True)
+    progress_card = create_progress_card()
+    progress_card.hide()
+
+    def _apply_progress(snap: ProgressSnapshot):
+        try:
+            if snap.enabled and snap.state == STATE_BUSY:
+                tray.setIcon(icon_busy)
+                wake_popup.set_progress(snap.percent, snap.headline())
+            else:
+                tray.setIcon(icon)
+                wake_popup.clear_progress()
+            progress_card.apply_snapshot(snap)
+            tray.setToolTip(controller.tooltip_text())
+        except Exception:
+            pass
+
+    bridge.progress_changed.connect(_apply_progress)
+    controller.progress.subscribe(_on_progress_signal)
+
     # 설정 창 (보이스·가중치 찾아보기 5종 / 하이브리드 LLM / 자동 업데이트)
     def _open_settings():
         st = load_tray_settings(controller.cfg)
@@ -1766,10 +1868,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         ed_upd_url.setPlaceholderText("https://api.github.com/repos/seabar18lom-alt/aki--Agent-/releases/latest")
         cb_upd_auto = QCheckBox("새 버전 발견 시 묻지 않고 자동 적용 (auto_apply)")
         cb_upd_auto.setChecked(st.updater_auto_apply)
+        cb_progress = QCheckBox("작업 진행률 표시 (트레이 툴팁 · 미니 진행 카드 · 호출 팝업)")
+        cb_progress.setChecked(True if st.progress_enabled is None else bool(st.progress_enabled))
 
         upd_form.addRow(cb_upd_en)
         upd_form.addRow("업데이트 URL", ed_upd_url)
         upd_form.addRow(cb_upd_auto)
+        upd_form.addRow(cb_progress)
         tabs.addTab(upd_tab, "자동 업데이트")
 
         # --- 탭 4: 음성 호출 ('아키야') ---
@@ -1953,6 +2058,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 updater_enabled=cb_upd_en.isChecked(),
                 updater_manifest_url=ed_upd_url.text().strip(),
                 updater_auto_apply=cb_upd_auto.isChecked(),
+                progress_enabled=cb_progress.isChecked(),
                 ollama_host=ed_ollama_host.text().strip() or "http://127.0.0.1:11434",
                 ollama_model=ed_ollama_model.text().strip() or "qwen2.5:7b",
                 hybrid_enabled=cb_hybrid.isChecked(),
@@ -1971,6 +2077,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             )
             saved = save_tray_settings(controller.base_dir, new_st)
             controller.reload_config()
+            controller.progress.set_enabled(bool(new_st.progress_enabled))
             _, wmsg = controller.apply_settings_weights(new_st)
             act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
             _start_wake_runtime(notify_missing=True)
@@ -2069,6 +2176,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         st = controller.startup()
         bridge.server_ready.emit(st.message)
         bridge.wake_startup.emit()
+        last_err = controller.pop_update_last_error()
+        if last_err:
+            bridge.notify.emit("aki-agent 업데이트 안내", f"지난 업데이트 적용에 문제가 있었어요: {last_err}")
         if launched_by_launcher():
             # v0.7.2: 부트스트랩 런처가 앱을 띄우기 전에 이미 업데이트를 확인·적용했으므로 중복 확인을 건너뛴다.
             return

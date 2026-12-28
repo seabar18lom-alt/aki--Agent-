@@ -410,6 +410,7 @@ class VoiceEngine:
         fallback_adapter: TTSAdapter | None = None,
         base_dir: Path | None = None,
         playback: AudioPlaybackController | None = None,
+        progress: Any | None = None,
     ) -> None:
         self.cfg = voice_cfg
         self.output_dir = Path(output_dir)
@@ -417,6 +418,7 @@ class VoiceEngine:
         self.adapter = adapter or load_adapter(voice_cfg, base_dir=base_dir)
         self.fallback_adapter = fallback_adapter or load_fallback_adapter(voice_cfg)
         self.playback = playback
+        self.progress = progress
 
     def _default_output_path(self) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -430,11 +432,16 @@ class VoiceEngine:
     ) -> SynthesisResult:
         target = Path(output_path) if output_path else self._default_output_path()
         should_play = bool(self.cfg.get("auto_play", False)) if play is None else play
+        tracker = self.progress if self.progress is not None and getattr(self.adapter, "name", "") == "gpt_sovits" else None
+        if tracker is not None:
+            tracker.start("음성 합성", ["음성 생성", "재생 준비"])
 
         try:
             result = self.adapter.synthesize(text, target)
         except Exception as exc:
             if not bool(self.cfg.get("offline_fallback_enabled", True)):
+                if tracker is not None:
+                    tracker.finish(False, f"음성 합성 실패: {exc}")
                 raise
             logger.warning(
                 "[보이스 폴백] %s 실패(%s) → %s로 폴백합니다.",
@@ -456,11 +463,15 @@ class VoiceEngine:
                 result = offline.synthesize(text, target)
                 result.detail = f"{result.detail} (1차 오류: {exc}; 2차 오류: {exc2})"
 
+        if tracker is not None:
+            tracker.set_stage(2, "재생 준비")
         if should_play:
             if self.playback is not None:
                 result.played = self.playback.play(result.output_path, blocking=True)
             else:
                 result.played = play_audio_local(result.output_path)
+        if tracker is not None:
+            tracker.finish(True, "음성 준비 완료" if not result.used_fallback else "기본 목소리로 대체")
         return result
 
 

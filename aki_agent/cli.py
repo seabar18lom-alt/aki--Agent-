@@ -13,6 +13,14 @@ from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
 from aki_agent.cmd_worker import CmdBlockedError, CmdWorker
 from aki_agent.config import AgentConfig, load_config
 from aki_agent.file_worker import FileWorker
+from aki_agent.skydive import (
+    SkydiveBridge,
+    SkydiveClient,
+    SkydiveConfig,
+    SkydiveError,
+    build_skydive_handler,
+    execute_skydive_action,
+)
 from aki_agent.video_worker import RenderRequest, VideoWorker
 from aki_agent.voice import VoiceEngine
 from aki_agent.youtube_worker import UploadLedger, YouTubeSafetyError, YouTubeWorker
@@ -27,10 +35,12 @@ def build_components(cfg: AgentConfig):
     )
     fb_limit = float(cfg.brain.get("fallback_api", {}).get("daily_cost_limit_usd", 0.5))
     cost_tracker = DailyCostTracker(cfg.api_usage_file, fb_limit)
-    brain = Brain(cfg.brain, cfg.persona, memory, cost_tracker)
+    approvals = ApprovalQueue(cfg.pending_actions_file)
+    # v0.8.0: 채팅에서 PC 조작(Skydive) 요청이 오면 LLM을 거치지 않고 skydive.py로 연결한다.
+    skydive_handler = build_skydive_handler(cfg.raw, base_dir=cfg.base_dir, approvals=approvals)
+    brain = Brain(cfg.brain, cfg.persona, memory, cost_tracker, skydive_handler=skydive_handler)
     voice = VoiceEngine(cfg.voice, cfg.audio_output_dir, base_dir=cfg.base_dir)
     video = VideoWorker(cfg.video, cfg.video_repo_path)
-    approvals = ApprovalQueue(cfg.pending_actions_file)
     ledger = UploadLedger(cfg.ledger_file)
     youtube = YouTubeWorker(
         yt_cfg=cfg.youtube,
@@ -167,6 +177,9 @@ def _execute_pending_action(item, approvals: ApprovalQueue, youtube: YouTubeWork
         return approvals.execute_approved(item.action_id, file_worker.execute_approved_delete).execution_result
     if item.action_type == "cmd_execute":
         return approvals.execute_approved(item.action_id, cmd_worker.execute_approved).execution_result
+    if item.action_type == "skydive_control":
+        # v0.8.0: 승인된 PC 조작(mouse/keyboard)을 Skydive로 실행한다.
+        return approvals.execute_approved(item.action_id, lambda a: execute_skydive_action(a, cfg)).execution_result
     raise RuntimeError(f"알 수 없는 작업 유형: {item.action_type}")
 
 
@@ -614,6 +627,73 @@ def interactive_menu(cfg: AgentConfig) -> int:
             print("올바른 번호를 선택해 주세요.")
 
 
+def _skydive_bridge(cfg: AgentConfig) -> SkydiveBridge:
+    sk_cfg = SkydiveConfig.from_dict(cfg.raw.get("skydive") or {})
+    return SkydiveBridge(sk_cfg, base_dir=cfg.base_dir, approvals=ApprovalQueue(cfg.pending_actions_file))
+
+
+def cmd_skydive(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    """v0.8.0: Windows Skydive 로컬 MCP(PC 제어) CLI 진입점."""
+    action = args.sky_action
+    try:
+        bridge = _skydive_bridge(cfg)
+        client: SkydiveClient = bridge.client
+        if action == "status":
+            info = bridge.status()
+            print(
+                f"Skydive PC 제어: {'켜짐' if info['enabled'] else '꺼짐'}"
+                f" / 엔드포인트 {info['endpoint']} / 승인 모드 {info['approval_mode']}"
+            )
+            print(f"토큰 파일: {'있음' if info['token_file_exists'] else '없음'} (토큰 값은 출력하지 않음)")
+            if info.get("connected"):
+                print(f"연결됨 · 도구: {', '.join(info.get('tools') or [])}")
+                return 0
+            print(f"연결 안 됨: {info.get('error', '')}")
+            return 1
+        if action == "screenshot":
+            frame = client.screenshot(monitor=getattr(args, "monitor", None))
+            print(frame.summary())
+            return 0
+        if action == "apps":
+            res = client.ax("apps")
+            print(res.text() or "(목록 없음)")
+            return 0 if not res.is_error else 1
+        if action == "system-info":
+            res = client.system_info()
+            print(res.text() or "(내용 없음)")
+            return 0 if not res.is_error else 1
+        if action == "request":
+            text = " ".join(args.text).strip()
+            resp = bridge.handle_text(text)
+            if resp is None:
+                print("PC 조작 요청으로 인식되지 않았어요. 예: '화면 보여줘', '메모장 열어줘', '강아지 검색해줘'")
+                return 1
+            print(resp.text)
+            return 0 if resp.ok else 1
+        if action == "click":
+            res = client.mouse(
+                "click",
+                x=args.x,
+                y=args.y,
+                native_coords=bool(getattr(args, "native", False)),
+                button=str(getattr(args, "button", "left") or "left"),
+            )
+            print(res.text() or "(응답 없음)")
+            return 0 if not res.is_error else 1
+        if action == "type":
+            res = client.keyboard("type", text=args.text)
+            print(res.text() or "(응답 없음)")
+            return 0 if not res.is_error else 1
+        if action == "open":
+            client.open_via_run(args.target)
+            print(f"열기 요청 완료: {args.target}")
+            return 0
+    except SkydiveError as exc:
+        print(f"[스카이다이브] {exc}")
+        return 1
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     from aki_agent import __version__
 
@@ -718,6 +798,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_rapi.add_argument("--host", default=None, help="바인딩 호스트 (127.0.0.1 또는 Tailscale IP만 허용, 0.0.0.0 거부)")
     p_rapi.add_argument("--port", type=int, default=None, help="포트 번호 (기본 8765)")
 
+    p_sky = sub.add_parser("skydive", help="Windows Skydive 로컬 MCP(127.0.0.1:8766)로 PC 화면 확인·조작")
+    sky_sub = p_sky.add_subparsers(dest="sky_action", required=True)
+    sky_sub.add_parser("status", help="연결·토큰 상태 확인(토큰 값은 출력 안 함)")
+    p_sky_ss = sky_sub.add_parser("screenshot", help="모니터 스크린샷을 outputs/skydive에 저장하고 메타정보 출력")
+    p_sky_ss.add_argument("--monitor", type=int, default=None)
+    sky_sub.add_parser("apps", help="열려 있는 창·앱 목록(AX mode=apps)")
+    sky_sub.add_parser("system-info", help="시스템 정보(모니터·커서·활성 창)")
+    p_sky_req = sky_sub.add_parser("request", help="문장으로 PC 조작 요청 (예: '메모장 열어줘')")
+    p_sky_req.add_argument("text", nargs="+")
+    p_sky_click = sky_sub.add_parser("click", help="스크린샷 이미지 좌표로 클릭")
+    p_sky_click.add_argument("x", type=float)
+    p_sky_click.add_argument("y", type=float)
+    p_sky_click.add_argument("--native", action="store_true", help="이미 좌표가 원본(네이티브) 픽셀일 때")
+    p_sky_click.add_argument("--button", default="left")
+    p_sky_type = sky_sub.add_parser("type", help="현재 포커스에 텍스트 입력")
+    p_sky_type.add_argument("text")
+    p_sky_open = sky_sub.add_parser("open", help="Win+R로 앱 이름·URL 열기")
+    p_sky_open.add_argument("target")
+
     return parser
 
 
@@ -749,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_watch_jobs(args, cfg)
         if args.command == "remote-api":
             return cmd_remote_api(args, cfg)
+        if args.command == "skydive":
+            return cmd_skydive(args, cfg)
     except Exception as exc:
         print(f"[오류] {exc}")
         return 1

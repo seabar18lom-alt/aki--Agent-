@@ -129,6 +129,23 @@ def build_popup_stylesheet() -> str:
         color: #F1F5F9;
         font-size: 12px;
     }}
+    QLabel#progressText {{
+        color: #7DD3FC;
+        font-size: 11px;
+        font-weight: 700;
+        background: transparent;
+    }}
+    QProgressBar#popupProgress {{
+        border: 1px solid rgba(148, 163, 184, 90);
+        border-radius: 5px;
+        background: rgba(148, 163, 184, 36);
+        min-height: 10px;
+        max-height: 10px;
+    }}
+    QProgressBar#popupProgress::chunk {{
+        background-color: #38BDF8;
+        border-radius: 4px;
+    }}
     QScrollArea#chatScroll {{
         background: transparent;
         border: none;
@@ -167,6 +184,7 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
         QGraphicsDropShadowEffect,
         QHBoxLayout,
         QLabel,
+        QProgressBar,
         QPushButton,
         QScrollArea,
         QSizePolicy,
@@ -373,6 +391,21 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             self.sub_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             lay.addWidget(self.sub_label)
 
+            # --- v0.8.0 진행 표시(작업 중일 때만 보임 · 기본 숨김) ---
+            self.progress_text = QLabel("")
+            self.progress_text.setObjectName("progressText")
+            self.progress_text.setWordWrap(True)
+            self.progress_text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.progress_bar = QProgressBar()
+            self.progress_bar.setObjectName("popupProgress")
+            self.progress_bar.setTextVisible(False)
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(0)
+            self.progress_text.hide()
+            self.progress_bar.hide()
+            lay.addWidget(self.progress_text)
+            lay.addWidget(self.progress_bar)
+
             # --- 대화: 아키가 하는 말만 (스크롤 영역 + 동적 높이, 최대 높이 제한) ---
             self.chat_scroll = QScrollArea()
             self.chat_scroll.setObjectName("chatScroll")
@@ -552,6 +585,34 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
                     pass
             self._notice_timer.timeout.connect(self._clear_notice)
             self._notice_timer.start(4000)
+            self._relayout()
+
+        def set_progress(self, percent: int | None, text: str) -> None:
+            """v0.8.0: 호출 팝업 상태 영역에 진행률을 보여 준다. percent=None이면 단계만 표시(불확정 막대)."""
+            msg = str(text or "").strip()
+            if not msg:
+                self.clear_progress()
+                return
+            self.progress_text.setText(msg)
+            if percent is None:
+                self.progress_bar.setRange(0, 0)
+            else:
+                self.progress_bar.setRange(0, 100)
+                try:
+                    val = max(0, min(100, int(percent)))
+                except (TypeError, ValueError):
+                    val = 0
+                self.progress_bar.setValue(val)
+            self.progress_text.show()
+            self.progress_bar.show()
+            self._relayout()
+
+        def clear_progress(self) -> None:
+            if not self.progress_text.isVisible() and not self.progress_bar.isVisible():
+                return
+            self.progress_text.setText("")
+            self.progress_text.hide()
+            self.progress_bar.hide()
             self._relayout()
 
         def _clear_notice(self) -> None:

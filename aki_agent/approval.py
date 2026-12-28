@@ -15,6 +15,8 @@ EXTERNAL_ACTION_TYPES = frozenset({
     "file_overwrite",
     "file_delete",
     "cmd_execute",
+    # v0.8.0: Skydive PC 조작(mouse/keyboard) 승인 필요 시(approval 모드 또는 민감 키워드 포함)
+    "skydive_control",
 })
 
 

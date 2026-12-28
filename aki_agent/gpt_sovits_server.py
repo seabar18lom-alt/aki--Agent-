@@ -162,7 +162,9 @@ class GPTSoVITSServerManager:
         clock_fn: Callable[[], float] | None = None,
         discover_roots: list[str | Path] | None = None,
         home_dir: str | Path | None = None,
+        progress: Any | None = None,
     ) -> None:
+        self._progress = progress
         cfg = dict(server_cfg or {})
         self.base_dir = Path(base_dir).resolve() if base_dir is not None else None
         self.discover_roots = list(discover_roots) if discover_roots is not None else None
@@ -280,6 +282,16 @@ class GPTSoVITSServerManager:
             self.yaml_raw,
         ]
 
+    def _get_progress(self) -> Any:
+        if self._progress is not None:
+            return self._progress
+        try:
+            from aki_agent.progress import get_progress_tracker
+
+            return get_progress_tracker()
+        except Exception:
+            return None
+
     def is_healthy(self) -> bool:
         """서버가 HTTP 응답을 주는지 빠르게 확인한다(200/404/405 모두 생존으로 간주)."""
         for path in ("/docs", "/"):
@@ -381,6 +393,9 @@ class GPTSoVITSServerManager:
 
         cmd = self.build_command(py_exe)
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        tracker = self._get_progress()
+        if tracker is not None:
+            tracker.start("GPT-SoVITS 서버 준비", ["서버 프로세스 시작", "모델·가중치 로딩 대기"])
         kwargs: dict[str, Any] = {
             "cwd": str(install),
             "stdin": subprocess.DEVNULL,
@@ -399,6 +414,8 @@ class GPTSoVITSServerManager:
             self._close_log_handle()
             self._proc = None
             self._owned = False
+            if tracker is not None:
+                tracker.finish(False, f"GPT-SoVITS 서버 기동 실패: {exc}")
             return ServerStatus(
                 running=False,
                 owned=False,
@@ -409,6 +426,8 @@ class GPTSoVITSServerManager:
                 discovered=discovered,
             )
 
+        if tracker is not None:
+            tracker.set_stage(2, "모델·가중치 로딩 대기")
         deadline = self._clock() + max(0.5, self.startup_timeout_sec)
         while self._clock() < deadline:
             poll_fn = getattr(self._proc, "poll", None)
@@ -417,6 +436,8 @@ class GPTSoVITSServerManager:
                 self._owned = False
                 self._proc = None
                 self._close_log_handle()
+                if tracker is not None:
+                    tracker.finish(False, f"GPT-SoVITS 서버가 기동 중 종료되었습니다(exit={code})")
                 return ServerStatus(
                     running=False,
                     owned=False,
@@ -433,6 +454,8 @@ class GPTSoVITSServerManager:
                 base_msg = "GPT-SoVITS 서버를 자동 기동했습니다."
                 if discovered:
                     base_msg += f" (설치 폴더 자동 발견: {install})"
+                if tracker is not None:
+                    tracker.finish(True, "GPT-SoVITS 서버 준비 완료")
                 return ServerStatus(
                     running=True,
                     owned=True,
@@ -446,6 +469,8 @@ class GPTSoVITSServerManager:
             self._sleep(0.5)
 
         self.stop()
+        if tracker is not None:
+            tracker.finish(False, f"GPT-SoVITS 서버 응답 대기 시간 초과({self.startup_timeout_sec:.0f}s)")
         return ServerStatus(
             running=False,
             owned=False,

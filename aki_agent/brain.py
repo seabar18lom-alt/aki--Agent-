@@ -285,6 +285,7 @@ class Brain:
         cost_tracker: DailyCostTracker,
         http_post: Callable[..., Any] | None = None,
         now_provider: Callable[[], datetime] | None = None,
+        skydive_handler: Callable[[str], Any] | None = None,
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
@@ -292,6 +293,8 @@ class Brain:
         self.cost_tracker = cost_tracker
         self._http_post = http_post or requests.post
         self._now_provider = now_provider
+        # v0.8.0: PC 조작(Skydive) 요청이면 LLM을 거치지 않고 skydive.SkydiveBridge.handle_text로 넘긴다.
+        self._skydive_handler = skydive_handler
 
     def _current_datetime(self) -> datetime:
         """매 요청 시각(테스트에서는 now_provider로 고정 주입 가능)."""
@@ -557,7 +560,46 @@ class Brain:
                 ) from api_exc
 
     # --- 공개 진입점 ---------------------------------------------------
+    def _try_skydive(self, user_text: str) -> BrainReply | None:
+        """v0.8.0: PC 제어(Skydive) 의도면 처리 결과를 BrainReply로 돌려준다(일반 대화면 None).
+
+        스크린샷 바이너리는 넘기지 않고, skydive.py가 저장한 메타텍스트(해상도·배율·경로)만 답변으로 쓴다.
+        """
+        handler = self._skydive_handler
+        if handler is None:
+            return None
+        try:
+            res = handler(user_text)
+        except Exception as exc:
+            return BrainReply(
+                text=f"PC 제어 처리 중 문제가 생겼어요: {exc}",
+                provider="skydive",
+                model="error",
+                routing_reason="skydive_error",
+            )
+        if res is None:
+            return None
+        text = str(getattr(res, "text", res) or "").strip()
+        if not text:
+            return None
+        kind = str(getattr(res, "kind", "skydive") or "skydive")
+        self.memory.append("user", user_text)
+        self.memory.append("assistant", text)
+        self.memory.maybe_summarize()
+        return BrainReply(
+            text=text,
+            provider="skydive",
+            model=kind,
+            estimated_cost_usd=0.0,
+            used_fallback=False,
+            escalated=False,
+            routing_reason="skydive",
+        )
+
     def chat(self, user_text: str) -> BrainReply:
+        sky = self._try_skydive(user_text)
+        if sky is not None:
+            return sky
         messages = self._build_messages(user_text)
         fb = self._fallback_cfg()
         fb_enabled = bool(fb.get("enabled", False))

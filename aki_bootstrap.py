@@ -50,12 +50,19 @@ BACKUP_DIR = ".backup_prev"
 LAUNCHER_NEW_SUFFIX = ".new"
 LAUNCHER_UPDATE_FLAG = "--update-from-launcher"
 SELF_REPLACE_FLAG = "--self-replace"
+APPLY_RELAUNCH_FLAG = "--apply-pending-and-relaunch"
+WAIT_PID_FLAG = "--wait-pid"
+LAST_ERROR_FILE = ".update_last_error.json"
 LAUNCH_APP_FLAG = "--skip-update-check"
 LAUNCHER_ENV = "AKI_LAUNCHED_BY_LAUNCHER"
 DEFAULT_MANIFEST_URL = "https://api.github.com/repos/seabar18lom-alt/aki--Agent-/releases/latest"
 USER_AGENT = "aki-agent-launcher"
 GITHUB_API_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
 CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+# v0.8.0: 자동 핸드오버(임시 업데이터 사본)에서는 영구 런처 파일을 건드리지 않는다.
+HANDOVER_PRESERVE_LAUNCHER_REL = ("dist/AkiAgentLauncher.exe",)
 LOG_REL = ("outputs", "logs", "launcher.log")
 LOG_MAX_BYTES = 512 * 1024
 
@@ -96,7 +103,7 @@ class UpdatePlan:
 
 @dataclass
 class RunResult:
-    action: str  # launched | already_running | updated_launched | update_failed_launched | self_replace_handoff | error
+    action: str  # launched | already_running | updated_launched | update_failed_launched | self_replace_handoff | pending_applied_relaunched | pending_missing_launched | apply_failed_launched | apply_deferred_parent_alive | error
     launched: bool = False
     updated_from: str = ""
     updated_to: str = ""
@@ -324,8 +331,12 @@ def download_and_verify(
     expected_sha256: str,
     timeout: float = 180.0,
     opener: Callable[..., Any] | None = None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """zip을 스트리밍 저장하고 SHA-256을 검증한다. 실패 시 파일을 삭제한다."""
+    """zip을 스트리밍 저장하고 SHA-256을 검증한다. 실패 시 파일을 삭제한다.
+
+    v0.8.0: progress_cb(받은_바이트, 전체_바이트)로 실제 다운로드 진행률을 알린다(Content-Length 없으면 total=0).
+    """
     expected = str(expected_sha256 or "").strip().lower()
     if not expected:
         raise LauncherError("업데이트 보안 검증 실패: SHA-256 해시가 없습니다.")
@@ -334,6 +345,15 @@ def download_and_verify(
     part = dest.with_name(dest.name + ".part")
     req = urlrequest.Request(url, headers={"User-Agent": USER_AGENT})
     open_fn = opener or urlrequest.urlopen
+
+    def _report(done: int, total: int) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(int(done), int(total))
+        except Exception:
+            pass
+
     try:
         h = hashlib.sha256()
         written = 0
@@ -341,6 +361,14 @@ def download_and_verify(
             status = int(getattr(resp, "status", 200) or 200)
             if status >= 400:
                 raise LauncherError(f"업데이트 다운로드 HTTP 오류({status})")
+            total = 0
+            headers = getattr(resp, "headers", None)
+            if headers is not None:
+                try:
+                    total = int(headers.get("Content-Length", 0) or 0)
+                except (TypeError, ValueError):
+                    total = 0
+            _report(0, total)
             with part.open("wb") as out:
                 while True:
                     chunk = resp.read(256 * 1024)
@@ -349,6 +377,7 @@ def download_and_verify(
                     out.write(chunk)
                     h.update(chunk)
                     written += len(chunk)
+                    _report(written, total)
         if written == 0:
             raise LauncherError("다운로드된 업데이트 파일이 비어 있습니다.")
         actual = h.hexdigest().lower()
@@ -434,11 +463,13 @@ def apply_staging(
     running_exe: str | Path | None = None,
     backup_dir_name: str = BACKUP_DIR,
     copy_fn: Callable[[Path, Path], Any] = shutil.copy2,
+    skip_rel_paths: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """스테이징 파일을 앱 폴더에 적용한다. 기존 파일은 `.backup_prev`에 백업하고 실패 시 원상 복구한다.
 
     - 현재 실행 중인 런처 파일(running_exe)과 같은 경로는 덮어쓸 수 없으므로 옆에 `.new`로 둔다.
-    - 반환: {"applied": [...], "created": [...], "launcher_new": path|None}
+    - v0.8.0 `skip_rel_paths`: 자동 핸드오버(임시 업데이터 사본)에서 영구 런처처럼 그대로 둘 파일을 건너뛴다.
+    - 반환: {"applied": [...], "created": [...], "launcher_new": path|None, "skipped": [...]}
     """
     root = Path(app_dir).resolve()
     staging = Path(staging_dir).resolve()
@@ -451,8 +482,10 @@ def apply_staging(
             running = Path(running_exe).resolve()
         except OSError:
             running = None
+    skip_set = {str(p).replace("\\", "/").lstrip("./").lower() for p in (skip_rel_paths or ())}
 
     applied: list[str] = []
+    skipped: list[str] = []
     backed_up: list[tuple[Path, Path]] = []
     created: list[Path] = []
     launcher_new: Path | None = None
@@ -462,6 +495,10 @@ def apply_staging(
             if not src.is_file():
                 continue
             rel = src.relative_to(staging).as_posix()
+            if rel.lower() in skip_set:
+                # 영구 런처 등 보존 대상: 삭제·이동·복사 없이 그대로 둔다.
+                skipped.append(rel)
+                continue
             dest = (root / rel).resolve()
             try:
                 dest.relative_to(root)
@@ -511,7 +548,12 @@ def apply_staging(
                 pass
         raise
 
-    return {"applied": applied, "created": [str(p) for p in created], "launcher_new": str(launcher_new) if launcher_new else ""}
+    return {
+        "applied": applied,
+        "created": [str(p) for p in created],
+        "launcher_new": str(launcher_new) if launcher_new else "",
+        "skipped": skipped,
+    }
 
 
 def cleanup_staging(app_dir: str | Path, staging_name: str = STAGING_DIR) -> None:
@@ -543,7 +585,12 @@ def clear_pending(app_dir: str | Path) -> None:
         pass
 
 
-def apply_pending_if_any(app_dir: str | Path, running_exe: str | Path | None = None) -> dict[str, Any] | None:
+def apply_pending_if_any(
+    app_dir: str | Path,
+    running_exe: str | Path | None = None,
+    *,
+    skip_rel_paths: tuple[str, ...] | None = None,
+) -> dict[str, Any] | None:
     """앱이 남긴 `.update_pending.json` + `.update_staging`이 유효하면 네트워크 없이 적용한다."""
     pending = read_pending(app_dir)
     if not pending:
@@ -553,10 +600,166 @@ def apply_pending_if_any(app_dir: str | Path, running_exe: str | Path | None = N
     if not staging.is_dir():
         clear_pending(app_dir)
         return None
-    result = apply_staging(app_dir, staging, running_exe=running_exe)
+    result = apply_staging(app_dir, staging, running_exe=running_exe, skip_rel_paths=skip_rel_paths)
     clear_pending(app_dir)
     cleanup_staging(app_dir, staging_name)
     return {"version": str(pending.get("version", "")), **result}
+
+
+def write_last_error(app_dir: str | Path, message: str) -> None:
+    """자동 업데이트 핸드오버 실패를 다음 앱 실행 때 알 수 있도록 남긴다(토큰·비밀값 없음)."""
+    try:
+        payload = {
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "message": str(message or "")[:800],
+        }
+        (Path(app_dir) / LAST_ERROR_FILE).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def read_last_error(app_dir: str | Path) -> dict[str, Any] | None:
+    path = Path(app_dir) / LAST_ERROR_FILE
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def clear_last_error(app_dir: str | Path) -> None:
+    try:
+        (Path(app_dir) / LAST_ERROR_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def run_apply_pending_and_relaunch(
+    app_dir: str | Path,
+    wait_pid: int | None = None,
+    *,
+    pid_alive_fn: Callable[[int], bool] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    wait_timeout_sec: float = 30.0,
+    popen_fn: Callable[..., Any] | None = None,
+    preserve_launcher: bool = True,
+    max_apply_attempts: int = 8,
+    apply_retry_delay_sec: float = 0.5,
+) -> RunResult:
+    """`--apply-pending-and-relaunch` 자식 모드 (v0.8.0 자동 업데이트 핸드오버).
+
+    임시 폴더(%TEMP%\\aki_updater_*)로 복사되어 도는 업데이터 사본이 실행한다.
+    1) 본 앱 PID가 끝나기를 기다린다(최대 wait_timeout_sec, 기본 30초).
+       - 시간 초과 때까지 살아 있으면 덮어쓰지 않고 미루고(action=apply_deferred_parent_alive) 종료한다.
+         예약본은 그대로 남아 다음 실행 때 적용된다.
+    2) `.update_pending.json` + `.update_staging`을 설치 폴더에 적용한다(파일 잠김 시 몇 번 재시도).
+       - 영구 런처(`dist/AkiAgentLauncher.exe`)는 이 자동 흐름에서 삭제·이동·교체하지 않는다.
+       - 실패 시 롤백(apply_staging 내부) + `.update_last_error.json` 기록 → 원래 앱 다시 실행.
+    3) 임시 업데이터 자신은 스스로 종료한다(호출자가 반환값으로 처리).
+
+    반환 action: pending_applied_relaunched | pending_missing_launched | apply_failed_launched
+    """
+    root = Path(app_dir).resolve()
+    result = RunResult(action="pending_missing_launched")
+    write_log(root, f"apply-pending-and-relaunch start (pid={os.getpid()}, wait_pid={wait_pid})")
+
+    injected_sleep = sleep_fn is not None
+    sleep = sleep_fn or time.sleep
+    alive = pid_alive_fn or default_is_pid_alive
+    if wait_pid is not None:
+        max_iters = max(1, int(max(0.1, float(wait_timeout_sec)) / 0.25))
+        deadline = time.monotonic() + max(0.0, float(wait_timeout_sec))
+        iters = 0
+        while True:
+            try:
+                still_alive = bool(alive(int(wait_pid)))
+            except Exception:
+                still_alive = False
+            if not still_alive:
+                break
+            if injected_sleep:
+                if iters >= max_iters:
+                    break
+            elif time.monotonic() >= deadline:
+                break
+            sleep(0.25)
+            iters += 1
+        if still_alive:
+            # 30초를 넘겨도 이전 앱이 살아 있으면(종료 지연·잠금) 무리하게 덮어쓰지 않고 다음 실행으로 미룬다.
+            msg = (
+                f"이전 앱(PID {wait_pid})이 {wait_timeout_sec:g}초 안에 종료되지 않아 "
+                "업데이트 적용을 미뤘습니다. 예약본은 그대로 두었으니 다음 실행 때 적용됩니다."
+            )
+            write_log(root, msg)
+            write_last_error(root, msg)
+            result.action = "apply_deferred_parent_alive"
+            result.error = msg
+            result.messages.append(msg)
+            return result
+
+    pending = read_pending(root)
+    staging_name = str((pending or {}).get("staging_dir") or STAGING_DIR)
+    if not pending or not (root / staging_name).is_dir():
+        write_log(root, "예약된 업데이트가 없어 원래 앱을 다시 실행합니다.")
+        clear_pending(root)
+        cleanup_staging(root, staging_name)
+        app_exe = resolve_app_exe(root)
+        result.launched = bool(app_exe is not None and launch_app(app_exe, root, popen_fn=popen_fn))
+        result.action = "pending_missing_launched"
+        return result
+
+    before_version = read_local_version(root)
+    skip = HANDOVER_PRESERVE_LAUNCHER_REL if preserve_launcher else None
+    applied: dict[str, Any] | None = None
+    last_exc: Exception | None = None
+    for attempt in range(max(1, int(max_apply_attempts))):
+        try:
+            applied = apply_pending_if_any(root, running_exe=None, skip_rel_paths=skip)
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            write_log(root, f"업데이트 적용 시도 {attempt + 1}/{max_apply_attempts} 실패: {exc}")
+            if attempt < max(1, int(max_apply_attempts)) - 1:
+                sleep(max(0.0, float(apply_retry_delay_sec)))
+
+    if applied is None:
+        msg = f"업데이트 적용 실패(원래 버전 {before_version} 유지): {last_exc}"
+        write_log(root, msg)
+        write_last_error(root, msg)
+        # 손상된 예약본을 남기면 다음 실행마다 같은 실패가 반복되므로 정리한다(사용자는 다시 업데이트 확인).
+        clear_pending(root)
+        cleanup_staging(root, staging_name)
+        result.error = msg
+        result.action = "apply_failed_launched"
+        result.messages.append(msg)
+    else:
+        result.updated_from = before_version
+        result.updated_to = str(applied.get("version") or "")
+        result.action = "pending_applied_relaunched"
+        if applied.get("skipped"):
+            write_log(root, f"영구 런처는 자동 핸드오버에서 그대로 유지: {', '.join(applied['skipped'])}")
+        write_log(
+            root,
+            f"예약 업데이트 자동 적용 완료: {before_version} → {result.updated_to or 'new'} "
+            f"(파일 {len(applied.get('applied', []))}개)",
+        )
+        clear_last_error(root)
+
+    app_exe = resolve_app_exe(root)
+    launched = bool(app_exe is not None and launch_app(app_exe, root, popen_fn=popen_fn))
+    result.launched = launched
+    if not launched:
+        msg = "업데이트 후 AkiAgent.exe를 다시 실행하지 못했습니다."
+        result.error = result.error or msg
+        result.messages.append(msg)
+        write_log(root, msg)
+        write_last_error(root, msg)
+    else:
+        write_log(root, f"새 버전 앱 시작 (버전 {read_local_version(root)})")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -711,18 +914,25 @@ def run_self_replace(
     target = Path(target_exe)
     replaced = False
     try:
+        src_exe = Path(my_exe) if my_exe is not None else target
         if my_exe is not None and my_exe == target.resolve():
             replaced = True  # 이미 새 런처 위치에서 실행 중
         else:
             for _ in range(25):
                 try:
-                    os.replace(str(my_exe) if my_exe is not None else str(target), str(target))
+                    # v0.8.0: 원본을 바로 옮기면 도중에 target이 사라질 수 있어, 사본을 만들어 교체한다.
+                    swap = target.with_name(target.name + ".swap")
+                    shutil.copy2(src_exe, swap)
+                    os.replace(str(swap), str(target))
                     replaced = True
                     break
                 except Exception:
                     sleep(0.2)
+        if replaced and target.is_file():
+            write_log(app_dir, f"런처 자기 교체 완료({target.name} 유지)")
     except Exception as exc:
         result.messages.append(f"런처 교체 실패: {exc}")
+        write_log(app_dir, f"런처 자기 교체 실패: {exc}")
     # 남은 스테이징 정리
     try:
         cleanup_staging(app_dir)
@@ -949,6 +1159,27 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     frozen = bool(getattr(sys, "frozen", False))
     my_exe = Path(sys.executable).resolve() if frozen else Path(__file__).resolve().parent / "run_launcher.py"
+    # --apply-pending-and-relaunch <app_dir> [--wait-pid <pid>] (v0.8.0 임시 업데이터 사본 모드)
+    if APPLY_RELAUNCH_FLAG in args:
+        idx = args.index(APPLY_RELAUNCH_FLAG)
+        try:
+            app_dir_s = args[idx + 1]
+        except IndexError:
+            return 1
+        wait_pid: int | None = None
+        if WAIT_PID_FLAG in args:
+            j = args.index(WAIT_PID_FLAG)
+            try:
+                wait_pid = int(args[j + 1])
+            except (IndexError, ValueError):
+                wait_pid = None
+        try:
+            res = run_apply_pending_and_relaunch(app_dir_s, wait_pid)
+            return 0 if res.launched else 1
+        except Exception as exc:  # pragma: no cover - 최상위 안전망
+            write_log(app_dir_s, f"apply-pending-and-relaunch 예외: {exc}")
+            write_last_error(app_dir_s, f"업데이트 적용 중 예외: {exc}")
+            return 1
     # --self-replace <target> <old_pid> <app_exe> <app_dir>
     if SELF_REPLACE_FLAG in args:
         idx = args.index(SELF_REPLACE_FLAG)

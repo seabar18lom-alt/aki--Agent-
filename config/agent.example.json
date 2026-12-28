@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -241,6 +241,23 @@
     "token_env": "AKI_REMOTE_TOKEN",
     "allow_tailscale": true,
     "note": "폰용 경량 PWA 리모컨 서버입니다. 기본 바인딩은 127.0.0.1이며 Tailscale IP(100.64.0.0/10)만 추가 허용합니다(0.0.0.0 거부). 공유 토큰은 설정 파일에 적지 말고 환경 변수 AKI_REMOTE_TOKEN으로만 지정하세요."
+  },
+  "skydive": {
+    "enabled": true,
+    "endpoint": "http://127.0.0.1:8766/mcp",
+    "token_path": "",
+    "timeout_sec": 30,
+    "retry_attempts": 3,
+    "retry_delay_sec": 1.0,
+    "approval_mode": "direct",
+    "screenshot_dir": "outputs/skydive",
+    "frame_max_age_sec": 30,
+    "max_text_chars": 1500,
+    "note": "Windows Skydive 로컬 MCP(127.0.0.1:8766) PC 제어. 토큰은 %LOCALAPPDATA%\\GUI-Owl-MCP\\hermes-token.txt에서 런타임에만 읽고 절대 저장·로그하지 않는다. approval_mode=direct는 하연님이 2026-12-28 '그럴 목적으로 시키는 거'라고 승인한 UI 조작 모드(결제·삭제·로그인 등 민감 조작은 approval 큐로 보냄). approval_mode=approval이면 모든 mouse/keyboard가 승인 대기한다."
+  },
+  "progress": {
+    "enabled": true,
+    "note": "업데이트·서버 기동·PC 조작 진행률을 트레이 툴팁과 미니 진행 카드에 실제 측정값(바이트/단계)으로만 표시한다. false면 표시하지 않는다."
   },
   "youtube": {
     "expected_channel_id": "UC0ddYeG_lC9uwZ_mRhClB-g",

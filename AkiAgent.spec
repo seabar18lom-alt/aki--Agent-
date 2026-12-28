@@ -40,6 +40,8 @@ hiddenimports = [
     "aki_agent.remote_api",
     "aki_agent.wake_word",
     "aki_agent.wake_popup",
+    "aki_agent.skydive",
+    "aki_agent.progress",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

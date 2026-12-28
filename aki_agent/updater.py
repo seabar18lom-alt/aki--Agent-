@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,6 +32,12 @@ UPDATE_PENDING_FILE = ".update_pending.json"
 UPDATE_STAGING_DIR = ".update_staging"
 UPDATE_SKIP_FLAG = "--skip-update-check"
 LAUNCHER_ENV = "AKI_LAUNCHED_BY_LAUNCHER"
+# v0.8.0 자동 업데이트 핸드오버: 임시 사본 업데이터가 이 플래그로 실행된다(aki_bootstrap.py).
+APPLY_RELAUNCH_FLAG = "--apply-pending-and-relaunch"
+WAIT_PID_FLAG = "--wait-pid"
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+LAUNCHER_EXE_REL = ("dist", "AkiAgentLauncher.exe")
 
 DEFAULT_PRESERVE_PATHS = (
     "config/agent.json",
@@ -238,8 +245,13 @@ def download_update_zip(
     expected_sha256: str,
     timeout_sec: float = 60.0,
     http_get: Callable[..., Any] | None = None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """스트리밍으로 zip을 내려받아 SHA-256을 검증한다. 실패 시 임시 파일을 삭제한다."""
+    """스트리밍으로 zip을 내려받아 SHA-256을 검증한다. 실패 시 임시 파일을 삭제한다.
+
+    v0.8.0: progress_cb(받은_바이트, 전체_바이트)로 실제 다운로드 진행률을 알린다.
+    전체 크기는 HTTP Content-Length 헤더에서만 읽는다(없으면 0 → 퍼센트를 지어내지 않는다).
+    """
     clean_url = str(url or "").strip()
     if not clean_url:
         raise UpdateError("업데이트 다운로드 URL이 비어 있습니다.")
@@ -249,6 +261,14 @@ def download_update_zip(
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_dir / "update_download.zip.part"
     final_path = dest_dir / "update_download.zip"
+
+    def _report(done: int, total: int) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(int(done), int(total))
+        except Exception:
+            pass
 
     try:
         if http_get is None:
@@ -261,6 +281,13 @@ def download_update_zip(
         else:
             resp = http_get(clean_url, stream=True, timeout=timeout_sec)
         resp.raise_for_status()
+        total_bytes = 0
+        try:
+            headers = getattr(resp, "headers", None) or {}
+            total_bytes = int(headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            total_bytes = 0
+        _report(0, total_bytes)
         written_bytes = 0
         with tmp_path.open("wb") as out:
             iter_fn = getattr(resp, "iter_content", None)
@@ -269,12 +296,14 @@ def download_update_zip(
                     if chunk:
                         out.write(chunk)
                         written_bytes += len(chunk)
+                        _report(written_bytes, total_bytes)
             else:
                 content = getattr(resp, "content", b"")
                 if not content:
                     raise UpdateError("다운로드된 업데이트 파일이 비어 있습니다.")
                 out.write(content)
                 written_bytes = len(content)
+                _report(written_bytes, total_bytes)
         if written_bytes == 0:
             raise UpdateError("다운로드된 업데이트 파일이 비어 있습니다.")
         verify_sha256(tmp_path, expected_sha256)
@@ -537,6 +566,81 @@ def clear_update_pending(target_dir: Path) -> None:
         pass
 
 
+def resolve_launcher_for_handover(target_dir: Path) -> Path | None:
+    """자동 업데이트 핸드오버에 복사해 쓸 영구 런처(AkiAgentLauncher.exe)를 찾는다(삭제·이동하지 않음)."""
+    root = Path(target_dir).resolve()
+    for candidate in (root.joinpath(*LAUNCHER_EXE_REL), root / "AkiAgentLauncher.exe"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def spawn_update_handover(
+    target_dir: Path,
+    parent_pid: int,
+    *,
+    launcher_path: str | Path | None = None,
+    temp_dir: str | Path | None = None,
+    popen_fn: Callable[..., Any] | None = None,
+    copy_fn: Callable[[Path, Path], Any] = shutil.copy2,
+) -> dict[str, Any]:
+    """v0.8.0: 임시 폴더로 업데이터(런처) 사본을 복사해 detached로 띄운다.
+
+    - 사본: `%TEMP%\\aki_updater_<pid>_<ts>\\AkiAgentUpdater.exe`
+    - 인자: `--apply-pending-and-relaunch <app_dir> --wait-pid <pid>`
+    - 부모 앱은 곧 종료되고, 사본이 PID 종료 대기 → 스테이징 적용 → `dist\\AkiAgent.exe` 재실행을 한다.
+    - 영구 `dist\\AkiAgentLauncher.exe`는 복사 원본으로만 읽고 삭제·이동·교체하지 않는다.
+    - 반환: {"spawned": bool, "temp_exe": str, "error": str}
+    """
+    root = Path(target_dir).resolve()
+    src = Path(launcher_path) if launcher_path else resolve_launcher_for_handover(root)
+    if src is None or not src.is_file():
+        return {"spawned": False, "temp_exe": "", "error": "설치 폴더에 AkiAgentLauncher.exe가 없어요"}
+    try:
+        tmp_root = Path(temp_dir) if temp_dir else Path(tempfile.gettempdir())
+        work = tmp_root / f"aki_updater_{int(parent_pid)}_{int(time.time())}"
+        work.mkdir(parents=True, exist_ok=True)
+        temp_exe = work / "AkiAgentUpdater.exe"
+        copy_fn(src, temp_exe)
+        if not temp_exe.is_file() or temp_exe.stat().st_size <= 0:
+            return {"spawned": False, "temp_exe": str(temp_exe), "error": "임시 업데이터 사본을 만들지 못했어요"}
+        args = [
+            str(temp_exe),
+            APPLY_RELAUNCH_FLAG,
+            str(root),
+            WAIT_PID_FLAG,
+            str(int(parent_pid)),
+        ]
+        kwargs: dict[str, Any] = {
+            "cwd": str(root),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            # 부모(앱)가 종료해도 살아 있도록 콘솔·그룹에서 분리한다.
+            kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        popen = popen_fn or subprocess.Popen
+        popen(args, **kwargs)
+        return {"spawned": True, "temp_exe": str(temp_exe), "error": ""}
+    except Exception as exc:
+        return {"spawned": False, "temp_exe": "", "error": f"임시 업데이터 실행 실패: {exc}"}
+
+
+def _resolve_progress(progress: Any = None) -> Any:
+    if progress is not None:
+        return progress
+    try:
+        from aki_agent.progress import get_progress_tracker
+
+        return get_progress_tracker()
+    except Exception:
+        return None
+
+
 def stage_update_for_launcher(
     upd: UpdateInfo,
     target_dir: Path,
@@ -544,11 +648,12 @@ def stage_update_for_launcher(
     http_get: Callable[..., Any] | None = None,
     preserve_paths: tuple[str, ...] = DEFAULT_PRESERVE_PATHS,
     staging_dir_name: str = UPDATE_STAGING_DIR,
+    progress: Any = None,
 ) -> dict[str, Any]:
-    """v0.7.2: 실행 중인 .exe를 건드리지 않고 새 버전을 .update_staging에 준비만 해 둔다.
+    """v0.8.0: 실행 중인 .exe를 건드리지 않고 새 버전을 .update_staging에 준비만 해 둔다.
 
-    실제 파일 교체는 앱이 종료된 뒤 다음 실행 때 부트스트랩 런처(AkiAgentLauncher.exe)가 한다.
-    (실행 중인 AkiAgent.exe를 updater.bat으로 덮어쓰다 python311.dll LoadLibrary 오류가 나던 문제의 근본 해결)
+    실제 파일 교체는 앱이 종료된 뒤 자동 핸드오버(임시 업데이터 사본) 또는 수동 실행한
+    AkiAgentLauncher.exe가 한다. 진행률은 실제 단계 수 + 실제 다운로드 바이트로만 보고한다.
     """
     target_dir = Path(target_dir).resolve()
     if not upd.has_update or not is_newer_version(upd.current_version, upd.latest_version):
@@ -563,24 +668,41 @@ def stage_update_for_launcher(
     if not str(upd.sha256 or "").strip():
         raise UpdateError("업데이트 보안 검증 실패: manifest에 SHA-256 해시가 없습니다.")
 
-    staging = target_dir / str(staging_dir_name or UPDATE_STAGING_DIR)
-    with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        zip_path = download_update_zip(
-            url=upd.download_url,
-            dest_dir=tmp_dir,
-            expected_sha256=upd.sha256,
-            timeout_sec=timeout_sec,
-            http_get=http_get,
+    tracker = _resolve_progress(progress)
+    if tracker is not None:
+        tracker.start(f"업데이트 v{upd.latest_version} 준비", ["다운로드", "압축 검증·해제", "업데이트 예약"])
+    try:
+        staging = target_dir / str(staging_dir_name or UPDATE_STAGING_DIR)
+        with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            if tracker is not None:
+                tracker.set_stage(1, "다운로드")
+            zip_path = download_update_zip(
+                url=upd.download_url,
+                dest_dir=tmp_dir,
+                expected_sha256=upd.sha256,
+                timeout_sec=timeout_sec,
+                http_get=http_get,
+                progress_cb=tracker.bytes_callback() if tracker is not None else None,
+            )
+            if tracker is not None:
+                tracker.set_stage(2, "압축 검증·해제")
+            extract_zip_to_staging(zip_path, staging, upd.sha256, preserve_paths=preserve_paths)
+        if tracker is not None:
+            tracker.set_stage(3, "업데이트 예약")
+        pending_path = write_update_pending(
+            target_dir,
+            version=upd.latest_version,
+            sha256=upd.sha256,
+            source="in_app",
+            staging_dir=str(staging_dir_name or UPDATE_STAGING_DIR),
         )
-        extract_zip_to_staging(zip_path, staging, upd.sha256, preserve_paths=preserve_paths)
-    pending_path = write_update_pending(
-        target_dir,
-        version=upd.latest_version,
-        sha256=upd.sha256,
-        source="in_app",
-        staging_dir=str(staging_dir_name or UPDATE_STAGING_DIR),
-    )
+    except Exception as exc:
+        if tracker is not None:
+            tracker.finish(False, f"업데이트 준비 실패: {exc}")
+        raise
+    if tracker is not None:
+        tracker.finish(True, f"v{upd.latest_version} 업데이트 준비 완료")
     return {
         "mode": "staged_for_launcher",
         "version": upd.latest_version,
@@ -589,8 +711,7 @@ def stage_update_for_launcher(
         "applied_count": 0,
         "requires_exit": True,
         "message": (
-            f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료한 뒤 다음에 AkiAgentLauncher.exe로 "
-            "실행하면 새 버전으로 교체해서 켜 드립니다."
+            f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료하고 업데이트합니다. 자동으로 다시 켜집니다."
         ),
     }
 
@@ -604,13 +725,19 @@ def perform_update(
     launcher: Callable[..., Any] | None = None,
     preserve_paths: tuple[str, ...] = DEFAULT_PRESERVE_PATHS,
     backup_dir_name: str = ".backup_prev",
+    progress: Any = None,
+    parent_pid: int | None = None,
+    handover: bool = True,
+    temp_dir: str | Path | None = None,
+    launcher_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """원클릭 업데이트 실행: 최신 여부 확인 -> 다운로드 -> SHA-256 검증 -> 인플레이스 적용 또는 런처 예약 스테이징.
+    """원클릭 업데이트 실행: 최신 여부 확인 → 다운로드 → SHA-256 검증 → 적용 또는 스테이징 + 자동 핸드오버.
 
-    v0.7.2부터 Windows .exe(frozen) 실행 중에는 updater.bat으로 실행 파일을 덮어쓰지 않는다.
-    대신 `.update_staging`에 안전하게 추출하고 `.update_pending.json`을 남긴 뒤 종료하면,
-    다음 실행 때 부트스트랩 런처가 AkiAgent.exe가 떠 있지 않은 상태에서 교체한다.
-    (기존 updater.bat 생성 함수 `write_updater_bat`는 수동 복구용으로만 남겨 둔다.)
+    v0.8.0부터 Windows .exe(frozen) 실행 중에는 `.update_staging` 준비 후
+    임시 폴더 사본 업데이터(`--apply-pending-and-relaunch`)를 detached로 먼저 띄우고,
+    앱은 종료만 한다. 사본이 PID 종료 대기 → 스테이징 적용 → 새 `AkiAgent.exe` 재실행까지 한다.
+    영구 `dist\\AkiAgentLauncher.exe`는 자동 흐름에서 건드리지 않는다.
+    `handover=False` 또는 사본 생성·실행 실패 시에는 기존처럼 예약만 남기고(다음 수동 런처 실행 때 적용) 안내한다.
     """
     target_dir = Path(target_dir).resolve()
     if not upd.has_update or not is_newer_version(upd.current_version, upd.latest_version):
@@ -627,34 +754,76 @@ def perform_update(
 
     frozen = bool(getattr(sys, "frozen", False)) if is_frozen_exe is None else bool(is_frozen_exe)
     if frozen:
-        return stage_update_for_launcher(
+        staged = stage_update_for_launcher(
             upd,
             target_dir,
             timeout_sec=timeout_sec,
             http_get=http_get,
             preserve_paths=preserve_paths,
+            progress=progress,
         )
+        if staged.get("mode") != "staged_for_launcher":
+            return staged
+        if not handover:
+            return staged
+        result = spawn_update_handover(
+            target_dir,
+            int(parent_pid if parent_pid is not None else os.getpid()),
+            launcher_path=launcher_path,
+            temp_dir=temp_dir,
+            popen_fn=launcher,
+        )
+        staged["handover"] = result
+        if result.get("spawned"):
+            staged["requires_exit"] = True
+            staged["message"] = (
+                f"v{upd.latest_version} 업데이트를 준비했어요. 앱을 종료하고 업데이트합니다. 자동으로 다시 켜집니다."
+            )
+        else:
+            # 임시 업데이터를 못 띄우면 앱은 계속 띄워 둔다(트레이가 handover.spawned=False를 보고 종료하지 않음).
+            # 예약본(.update_pending.json + .update_staging)은 남아 있으므로 다음 런처 실행 때 적용된다.
+            staged["requires_exit"] = True
+            staged["message"] = (
+                f"v{upd.latest_version} 업데이트를 준비했어요. 다만 자동 업데이터를 시작하지 못했어요"
+                f"({result.get('error', '알 수 없는 이유')}). 앱을 다시 켜면 AkiAgentLauncher.exe가 교체합니다."
+            )
+        return staged
 
-    with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        zip_path = download_update_zip(
-            url=upd.download_url,
-            dest_dir=tmp_dir,
-            expected_sha256=upd.sha256,
-            timeout_sec=timeout_sec,
-            http_get=http_get,
-        )
-        applied = apply_zip_update(
-            zip_path=zip_path,
-            target_dir=target_dir,
-            expected_sha256=upd.sha256,
-            preserve_paths=preserve_paths,
-            backup_dir_name=backup_dir_name,
-        )
-        return {
-            "mode": "in_place",
-            "version": upd.latest_version,
-            "applied_count": len(applied),
-            "applied_files": applied,
-            "requires_exit": False,
-        }
+    tracker = _resolve_progress(progress)
+    if tracker is not None:
+        tracker.start(f"업데이트 v{upd.latest_version} 적용", ["다운로드", "압축 검증·적용"])
+    try:
+        with tempfile.TemporaryDirectory(prefix="aki_upd_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            if tracker is not None:
+                tracker.set_stage(1, "다운로드")
+            zip_path = download_update_zip(
+                url=upd.download_url,
+                dest_dir=tmp_dir,
+                expected_sha256=upd.sha256,
+                timeout_sec=timeout_sec,
+                http_get=http_get,
+                progress_cb=tracker.bytes_callback() if tracker is not None else None,
+            )
+            if tracker is not None:
+                tracker.set_stage(2, "압축 검증·적용")
+            applied = apply_zip_update(
+                zip_path=zip_path,
+                target_dir=target_dir,
+                expected_sha256=upd.sha256,
+                preserve_paths=preserve_paths,
+                backup_dir_name=backup_dir_name,
+            )
+    except Exception as exc:
+        if tracker is not None:
+            tracker.finish(False, f"업데이트 적용 실패: {exc}")
+        raise
+    if tracker is not None:
+        tracker.finish(True, f"v{upd.latest_version} 업데이트 적용 완료")
+    return {
+        "mode": "in_place",
+        "version": upd.latest_version,
+        "applied_count": len(applied),
+        "applied_files": applied,
+        "requires_exit": False,
+    }
