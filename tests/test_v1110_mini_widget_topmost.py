@@ -63,9 +63,9 @@ class TestV1110Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.13.0")
+        self.assertEqual(aki_agent.__version__, "1.14.0")
         example = _example()
-        self.assertEqual(example["version"], "1.13.0")
+        self.assertEqual(example["version"], "1.14.0")
 
         hud = example["hud"]
         self.assertTrue(hud["mini_widget_enabled"])
@@ -114,7 +114,7 @@ class TestV1110Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.13.0", readme)
+        self.assertIn("# aki-agent v1.14.0", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.0.md", readme)
         for token in (
@@ -135,7 +135,7 @@ class TestV1110Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.13.0")
+            self.assertEqual(cfg.version, "1.14.0")
             self.assertTrue(cfg.hud["mini_widget_enabled"])
             self.assertTrue(cfg.hud["always_on_top"])
             self.assertFalse(cfg.hud["click_through"])
@@ -974,6 +974,7 @@ class TestTrayControllerV1110(unittest.TestCase):
                     "topmost_refresh_ms": 1000,
                     "avatar_path": "",
                     "position_version": 0,
+                    "widget_anchor": "top_center",
                 },
             )
 

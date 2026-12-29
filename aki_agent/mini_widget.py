@@ -83,6 +83,8 @@ POSITION_VERSION = 2
 #: v1.12.1 옛 우하단 자동 좌표 판별 허용 오차(px)
 LEGACY_POSITION_TOLERANCE = 2
 DEFAULT_POSITION_ANCHOR = "top_center"
+#: v1.14.0: Agent Factory가 고른 위젯 기본 위치(top_center / bottom_right)
+WIDGET_ANCHORS: tuple[str, ...] = ("top_center", "bottom_right")
 
 #: v1.11.1: 초상 원형 지름 72px — 글로우·링·드롭 섀도우 여유를 포함한 포트레이트 위젯 88×88px
 AVATAR_DIAMETER = 72
@@ -202,6 +204,12 @@ def _as_position_version(value: Any) -> int:
     return max(0, min(num, 1_000_000))
 
 
+def _as_widget_anchor(value: Any) -> str:
+    """v1.14.0: `config.hud.widget_anchor` — top_center(기본) / bottom_right."""
+    text = str(value or "").strip().lower()
+    return text if text in WIDGET_ANCHORS else DEFAULT_POSITION_ANCHOR
+
+
 @dataclass(slots=True)
 class HudConfig:
     """`config.hud` 설정 (v1.11.0, avatar_path v1.11.1)."""
@@ -214,6 +222,7 @@ class HudConfig:
     topmost_refresh_ms: int = DEFAULT_TOPMOST_REFRESH_MS
     avatar_path: str = ""
     position_version: int = 0
+    widget_anchor: str = DEFAULT_POSITION_ANCHOR
 
     @classmethod
     def from_mapping(cls, raw: Any = None) -> "HudConfig":
@@ -227,6 +236,7 @@ class HudConfig:
                 topmost_refresh_ms=raw.topmost_refresh_ms,
                 avatar_path=_as_avatar_path(raw.avatar_path),
                 position_version=_as_position_version(raw.position_version),
+                widget_anchor=_as_widget_anchor(raw.widget_anchor),
             )
         if not isinstance(raw, Mapping):
             return cls()
@@ -242,6 +252,7 @@ class HudConfig:
             topmost_refresh_ms=clamp_topmost_refresh_ms(section.get("topmost_refresh_ms")),
             avatar_path=_as_avatar_path(section.get("avatar_path")),
             position_version=_as_position_version(section.get("position_version")),
+            widget_anchor=_as_widget_anchor(section.get("widget_anchor")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -254,6 +265,7 @@ class HudConfig:
             "topmost_refresh_ms": int(self.topmost_refresh_ms),
             "avatar_path": str(self.avatar_path or ""),
             "position_version": int(self.position_version),
+            "widget_anchor": str(self.widget_anchor or DEFAULT_POSITION_ANCHOR),
         }
 
 
@@ -434,8 +446,9 @@ def resolve_widget_position(
     widget_h: int = DEFAULT_WIDGET_HEIGHT,
     margin: int = DEFAULT_TOP_MARGIN,
 ) -> tuple[int, int]:
-    """저장 위치가 있으면 복원(화면 안으로 클램프), 없으면 기본 위 가운데(v1.12.1).
+    """저장 위치가 있으면 복원(화면 안으로 클램프), 없으면 `hud.widget_anchor` 기본 위치.
 
+    v1.14.0: `widget_anchor=bottom_right`면 화면 우하단(작업표시줄 시계 위 여백 `DEFAULT_MARGIN`), 아니면 위 가운데.
     레거시(v1.11.x) 우하단 자동 좌표는 한 번 위 가운데로 이전한다.
     """
     cfg = load_hud_config(config)
@@ -443,6 +456,8 @@ def resolve_widget_position(
         if needs_position_migration(cfg, geo, widget_w, widget_h):
             return compute_default_position(geo, widget_w, widget_h, margin)
         return clamp_to_geometry(cfg.widget_x, cfg.widget_y, widget_w, widget_h, geo)
+    if str(cfg.widget_anchor or "").strip().lower() == "bottom_right":
+        return compute_legacy_bottom_right_position(geo, widget_w, widget_h, DEFAULT_MARGIN)
     return compute_default_position(geo, widget_w, widget_h, margin)
 
 

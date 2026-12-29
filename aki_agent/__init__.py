@@ -1,4 +1,28 @@
-"""aki-agent v1.13.0 — 나전칠기(자개) 홀로그램 통합 HUD · 전신 로비 모드 · 디코 대리 모드.
+"""aki-agent v1.14.0 — Agent Factory (5단계 에이전트 생성 마법사 · 패키지 빌더).
+
+v1.14.0 (2026-12-30, 하연님 확정 02:20 KST):
+1) Agent Factory 패키지 빌더 — `aki_agent/factory_builder.py`(신규, 순수 Python · Qt 독립):
+   - `AgentBlueprint` dataclass(직렬화·검증): 이름·호출어·분위기·성격 한 줄·언어 / 초상·HUD 테마 3종·위젯 위치 /
+     목소리(edge_tts 기본 또는 GPT-SoVITS .pth·.ckpt·.wav) / 기능 스위치(Ollama 7b·14b, 브라우저 백엔드,
+     디코 대리 모드 기본 OFF, 간결 모드, 파일럿, 원격 우체통 기본 OFF).
+   - `build_agent_package(blueprint, output_dir)`: `output_dir/{safe_slug}/`에 `config/agent.json`
+     (`load_config()`/`validate_config()` 실제 통과), `config/persona.{slug}.json`, `assets/aki_mini_avatar.png`
+     (PNG/JPG 256×256 RGBA 중앙 크롭 또는 이름 모노그램 폴백), `assets/voice/`(GPT-SoVITS 가중치 3개),
+     `manifest.json`(생성 시각·factory_version·블루프린트 요약·파일 SHA-256), `README_START.md`(3줄 실행 안내 +
+     VB-Cable/Obscura 선택 안내), `run_agent.bat`(UTF-8 안전 · 셸 인젝션 문자 제거)과 `{safe_slug}.zip`을 만든다.
+   - 보안: `safe_slug`(한글/영문/숫자, 예약어 CON/PRN/NUL·`..` 차단), 경로 탈출·심볼릭 링크 거부, 같은 이름은
+     `-2`·`-3`으로 중복 덮어쓰기 방지.
+2) 나전칠기 스타일 5단계 생성 마법사 UI — `aki_agent/factory_window.py`(신규, PySide6 지연 import):
+   - 프레임리스 반투명 나전 글라스 + 좌측 5단계 레일 + 우상단 `− / ×`.
+   - 1 기본(이름·호출어·분위기·성격) → 2 외형(초상 원형 홀로 링 미리보기·테마 3종·위젯 위치) →
+     3 목소리(기본 TTS vs GPT-SoVITS) → 4 기능(7b/14b·브라우저·디코 대리 기본 OFF·간결 모드·파일럿) →
+     5 생성(최종 요약 카드 → `📦 패키지 생성` → 완료 경로·manifest.json SHA-256·📂 폴더 열기).
+3) 진입점: 트레이 `🧩 새 에이전트 만들기 (Factory)` · HUD 설정 탭 버튼 · CLI `aki-agent factory`
+   (인자로 이름·호출어를 주면 헤드리스 패키지 생성, 없으면 마법사 창) · `scripts/run_factory.py`.
+4) `hud.widget_anchor`(top_center/bottom_right)·`hud.theme` 설정 검증과 미니 위젯 우하단 기본 위치 지원.
+5) 버전 1.14.0 · `CHANGELOG_v1.14.0.md` · `README.md` · `tests/test_v1140_agent_factory.py`.
+6) v1.2.0 보이스 전용 규칙 유지 (HUD 텍스트 입력칸·대화창 없음). Obscura 73MB 바이너리 미번들 유지.
+   AgentFactory.exe 별도 빌드는 zip 용량(기존 133MB)이 2배가 되어 넣지 않고, 트레이·HUD·CLI 통합으로 제공한다.
 
 v1.13.0 (2026-12-30, 하연님 확정 01:02~01:15 KST):
 1) 나전칠기(자개) 반투명 홀로그램 통합 HUD — `aki_agent/hud_window.py`:
@@ -280,4 +304,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"

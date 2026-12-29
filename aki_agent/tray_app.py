@@ -47,6 +47,7 @@ from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, ConfigError, load_config, update_hud_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
 from aki_agent.hud_window import create_hud_window
+from aki_agent.factory_window import default_factory_output_dir
 from aki_agent.mini_widget import POSITION_VERSION, create_mini_widget, load_hud_config
 from aki_agent.ollama_models import (
     OllamaModelInfo,
@@ -2452,6 +2453,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 hud.dispose()
             except Exception:
                 pass
+        # v1.14.0: Agent Factory 마법사 창 정리
+        factory_win = factory_rt.get("window")
+        if factory_win is not None:
+            try:
+                factory_win.close()
+                factory_win.dispose()
+            except Exception:
+                pass
         mini = mini_rt.get("widget")
         if mini is not None:
             try:
@@ -2466,6 +2475,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     hud_rt: dict[str, Any] = {"window": None}
     # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 핸들(지연 생성)
     mini_rt: dict[str, Any] = {"widget": None}
+    # v1.14.0: Agent Factory 5단계 생성 마법사 창 핸들(지연 생성)
+    factory_rt: dict[str, Any] = {"window": None}
     # v1.5.0: 트레이 메뉴 Pilot 상태 문구(지연 생성) — _refresh_status_views에서 갱신
     pilot_menu_rt: dict[str, Any] = {"state_action": None, "stop_action": None}
     # v1.10.0: 트레이 메뉴 승인 대기 건수(지연 생성) — _refresh_status_views에서 갱신
@@ -3823,6 +3834,12 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 "mode": str(res.get("mode", "")),
             }
 
+        def _open_factory() -> dict[str, Any]:
+            """v1.14.0: 🧩 새 에이전트 만들기 (Factory) — 5단계 생성 마법사를 연다."""
+            win = _get_factory_window()
+            win.show_and_raise()
+            return {"ok": True, "message": "에이전트 팩토리를 열었어요."}
+
         def _decide_approval(action_id: str, decision: str) -> dict[str, Any]:
             res = controller.decide_approval(str(action_id or ""), str(decision or ""), source="hud")
             return res if isinstance(res, dict) else {"ok": False, "message": "승인 처리 결과를 받지 못했어요."}
@@ -3843,7 +3860,32 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             "check_update": _check_update,
             "perform_update": _perform_update,
             "decide_approval": _decide_approval,
+            "open_factory": _open_factory,
         }
+
+    # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사 (트레이 `🧩 새 에이전트 만들기 (Factory)`)
+    def _get_factory_window():
+        win = factory_rt.get("window")
+        if win is None:
+            try:
+                from aki_agent.factory_window import create_factory_window
+
+                win = create_factory_window(
+                    base_dir=controller.base_dir,
+                    output_dir=default_factory_output_dir(controller.base_dir),
+                    template_dir=controller.base_dir,
+                )
+            except Exception:  # noqa: BLE001
+                # base_dir에 템플릿이 없으면 패키지에 번들된 템플릿으로 폴백한다.
+                from aki_agent.factory_window import create_factory_window
+
+                win = create_factory_window(base_dir=controller.base_dir)
+            factory_rt["window"] = win
+        return win
+
+    def _open_factory():
+        win = _get_factory_window()
+        win.show_and_raise()
 
     # v1.4.0: 울트론형 HUD 미니 상태창 (트레이 `📊 HUD 상태창`으로 열고 닫기, 보이스 전용)
     # v1.13.0: 나전칠기 홀로그램 통합 HUD (5탭 사이드 레일 · 전신 로비 · 디코 대리 모드)
@@ -4012,6 +4054,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
     act_hud = QAction("📊 HUD 상태창", menu)
     act_hud.setCheckable(True)
+    # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사
+    act_factory = QAction("🧩 새 에이전트 만들기 (Factory)", menu)
     # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 표시 토글(always_on_top 설정 연동)
     act_mini_widget = QAction("🧸 미니 위젯 표시", menu)
     act_mini_widget.setCheckable(True)
@@ -4106,6 +4150,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
+    act_factory.triggered.connect(lambda checked=False: _open_factory())
     act_mini_widget.triggered.connect(lambda checked=False: _on_toggle_mini_widget(checked))
     act_mini_reset.triggered.connect(lambda checked=False: _on_reset_mini_position())
     act_pilot_stop.triggered.connect(_on_pilot_stop)
@@ -4119,6 +4164,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_open)
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)
+    menu.addAction(act_factory)
     menu.addAction(act_mini_widget)
     menu.addAction(act_mini_reset)
     menu.addSeparator()

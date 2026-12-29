@@ -68,9 +68,9 @@ class TestV1111Contract(unittest.TestCase):
     def test_version_docs_asset_and_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.13.0")
+        self.assertEqual(aki_agent.__version__, "1.14.0")
         example = _example()
-        self.assertEqual(example["version"], "1.13.0")
+        self.assertEqual(example["version"], "1.14.0")
         hud = example["hud"]
         self.assertEqual(hud["avatar_path"], "")
         self.assertIn("공식 아키 초상", hud["note"])
@@ -112,7 +112,7 @@ class TestV1111Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.13.0", readme)
+        self.assertIn("# aki-agent v1.14.0", readme)
         self.assertIn("v1.11.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.1.md", readme)
         for token in ("aki_mini_avatar.png", "avatar_path", "AKI ●", "96×118", "보이스 전용"):

@@ -1885,6 +1885,24 @@ def create_hud_window(
             self.tone_hint_label.setObjectName("hintLabel")
             pl.addWidget(self.tone_hint_label)
             lay.addWidget(misc_panel)
+
+            # 4) v1.14.0: Agent Factory (5단계 에이전트 생성 마법사 열기)
+            factory_panel = self._panel_frame()
+            fl = QHBoxLayout(factory_panel)
+            fl.setContentsMargins(14, 10, 14, 10)
+            fl.setSpacing(8)
+            fkey = QLabel("🧩 에이전트 팩토리")
+            fkey.setObjectName("panelTitle")
+            fhint = QLabel("이름·호출어·성격·목소리·초상·테마 → 패키지 1개")
+            fhint.setObjectName("hintLabel")
+            self.btn_factory = QPushButton("🧩 새 에이전트 만들기 (Factory)")
+            self.btn_factory.setObjectName("hudButton")
+            self.btn_factory.clicked.connect(self._on_open_factory_clicked)
+            fl.addWidget(fkey)
+            fl.addWidget(fhint)
+            fl.addStretch(1)
+            fl.addWidget(self.btn_factory)
+            lay.addWidget(factory_panel)
             lay.addStretch(1)
             self._sync_tone_buttons()
             return page
@@ -2647,6 +2665,12 @@ def create_hud_window(
             want = bool(self.btn_concise.isChecked() if checked is None else checked)
             self.btn_concise.setText("간결 답변 모드 ON" if want else "간결 답변 모드 OFF")
             self._invoke("set_concise_mode", want)
+
+        def _on_open_factory_clicked(self) -> None:
+            """v1.14.0: HUD 설정 탭 → 트레이의 🧩 새 에이전트 만들기 (Factory) 창을 연다."""
+            res = self._invoke("open_factory")
+            if res is None:
+                self.set_status_message("에이전트 팩토리는 트레이 앱과 연결됐을 때 열 수 있어요.")
 
         # =====================================================================
         # 업데이트 탭

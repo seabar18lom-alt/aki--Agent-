@@ -389,6 +389,19 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             raw_pv = hud_cfg.get("position_version")
             if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
                 errors.append("hud.position_version은 0 이상의 정수여야 합니다.")
+        # v1.14.0: Agent Factory가 고른 위젯 기본 위치·HUD 테마
+        if "widget_anchor" in hud_cfg:
+            raw_anchor = hud_cfg.get("widget_anchor")
+            if not isinstance(raw_anchor, str) or raw_anchor.strip().lower() not in ("top_center", "bottom_right"):
+                errors.append("hud.widget_anchor는 top_center/bottom_right 중 하나여야 합니다.")
+        if "theme" in hud_cfg:
+            raw_theme = hud_cfg.get("theme")
+            if not isinstance(raw_theme, str) or raw_theme.strip().lower() not in (
+                "najeon_dark",
+                "midnight_cyan",
+                "warm_hanji",
+            ):
+                errors.append("hud.theme는 najeon_dark/midnight_cyan/warm_hanji 중 하나여야 합니다.")
 
     # v1.13.0: 대화 분위기 프리셋(persona_tone) + 디코 대리 모드(discord_proxy.*) 설정 검증
     if "persona_tone" in cfg.raw:

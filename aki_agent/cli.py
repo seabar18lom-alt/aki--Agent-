@@ -801,6 +801,65 @@ def cmd_install_obscura(args: argparse.Namespace, cfg: AgentConfig) -> int:
     return 0
 
 
+def cmd_factory(args: argparse.Namespace, cfg: AgentConfig | None = None) -> int:
+    """v1.14.0: 🧩 Agent Factory — 5단계 에이전트 생성 마법사(또는 인자가 다 있으면 헤드리스 패키지 생성)."""
+    from aki_agent.factory_builder import AgentBlueprint, build_agent_package
+    from aki_agent.factory_window import default_factory_output_dir
+
+    if cfg is None:
+        cfg = load_config(config_path=getattr(args, "config", None), ensure_dirs=False)
+    output_dir = Path(args.output).expanduser() if getattr(args, "output", None) else default_factory_output_dir(cfg.base_dir)
+
+    # 이름·호출어가 없거나 --gui면 5단계 마법사 창을 연다.
+    if bool(getattr(args, "gui", False)) or not str(getattr(args, "name", "") or "").strip():
+        try:
+            from PySide6.QtWidgets import QApplication
+        except Exception as exc:  # noqa: BLE001
+            print(f"[오류] GUI를 열려면 PySide6가 필요해요. --name과 --wake를 주면 CLI로 만들 수 있어요: {exc}")
+            return 1
+        from aki_agent.factory_window import create_factory_window
+
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        win = create_factory_window(base_dir=cfg.base_dir, output_dir=output_dir, template_dir=cfg.base_dir)
+        win.show_and_raise()
+        return int(app.exec())
+
+    bp = AgentBlueprint(
+        agent_name=str(getattr(args, "name", "") or ""),
+        wake_phrase=str(getattr(args, "wake", "") or ""),
+        persona_tone=str(getattr(args, "tone", "default") or "default"),
+        persona_prompt=str(getattr(args, "persona", "") or ""),
+        language="ko",
+        avatar_image_path=str(getattr(args, "avatar", "") or ""),
+        hud_theme=str(getattr(args, "theme", "najeon_dark") or "najeon_dark"),
+        widget_anchor=str(getattr(args, "anchor", "top_center") or "top_center"),
+        tts_mode=str(getattr(args, "tts", "edge_tts") or "edge_tts"),
+        sovits_pth_path=str(getattr(args, "pth", "") or ""),
+        gpt_ckpt_path=str(getattr(args, "ckpt", "") or ""),
+        ref_wav_path=str(getattr(args, "wav", "") or ""),
+        ollama_model=str(getattr(args, "model", "qwen2.5:7b") or "qwen2.5:7b"),
+        browser_backend=str(getattr(args, "browser", "auto") or "auto"),
+        discord_proxy_enabled=bool(getattr(args, "discord", False)),
+        concise_mode=bool(getattr(args, "concise", False)),
+        pilot_enabled=not bool(getattr(args, "no_pilot", False)),
+        allow_remote_mailbox=bool(getattr(args, "remote_mailbox", False)),
+    )
+    result = build_agent_package(
+        bp,
+        output_dir,
+        template_dir=cfg.base_dir,
+        create_zip=not bool(getattr(args, "no_zip", False)),
+    )
+    if bool(getattr(args, "json", False)):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    print(f"✅ '{result['agent_name']}' 패키지를 만들었어요: {result['package_dir']}")
+    print(f"manifest.json SHA-256: {result['manifest_sha256']}")
+    if result.get("zip_path"):
+        print(f"zip: {result['zip_path']} ({result['zip_bytes']} bytes) · SHA-256 {result['zip_sha256']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     from aki_agent import __version__
 
@@ -940,6 +999,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inst.add_argument("--dest", default=None, help="설치 폴더(기본: 실행 폴더/tools/obscura)")
 
+    # v1.14.0: Agent Factory — 5단계 에이전트 생성 마법사 / 헤드리스 패키지 생성
+    p_factory = sub.add_parser(
+        "factory",
+        help="🧩 Agent Factory — 이름·호출어·성격·목소리·초상·테마로 내 에이전트 패키지 1개 만들기",
+    )
+    p_factory.add_argument("--gui", action="store_true", help="5단계 생성 마법사 창을 연다")
+    p_factory.add_argument("--name", default="", help="에이전트 이름 (예: 루나)")
+    p_factory.add_argument("--wake", default="", help="호출어 (예: 루나야)")
+    p_factory.add_argument("--tone", default="default", choices=["default", "friendly", "night"], help="분위기 프리셋")
+    p_factory.add_argument("--persona", default="", help="성격 한 줄 설명")
+    p_factory.add_argument("--avatar", default="", help="초상 이미지 PNG/JPG 경로(선택)")
+    p_factory.add_argument("--theme", default="najeon_dark", choices=["najeon_dark", "midnight_cyan", "warm_hanji"])
+    p_factory.add_argument("--anchor", default="top_center", choices=["top_center", "bottom_right"])
+    p_factory.add_argument("--tts", default="edge_tts", choices=["edge_tts", "gpt_sovits"])
+    p_factory.add_argument("--pth", default="", help="GPT-SoVITS SoVITS 가중치(.pth)")
+    p_factory.add_argument("--ckpt", default="", help="GPT-SoVITS GPT 가중치(.ckpt)")
+    p_factory.add_argument("--wav", default="", help="GPT-SoVITS 참조 음성(.wav)")
+    p_factory.add_argument("--model", default="qwen2.5:7b", choices=["qwen2.5:7b", "qwen2.5:14b-instruct-q4_K_M"])
+    p_factory.add_argument("--browser", default="auto", choices=["auto", "obscura", "playwright", "stdlib"])
+    p_factory.add_argument("--discord", action="store_true", help="디코 대리 모드 켜기(기본 OFF)")
+    p_factory.add_argument("--concise", action="store_true", help="간결 답변 모드 켜기")
+    p_factory.add_argument("--no-pilot", action="store_true", help="파일럿 끄기(기본 켜짐)")
+    p_factory.add_argument("--remote-mailbox", action="store_true", help="원격 우체통 허용(기본 OFF)")
+    p_factory.add_argument("--output", default=None, help="패키지를 만들 출력 폴더(기본: outputs/factory)")
+    p_factory.add_argument("--no-zip", action="store_true", help="zip 압축은 만들지 않기")
+    p_factory.add_argument("--json", action="store_true", help="결과를 JSON으로 출력")
+
     return parser
 
 
@@ -949,6 +1035,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "remote-jobs":
         try:
             return cmd_remote_jobs_config(args)
+        except Exception as exc:
+            print(f"[오류] {exc}")
+            return 1
+    if args.command == "factory":
+        try:
+            return cmd_factory(args)
         except Exception as exc:
             print(f"[오류] {exc}")
             return 1

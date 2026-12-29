@@ -70,6 +70,9 @@ hiddenimports = [
     "aki_agent.file_tools",
     "aki_agent.shell_tool",
     "aki_agent.browser_tools",
+    # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사(순수 빌더 + 나전칠기 Qt 창)
+    "aki_agent.factory_builder",
+    "aki_agent.factory_window",
     # v1.12.0: Obscura 초경량 브라우저 CLI 드라이버 + 수동 설치 헬퍼.
     # 73MB Obscura 바이너리 자체는 여기서 번들하지 않는다(사용자가 tools/obscura에 선택 설치).
     "aki_agent.obscura_driver",
