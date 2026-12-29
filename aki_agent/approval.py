@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -61,9 +64,25 @@ class ApprovalQueue:
 
     def _save_all(self, items: list[dict[str, Any]]) -> None:
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.file_path.with_suffix(".tmp")
+        # v1.11.1: Windows에서 다른 스레드가 큐를 읽는 순간 replace가 PermissionError(공유 위반)로
+        # 실패하는 경합을 막는다 — tmp 이름을 고유하게 하고 교체를 짧게 재시도한다.
+        tmp = self.file_path.with_name(f"{self.file_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.file_path)
+        last_exc: BaseException | None = None
+        for attempt in range(25):
+            try:
+                os.replace(str(tmp), str(self.file_path))
+                return
+            except PermissionError as exc:
+                last_exc = exc
+                time.sleep(0.01 * (1 + attempt % 5))
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if last_exc is not None:
+            raise last_exc
+        raise ApprovalError(f"승인 큐 저장 실패 ({self.file_path})")
 
     def enqueue(
         self,

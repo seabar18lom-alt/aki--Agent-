@@ -224,6 +224,81 @@ class TestAvatarPathAndConfigPure(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# 2b. v1.11.1 Windows CI 안정화 — ApprovalQueue 원자적 교체 PermissionError 재시도
+# ---------------------------------------------------------------------------
+
+
+class TestApprovalQueueReplaceRetry(unittest.TestCase):
+    def test_save_all_retries_transient_permission_error(self) -> None:
+        from unittest import mock
+
+        from aki_agent.approval import ApprovalQueue
+
+        with tempfile.TemporaryDirectory() as td:
+            q = ApprovalQueue(Path(td) / "pending_actions.json")
+            real_replace = os.replace
+            calls = {"n": 0}
+
+            def flaky_replace(src, dst):
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise PermissionError("sharing violation")
+                return real_replace(src, dst)
+
+            with mock.patch("aki_agent.approval.os.replace", side_effect=flaky_replace):
+                act = q.enqueue("memory.forget", "기억 삭제", {"memory_id": 1})
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(q.get(act.action_id).status, "pending")
+            # tmp 파일이 남지 않는다
+            leftovers = list(Path(td).glob("*.tmp"))
+            self.assertEqual(leftovers, [])
+
+            # 계속 PermissionError면 숨기지 않고 오류로 올린다(실패 폐쇄)
+            def always_fail(src, dst):
+                raise PermissionError("locked")
+
+            with mock.patch("aki_agent.approval.os.replace", side_effect=always_fail):
+                with mock.patch("aki_agent.approval.time.sleep", return_value=None):
+                    with self.assertRaises(PermissionError):
+                        q.enqueue("memory.forget", "기억 삭제", {"memory_id": 2})
+            self.assertEqual(list(Path(td).glob("*.tmp")), [])
+
+    def test_concurrent_readers_do_not_break_writer(self) -> None:
+        import threading
+
+        from aki_agent.approval import ApprovalQueue
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "pending_actions.json"
+            writer = ApprovalQueue(path)
+            reader = ApprovalQueue(path)
+            a1 = writer.enqueue("memory.forget", "기억 삭제", {"memory_id": 1})
+            a2 = writer.enqueue("memory.forget", "기억 삭제", {"memory_id": 2})
+            stop = threading.Event()
+            errors: list[BaseException] = []
+
+            def _reader() -> None:
+                while not stop.is_set():
+                    try:
+                        reader.get(a1.action_id)
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+                        return
+
+            t = threading.Thread(target=_reader)
+            t.start()
+            try:
+                for _ in range(10):
+                    writer.reject(a2.action_id, note="동시 읽기 테스트")
+                    writer._update(a2.action_id, status="pending")
+            finally:
+                stop.set()
+                t.join(timeout=5)
+            self.assertEqual(errors, [])
+            self.assertEqual(reader.get(a2.action_id).status, "pending")
+
+
+# ---------------------------------------------------------------------------
 # 3~5. PySide6 오프스크린 렌더링
 # ---------------------------------------------------------------------------
 
