@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -329,7 +329,10 @@
   },
   "tools": {
     "disabled": [],
-    "note": "v1.3.0: 도구 레지스트리(ToolRegistry)에서 끌 도구 이름 목록. 읽기 전용 도구는 자동 허용, high_risk·외부 연락·삭제·결제성 도구는 승인 없이 자동 실행하지 않는다."
+    "file_roots": [],
+    "shell_enabled": true,
+    "shell_timeout_sec": 15,
+    "note": "v1.8.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다."
   },
   "memory": {
     "enabled": true,

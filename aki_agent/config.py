@@ -287,6 +287,28 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                     errors.append("reminders.max_pending은 1 이상의 정수여야 합니다.")
             except (TypeError, ValueError):
                 errors.append("reminders.max_pending은 1 이상의 정수여야 합니다.")
+    # v1.8.0: 파일 검색·읽기 + 안전한 셸 도구 설정 검증
+    tools_cfg = cfg.raw.get("tools")
+    if isinstance(tools_cfg, dict):
+        if "shell_enabled" in tools_cfg and not isinstance(tools_cfg.get("shell_enabled"), bool):
+            errors.append("tools.shell_enabled는 true/false여야 합니다.")
+        if "shell_timeout_sec" in tools_cfg:
+            raw_t = tools_cfg.get("shell_timeout_sec")
+            try:
+                if isinstance(raw_t, bool):
+                    raise ValueError
+                t_val = float(raw_t)
+                if not (1.0 <= t_val <= 60.0):
+                    errors.append("tools.shell_timeout_sec는 1~60 사이 숫자여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("tools.shell_timeout_sec는 숫자여야 합니다.")
+        if "file_roots" in tools_cfg:
+            roots_t = tools_cfg.get("file_roots")
+            if isinstance(roots_t, str):
+                roots_t = [roots_t]
+            if not isinstance(roots_t, list) or any(not str(r or "").strip() for r in roots_t):
+                errors.append("tools.file_roots는 비어 있지 않은 문자열 배열이어야 합니다.")
+
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
         roots = file_cfg.get("allowed_roots", ["workspace"])

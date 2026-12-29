@@ -1,4 +1,29 @@
-"""aki-agent v1.7.0 — 기억 · 리마인더 · 스케줄러.
+"""aki-agent v1.8.0 — 파일 검색·읽기 + 안전한 CMD/PowerShell.
+
+v1.8.0:
+1) 파일 검색·본문 읽기 — `aki_agent/file_tools.py` (읽기 전용, 표준 라이브러리만):
+   - `file.search`: 허용 루트(`tools.file_roots`, 비어 있으면 사용자 홈 `Path.home()`) 안에서 파일 이름(query)·
+     확장자(ext)·본문 키워드(content)를 재귀 검색. 결과 상한 기본 50건(최대 100), 탐색 파일 수·시간 제한,
+     `node_modules`·`.git`·`__pycache__`·`.venv`·`AppData` 같은 무거운 폴더 자동 건너뜀.
+   - `file.read`: 텍스트 파일을 `start_line`부터 `max_lines`(기본 200·최대 500줄)·`max_bytes`(기본 32KB·최대 64KB)
+     상한으로 읽음. UTF-8(BOM 포함)/CP949 폴백 디코딩, 바이너리 확장자·NUL 바이트 파일 거부.
+   - 보안 가드(실패 폐쇄): `..`·심볼릭 링크 탈출 차단(resolve 후 허용 루트 확인), 민감 파일(`.env`, `id_rsa*`,
+     `*.pem`, `*.pfx`, `*.kdbx`, `credentials*`, `token.json`, `client_secrets*`, `agent.json`, `voice_profile.json`,
+     `pending_actions.json`, `aki_memory.db`, `aki_reminders.db` 등)·민감 폴더(`.ssh`·`.gnupg`·`.aws` 등) 차단/숨김.
+2) 안전한 CMD/PowerShell — `aki_agent/shell_tool.py`:
+   - `shell.read`(read_only, 자동 허용): 화이트리스트 조회 명령(`ls`, `dir`, `Get-ChildItem`, `Get-Process`,
+     `Get-Service`, `Get-Content`(허용 루트 검증), `systeminfo`, `whoami`, `ipconfig`, `tasklist`, `nvidia-smi`,
+     `ollama list|ps`, `python --version`, `git status|log|branch|diff|show`, `echo`)만 실행. 파이프·체이닝·
+     리다이렉션(`;`, `&&`, `||`, `|`, `>`, `<`, 백틱, `$()`, `%VAR%`, `!VAR!`)은 실행 전 차단.
+   - `shell.exec`(high_risk·requires_approval): `RiskPolicy` + `ApprovalQueue` 승인 게이트 필수(자동 실행 0건).
+     승인 번호 포함 한국어 안내를 돌려주고 `ShellExecutor.execute_approved(queue, action_id)`로 승인 후에만 실행.
+     `format`·`diskpart`·`bcdedit`·`del /s`·`rmdir /s`·`Remove-Item -Recurse -Force`·`reg delete`·`cipher /w`·
+     `shutdown`·`mkfs`·`dd of=/dev/...` 같은 재앙급 명령은 승인으로도 거부.
+   - 공통: 타임아웃 기본 15초(최대 60초), 출력 16KB 상한, Windows `CREATE_NO_WINDOW`, 자식 프로세스 환경변수에서
+     API 키·토큰·비밀번호·세션·인증 변수 제거.
+3) `build_assistant_tool_registry`에 `file.search`·`file.read`·`shell.read`·`shell.exec` 자동 등록.
+   설정: `tools.file_roots`(기본 `[]` → 사용자 홈), `tools.shell_enabled`(기본 true), `tools.shell_timeout_sec`(1~60, 기본 15).
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 부활 금지. 무거운 외부 패키지 추가 없음(stdlib만).
 
 v1.7.0:
 1) 장기 기억 저장소 — `aki_agent/memory_store.py` (로컬 SQLite · stdlib only):
@@ -94,4 +119,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"

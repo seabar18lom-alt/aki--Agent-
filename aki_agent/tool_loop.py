@@ -1021,14 +1021,16 @@ def build_assistant_tool_registry(
     switch_model: Callable[..., Any] | None = None,
     memory_store: Any | None = None,
     reminder_scheduler: Any | None = None,
+    file_tools: Any | None = None,
+    shell_executor: Any | None = None,
 ) -> ToolRegistry:
-    """AgentConfig(또는 raw dict)로 v1.7.0 기본 비서 도구 레지스트리를 만든다.
+    """AgentConfig(또는 raw dict)로 v1.8.0 기본 비서 도구 레지스트리를 만든다.
 
     - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`,
-      `memory.search`, `reminder.list`
+      `file.search`, `file.read`, `shell.read`, `memory.search`, `reminder.list`
     - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시),
       `memory.save`(기억 저장소 연결 시), `reminder.add`(리마인더 스케줄러 연결 시)
-    - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`(삭제·취소는 사용자 승인 후에만 실행)
+    - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`, `shell.exec`(사용자 승인 후에만 실행)
     """
     if isinstance(cfg, Mapping):
         raw: Mapping[str, Any] = cfg
@@ -1086,6 +1088,32 @@ def build_assistant_tool_registry(
         register_memory_tools(registry, memory_store)
     if reminder_scheduler is not None:
         register_reminder_tools(registry, reminder_scheduler)
+
+    # v1.8.0: 파일 검색·읽기(file.search / file.read) + 안전한 CMD/PowerShell(shell.read / shell.exec)
+    tools_cfg = raw.get("tools") if isinstance(raw.get("tools"), Mapping) else {}
+    try:
+        from aki_agent.file_tools import SafeFileTools, register_file_tools
+
+        if file_tools is None:
+            file_tools = SafeFileTools(tools_cfg, base_dir=root)
+        if file_tools is not None:
+            register_file_tools(registry, file_tools)
+    except Exception as exc:  # noqa: BLE001 - 파일 도구 생성 실패가 다른 도구를 막지 않는다
+        logger.warning("[도구] 파일 도구 등록 실패: %s", exc)
+    if bool(tools_cfg.get("shell_enabled", True)):
+        try:
+            from aki_agent.shell_tool import ShellExecutor, register_shell_tools
+
+            if shell_executor is None:
+                shell_executor = ShellExecutor(
+                    tools_cfg,
+                    base_dir=root,
+                    roots=getattr(file_tools, "roots", None),
+                )
+            if shell_executor is not None:
+                register_shell_tools(registry, shell_executor)
+        except Exception as exc:  # noqa: BLE001 - 셸 도구 생성 실패가 다른 도구를 막지 않는다
+            logger.warning("[도구] 셸 도구 등록 실패: %s", exc)
     return registry
 
 

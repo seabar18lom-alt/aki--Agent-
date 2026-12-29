@@ -1,6 +1,12 @@
-# aki-agent v1.7.0
+# aki-agent v1.8.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, 파일 검색·읽기와 안전한 CMD/PowerShell, 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.8.0 핵심 변경 (파일 검색·읽기 + 안전한 CMD/PowerShell — 보이스 전용 유지)
+- **파일 검색·본문 읽기 (`aki_agent/file_tools.py`)**: `file.search`(읽기 전용)가 허용 루트(`tools.file_roots`, 비어 있으면 사용자 홈 `Path.home()`) 안에서 파일 이름(`query`)·확장자(`ext`)·본문 키워드(`content`)로 재귀 검색합니다. 결과 상한 기본 50건(최대 100)·시간/탐색 상한이 있고 `node_modules`·`.git`·`__pycache__`·`.venv`·`AppData` 같은 무거운 폴더는 건너뜁니다. `file.read`(읽기 전용)는 텍스트 파일을 앞/지정 줄 범위에서 `max_lines`(기본 200·최대 500줄)·`max_bytes`(기본 32KB·최대 64KB) 상한으로 읽으며 UTF-8/CP949 폴백 디코딩과 바이너리 거부를 지원합니다. `..`·심볼릭 링크 탈출, 허용 루트 밖 경로, 민감 파일(`.env`·`id_rsa*`·`*.pem`·`*.pfx`·`*.kdbx`·`credentials*`·`token.json`·`client_secrets*`·`agent.json`·`voice_profile.json`·`pending_actions.json`·`aki_memory.db` 등)과 민감 폴더(`.ssh`·`.gnupg`·`.aws` 등)는 모두 차단/숨김합니다.
+- **안전한 CMD/PowerShell (`aki_agent/shell_tool.py`)**: `shell.read`(읽기 전용)는 화이트리스트 조회 명령(`ls`·`dir`·`Get-ChildItem`·`Get-Process`·`Get-Service`·`Get-Content`(허용 루트 검증)·`whoami`·`ipconfig`·`systeminfo`·`tasklist`·`nvidia-smi`·`ollama list|ps`·`python --version`·`git status|log`·`echo`)만 실행하고 파이프·체이닝·리다이렉션(`;`, `&&`, `|`, `>`, `$()`, `%VAR%`)은 실행 전에 차단합니다. `shell.exec`은 **고위험·승인 필수**로 `RiskPolicy` + `ApprovalQueue` 승인 게이트를 반드시 거치며(자동 실행 0건, 승인 번호 포함 한국어 안내), 승인 후 `ShellExecutor.execute_approved(queue, action_id)`로만 실행합니다. `format`·`diskpart`·`bcdedit`·`del /s`·`rmdir /s`·`Remove-Item -Recurse -Force`·`reg delete`·`cipher /w`·`shutdown` 같은 재앙급 명령은 승인으로도 거부합니다. 타임아웃 기본 15초(최대 60초), 출력 16KB 상한, Windows `CREATE_NO_WINDOW`, 자식 프로세스 환경변수에서 API 키·토큰·비밀번호 제거.
+- **자동 등록**: `build_assistant_tool_registry`가 `file.search`·`file.read`·`shell.read`·`shell.exec`를 자동 등록해 `Brain.chat` tool-call 루프에서 말로 바로 호출합니다. 설정은 `tools.file_roots`·`tools.shell_enabled`(기본 `true`)·`tools.shell_timeout_sec`(기본 15)입니다.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다. 설정·한계는 `CHANGELOG_v1.8.0.md`를 참고하세요.
 
 ## v1.7.0 핵심 변경 (기억 · 리마인더 · 스케줄러 — 보이스 전용 유지)
 - **장기 기억 저장소 (`aki_agent/memory_store.py`)**: 사실(`fact`)·선호(`preference`)·메모(`note`)를 로컬 SQLite(`data/aki_memory.db`)에 저장·검색·목록·삭제합니다(표준 라이브러리 `sqlite3`만, 임베딩/torch 없음). **민감정보 보호(실패 폐쇄)**: 비밀번호·API 키·주민번호·카드번호·OTP·계좌번호 패턴이 감지되면 `SensitiveMemoryError`로 저장을 거부합니다. 한국어/영어 키워드 검색은 `LIKE` 후보 + 토큰 점수이며, `format_memory_context(query, limit=3)`가 질문과 관련된 기억을 최대 3개·400자 이내로 짧게 골라 `Brain` 시스템 문맥에 주입합니다. 중복 저장은 새 행을 쌓지 않고 갱신하고 `max_entries`(기본 500) 상한을 넘으면 오래된 기억부터 정리합니다.
@@ -76,7 +82,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.7.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.8.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -89,7 +95,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 
