@@ -18,7 +18,7 @@
 - **`file.read`** (`read_only`, 자동 허용): 허용 루트 안의 텍스트 파일을
   - `start_line`(1부터, 기본 1)부터 `max_lines`(기본 200줄, 최대 500줄)·`max_bytes`(기본 32KB, 최대 64KB) 상한 안에서 읽습니다.
     `text`·`encoding`·`start_line`·`end_line`·`lines_returned`·`bytes_returned`·`truncated`·`truncated_by`(`lines`/`bytes`)를 돌려줍니다.
-  - **디코딩**: UTF-8(BOM `utf-8-sig` 포함) → CP949 순서로 엄격 시도, 둘 다 실패하면 명확한 안내와 함께 거부합니다.
+  - **디코딩**: UTF-8(BOM `utf-8-sig` 포함) → CP949 순서로 엄격 시도, 둘 다 실패하면 명확한 안내와 함께 거부합니다. 줄바꿈(CRLF/CR)은 `\n`으로 정규화해 Windows·Linux에서 같은 텍스트를 돌려줍니다.
   - **바이너리 거부**: `.exe`·`.dll`·`.zip`·`.png`·`.mp3`·`.pdf`·`.xlsx` 등 바이너리 확장자와, 내용에 NUL 바이트가 있는 파일은 거부합니다.
 - **보안 가드(전부 필수, 실패 폐쇄)**:
   - `..` 경로 조각은 즉시 차단하고, 모든 경로를 `resolve()`한 뒤 허용 루트 안(`root == path` 또는 `root in path.parents`)인지 확인합니다.

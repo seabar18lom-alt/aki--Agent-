@@ -494,6 +494,13 @@ class TestFileRead(unittest.TestCase):
             self.assertFalse(r["truncated"])
             self.assertIn(r["encoding"], ("utf-8-sig", "utf-8"))
 
+            # CRLF 파일도 \n으로 정규화해 일관된 텍스트를 돌려준다(Windows CI 호환)
+            crlf = tmp / "crlf.txt"
+            crlf.write_bytes("첫 줄\r\n둘째 줄\r\n".encode("utf-8"))
+            r_crlf = ft.read("crlf.txt")
+            self.assertEqual(r_crlf["text"], "첫 줄\n둘째 줄\n")
+            self.assertEqual(r_crlf["lines_returned"], 2)
+
             # CP949 폴백
             r_cp = ft.read("docs/cp949.txt")
             self.assertIn("한글 CP949 테스트", r_cp["text"])

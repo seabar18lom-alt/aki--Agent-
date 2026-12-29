@@ -457,6 +457,8 @@ class SafeFileTools:
                 raise
             # 바이트 상한에서 긴 줄을 중간에서 잘랐을 수 있으므로 대체 문자로 디코딩한다.
             text, encoding = _decode_bytes(bytes(collected))
+        # 윈도우(CRLF)·맥(CR) 줄바꿈을 \n으로 정규화해 OS와 무관하게 같은 텍스트를 돌려준다.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         lines = text.splitlines()
         lines_returned = len(lines)
         end_line_val = start_line_val + lines_returned - 1 if lines_returned else start_line_val - 1
