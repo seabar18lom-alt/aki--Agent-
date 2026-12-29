@@ -1456,23 +1456,26 @@ class TestTrayControllerV140(unittest.TestCase):
             self.assertEqual(ws["phrase_hits"], 7)
 
             # create_wake_listener: 이벤트 로거·워치독·Voice ID(꺼짐→None) 연결
-            listener, msg = ctrl.create_wake_listener(
-                lambda t, p: None, stt_backend=_FakeSTT("아키야"), audio_factory=lambda: _ScriptedAudioSource([])
-            )
-            self.assertIsNotNone(listener, msg)
-            self.assertIsNotNone(listener.event_logger)
-            self.assertEqual(listener.event_logger.path, root / "logs" / "wake_word.log")
-            self.assertTrue(listener.cfg.watchdog_enabled)
-            self.assertIsNone(listener.voice_verifier)
-            listener.start()
-            self.assertTrue(_wait_until(lambda: not listener.is_running))
-            listener.stop()
-            ctrl.close_wake_event_logger()
-            log_path = root / "logs" / "wake_word.log"
-            self.assertTrue(log_path.is_file())
-            text = log_path.read_text(encoding="utf-8")
-            self.assertIn("start", text)
-            self.assertIn("stop", text)
+            try:
+                listener, msg = ctrl.create_wake_listener(
+                    lambda t, p: None, stt_backend=_FakeSTT("아키야"), audio_factory=lambda: _ScriptedAudioSource([])
+                )
+                self.assertIsNotNone(listener, msg)
+                self.assertIsNotNone(listener.event_logger)
+                log_path = Path(td).resolve() / "logs" / "wake_word.log"
+                self.assertEqual(Path(listener.event_logger.path).resolve(), log_path)
+                self.assertTrue(listener.cfg.watchdog_enabled)
+                self.assertIsNone(listener.voice_verifier)
+                listener.start()
+                self.assertTrue(_wait_until(lambda: not listener.is_running))
+                ctrl.stop_wake_listener()  # 리스너 정지 + 로그 핸들 닫힘(Windows 파일 잠금 방지)
+                self.assertIsNone(ctrl._wake_event_logger)
+                self.assertTrue(log_path.is_file())
+                text = log_path.read_text(encoding="utf-8")
+                self.assertIn("start", text)
+                self.assertIn("stop", text)
+            finally:
+                ctrl.close_wake_event_logger()
 
 
 if __name__ == "__main__":

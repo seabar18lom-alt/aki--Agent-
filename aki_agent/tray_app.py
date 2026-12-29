@@ -1209,6 +1209,9 @@ class TrayController:
                 listener.stop()
             except Exception:
                 pass
+        # v1.4.0: 리스너를 완전히 멈출 때는 logs/wake_word.log 파일 핸들도 닫는다
+        # (Windows에서 파일이 열린 채 남으면 임시 폴더·파일 교체가 막힌다).
+        self.close_wake_event_logger()
 
     def set_wake_word_enabled(self, enabled: bool) -> Path:
         """트레이 메뉴 토글: wake_word.enabled만 저장하고 설정을 다시 불러온다."""
