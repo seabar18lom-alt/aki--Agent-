@@ -1,13 +1,22 @@
-"""aki-agent v1.11.0 — 작업표시줄 시계 위 투명 미니 위젯 (보이스 전용: 텍스트 입력칸 없음).
+"""aki-agent v1.11.1 — 작업표시줄 시계 위 투명 미니 위젯 (보이스 전용: 텍스트 입력칸 없음).
+
+v1.11.1 (2026-12-29): 하연님이 v1.11.0 실기기 캡처의 파란 눈알 같은 임시 미니 오브(`_MiniOrb`)를 보고
+"별론데", "디자인이"라고 지적 → **공식 아키 초상 원형 포트레이트**로 대개편.
+- 번들 초상 `assets/aki_mini_avatar.png`(256×256, 얼굴·어깨 정사각 크롭)를 원형 마스크
+  (`QPainterPath.addEllipse` + `setClipPath`)로 그린다.
+- 상태 반응 글로우 링: `idle`=은은한 슬레이트/아이스블루, `talking`=밝은 민트/시안 펄스(RMS 반응),
+  `working`=부드러운 앰버/골드 회전 호, 감정별 은은한 포인트 호.
+- 위젯 크기 `96×118`(초상 원형 72×72 + 드롭 섀도우/글로우 여유 88×88 + 반투명 다크 알약 `AKI ●` 배지).
+- 이미지가 없거나 로드 실패 시에도 옛 눈알이 아니라 깔끔한 모노그램(`A`) + 네온 링 폴백.
+- `config.hud.avatar_path`(선택, 기본 "")로 외부 PNG 초상으로 바로 교체 가능(없으면 번들 초상).
 
 하연님 확정(2026-12-29): "그래 그거야" + "부르면 제일 위에 뜨게하는 것도 넣자 게임이든 뭐든 젤 위에뜨기"
 - 프레임리스 · 투명 배경 · 작업표시줄 미표시(`Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool`).
 - 기본 위치: **주 모니터 우하단 작업표시줄 시계 바로 위** — `availableGeometry`(작업표시줄 제외 영역)의
   오른쪽 아래 모서리에서 안쪽으로 `DEFAULT_MARGIN`만큼 띄운 자리. 드래그로 옮기면 위치를 기억한다
   (`config.hud.widget_x` / `widget_y`).
-- 표시 내용: `v0.4` 투명 아키 캐릭터 슬롯을 예약한 자리에 `AppearanceBridge` 실시간 구독으로 반응하는
-  미니 오브/링 플레이스홀더(`idle`/`talking`/`working` · 감정 색 · RMS 반응) + 작은 이름 라벨 `AKI` +
-  현재 상태 표시 점.
+- 표시 내용: `AppearanceBridge` 실시간 구독으로 반응하는 **공식 아키 초상 원형 포트레이트**
+  (`idle`/`talking`/`working` · 감정 포인트 · RMS 반응) + 반투명 다크 알약 배지 `AKI ●`.
 - 클릭: `HudWindow` 열기/토글. 우클릭 메뉴: `HUD 상태창`, `승인 대기 (N건)`, `항상 위 유지`,
   `클릭 투과`, `위젯 숨기기`.
 - `click_through` 옵션(기본 `False`): 켜면 Qt `WindowTransparentForInput` + Windows `WS_EX_TRANSPARENT`로
@@ -25,7 +34,9 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from aki_agent.appearance_bridge import (
@@ -38,7 +49,6 @@ from aki_agent.appearance_bridge import (
 from aki_agent.hud_window import (
     BASE_LABELS_KO,
     EMOTION_LABELS_KO,
-    HUD_BASE_COLORS,
     HUD_EMOTION_COLORS,
 )
 from aki_agent.topmost import (
@@ -55,32 +65,54 @@ from aki_agent.topmost import (
     set_win32_click_through,
 )
 
-DEFAULT_WIDGET_WIDTH = 88
-DEFAULT_WIDGET_HEIGHT = 112
+DEFAULT_WIDGET_WIDTH = 96
+DEFAULT_WIDGET_HEIGHT = 118
 DEFAULT_MARGIN = 10
 
-ORB_SIZE = 60
+#: v1.11.1: 초상 원형 지름 72px — 글로우·링·드롭 섀도우 여유를 포함한 포트레이트 위젯 88×88px
+AVATAR_DIAMETER = 72
+PORTRAIT_SIZE = 88
+BADGE_HEIGHT = 20
 NAME_LABEL_TEXT = "AKI"
 
-WIDGET_BASE_COLORS: dict[str, str] = dict(HUD_BASE_COLORS)
+#: v1.11.1: 번들 공식 아키 초상(얼굴·어깨 정사각 크롭 256×256 PNG)
+AVATAR_REL_PATH = ("assets", "aki_mini_avatar.png")
+AVATAR_SIZE_PX = 256
+MAX_AVATAR_PATH_CHARS = 512
+
+#: v1.11.1: 상태 반응 링 색 — idle 은은한 슬레이트/아이스블루 · talking 밝은 민트/시안 · working 부드러운 앰버/골드
+WIDGET_BASE_COLORS: dict[str, str] = {
+    "idle": "#9CC4E4",
+    "talking": "#5EEAD4",
+    "working": "#F5C86B",
+}
 WIDGET_EMOTION_COLORS: dict[str, str] = dict(HUD_EMOTION_COLORS)
 
 __all__ = [
+    "AVATAR_DIAMETER",
+    "AVATAR_REL_PATH",
+    "AVATAR_SIZE_PX",
+    "BADGE_HEIGHT",
     "DEFAULT_MARGIN",
     "DEFAULT_TOPMOST_REFRESH_MS",
     "DEFAULT_WIDGET_HEIGHT",
     "DEFAULT_WIDGET_WIDTH",
     "FULLSCREEN_LIMIT_NOTE_KO",
     "HudConfig",
+    "MAX_AVATAR_PATH_CHARS",
     "MINI_WIDGET_CONTEXT_LABELS",
     "NAME_LABEL_TEXT",
+    "PORTRAIT_SIZE",
     "TOP_LEVEL_HINT_KO",
+    "WIDGET_BASE_COLORS",
+    "WIDGET_EMOTION_COLORS",
     "apply_win32_topmost",
     "clamp_to_geometry",
     "compute_default_position",
     "create_mini_widget",
     "format_pending_approvals_label",
     "load_hud_config",
+    "resolve_mini_avatar_path",
     "resolve_widget_position",
     "set_win32_click_through",
 ]
@@ -125,9 +157,19 @@ def _as_int_or_none(value: Any) -> int | None:
     return int(round(num))
 
 
+def _as_avatar_path(value: Any) -> str:
+    """v1.11.1: `config.hud.avatar_path` — 문자열만 허용, 앞뒤 공백 제거·상한 512자."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if len(text) > MAX_AVATAR_PATH_CHARS:
+        text = text[:MAX_AVATAR_PATH_CHARS]
+    return text
+
+
 @dataclass(slots=True)
 class HudConfig:
-    """`config.hud` 설정 (v1.11.0)."""
+    """`config.hud` 설정 (v1.11.0, avatar_path v1.11.1)."""
 
     mini_widget_enabled: bool = True
     always_on_top: bool = True
@@ -135,6 +177,7 @@ class HudConfig:
     widget_x: int | None = None
     widget_y: int | None = None
     topmost_refresh_ms: int = DEFAULT_TOPMOST_REFRESH_MS
+    avatar_path: str = ""
 
     @classmethod
     def from_mapping(cls, raw: Any = None) -> "HudConfig":
@@ -146,6 +189,7 @@ class HudConfig:
                 widget_x=raw.widget_x,
                 widget_y=raw.widget_y,
                 topmost_refresh_ms=raw.topmost_refresh_ms,
+                avatar_path=_as_avatar_path(raw.avatar_path),
             )
         if not isinstance(raw, Mapping):
             return cls()
@@ -159,6 +203,7 @@ class HudConfig:
             widget_x=_as_int_or_none(section.get("widget_x")),
             widget_y=_as_int_or_none(section.get("widget_y")),
             topmost_refresh_ms=clamp_topmost_refresh_ms(section.get("topmost_refresh_ms")),
+            avatar_path=_as_avatar_path(section.get("avatar_path")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -169,6 +214,7 @@ class HudConfig:
             "widget_x": self.widget_x,
             "widget_y": self.widget_y,
             "topmost_refresh_ms": int(self.topmost_refresh_ms),
+            "avatar_path": str(self.avatar_path or ""),
         }
 
 
@@ -191,6 +237,40 @@ def format_pending_approvals_label(count: Any) -> str:
     except (TypeError, ValueError):
         n = 0
     return f"⏳ 승인 대기 ({max(0, n)}건)"
+
+
+def resolve_mini_avatar_path(
+    config: Any = None,
+    base_dir: str | Path | None = None,
+) -> Path | None:
+    """v1.11.1: 미니 위젯 초상 이미지 경로를 찾는다.
+
+    우선순위: `config.hud.avatar_path`(외부 PNG 교체) → `base_dir/assets/aki_mini_avatar.png`
+    → 패키지 루트 `assets/aki_mini_avatar.png` → PyInstaller `sys._MEIPASS/assets/aki_mini_avatar.png`.
+    어느 것도 없으면 `None`(위젯은 모노그램 + 네온 링 폴백으로 그린다).
+    """
+    cfg = load_hud_config(config)
+    candidates: list[Path] = []
+    custom = (cfg.avatar_path or "").strip()
+    if custom:
+        raw_custom = Path(custom).expanduser()
+        if not raw_custom.is_absolute() and base_dir is not None:
+            candidates.append(Path(base_dir).expanduser().joinpath(raw_custom))
+        candidates.append(raw_custom)
+    if base_dir is not None:
+        candidates.append(Path(base_dir).expanduser().joinpath(*AVATAR_REL_PATH))
+    pkg_root = Path(__file__).resolve().parent.parent
+    candidates.append(pkg_root.joinpath(*AVATAR_REL_PATH))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass).joinpath(*AVATAR_REL_PATH))
+    for cand in candidates:
+        try:
+            if cand.exists() and cand.is_file():
+                return cand.resolve()
+        except OSError:
+            continue
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +362,7 @@ def create_mini_widget(
     *,
     bridge: Any | None = None,
     config: Any | None = None,
+    base_dir: str | Path | None = None,
     on_click: Callable[[], Any] | None = None,
     on_toggle_hud: Callable[[], Any] | None = None,
     on_open_approvals: Callable[[], Any] | None = None,
@@ -294,21 +375,32 @@ def create_mini_widget(
 ) -> Any:
     """PySide6 투명 미니 위젯 인스턴스를 만든다(지연 import)."""
     from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-    from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient
+    from PySide6.QtGui import (
+        QColor,
+        QFont,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QPixmap,
+        QRadialGradient,
+    )
     from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget
 
     cfg = load_hud_config(config)
+    widget_base_dir = base_dir
 
-    class _MiniOrb(QWidget):
-        """v0.4 투명 아키 캐릭터 슬롯 예약 자리 — 미니 오브/링 플레이스홀더(idle/talking/working·감정 색·RMS)."""
+    class _MiniPortrait(QWidget):
+        """v1.11.1: 공식 아키 초상 원형 포트레이트 + 상태 반응 글로우 링(평면 오브 제거)."""
 
-        def __init__(self) -> None:
+        def __init__(self, avatar_pixmap: Any = None) -> None:
             super().__init__()
-            self.setObjectName("miniOrb")
-            self.setFixedSize(ORB_SIZE, ORB_SIZE)
+            self.setObjectName("miniPortrait")
+            self.setFixedSize(PORTRAIT_SIZE, PORTRAIT_SIZE)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._pixmap = avatar_pixmap if avatar_pixmap is not None else QPixmap()
             self._base = "idle"
             self._emotion = DEFAULT_EMOTION
             self._rms = 0.0
@@ -330,6 +422,16 @@ def create_mini_widget(
 
         def appearance(self) -> dict[str, Any]:
             return {"base": self._base, "emotion": self._emotion, "rms": self._rms}
+
+        def has_avatar_pixmap(self) -> bool:
+            """번들/교체 초상 QPixmap이 실제로 로드돼 있는지."""
+            return bool(self._pixmap is not None and not self._pixmap.isNull())
+
+        def set_avatar_pixmap(self, pixmap: Any) -> bool:
+            """초상 QPixmap 교체(빈/None pixmap이면 모노그램 + 네온 링 폴백)."""
+            self._pixmap = pixmap if pixmap is not None else QPixmap()
+            self.update()
+            return self.has_avatar_pixmap()
 
         def start_animation(self) -> None:
             if not self._timer.isActive():
@@ -358,77 +460,186 @@ def create_mini_widget(
             del event
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             w = float(self.width())
             h = float(self.height())
             cx, cy = w / 2.0, h / 2.0
-            size = min(w, h)
-            base_r = size * 0.30
+            r = AVATAR_DIAMETER / 2.0
             level = self._level()
-            base_color = QColor(WIDGET_BASE_COLORS.get(self._base, WIDGET_BASE_COLORS["idle"]))
-            emo_color = QColor(WIDGET_EMOTION_COLORS.get(self._emotion, WIDGET_EMOTION_COLORS["neutral"]))
+            base = self._base
             phase = self._phase
+            base_color = QColor(WIDGET_BASE_COLORS.get(base, WIDGET_BASE_COLORS["idle"]))
+            emo_color = QColor(WIDGET_EMOTION_COLORS.get(self._emotion, WIDGET_EMOTION_COLORS["neutral"]))
 
-            # 1) 외곽 글로우
-            glow_r = base_r * (1.7 + 0.35 * level + (0.05 * math.sin(phase) if self._base == "idle" else 0.0))
-            grad = QRadialGradient(QPointF(cx, cy), glow_r)
-            c0 = QColor(base_color)
-            c0.setAlpha(110)
-            c1 = QColor(base_color)
-            c1.setAlpha(0)
-            grad.setColorAt(0.0, c0)
-            grad.setColorAt(1.0, c1)
+            # 1) 부드러운 드롭 섀도우
+            shadow_r = r + 4.5
+            sg = QRadialGradient(QPointF(cx, cy + 2.0), shadow_r)
+            sg.setColorAt(0.0, QColor(0, 0, 0, 120))
+            sg.setColorAt(r / shadow_r, QColor(0, 0, 0, 95))
+            sg.setColorAt(1.0, QColor(0, 0, 0, 0))
             p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(sg)
+            p.drawEllipse(QPointF(cx, cy + 2.0), shadow_r, shadow_r)
+
+            # 2) 상태 반응 외곽 글로우
+            if base == "talking":
+                breathe = 0.5 + 0.5 * math.sin(phase * 1.4)
+                glow_ext = min(7.5, 4.2 + 2.2 * level + 0.9 * breathe)
+                glow_alpha = int(min(235, 118 + 96 * level))
+            elif base == "working":
+                swirl = 0.5 + 0.5 * math.sin(phase * 1.1)
+                glow_ext = min(7.5, 3.8 + 1.4 * swirl)
+                glow_alpha = 104
+            else:
+                breathe = 0.5 + 0.5 * math.sin(phase * 0.7)
+                glow_ext = 3.2 + 1.2 * breathe
+                glow_alpha = int(54 + 30 * breathe)
+            glow_r = r + glow_ext
+            grad = QRadialGradient(QPointF(cx, cy), glow_r)
+            ratio = r / glow_r
+            g_on = QColor(base_color)
+            g_on.setAlpha(glow_alpha)
+            g_off = QColor(base_color)
+            g_off.setAlpha(0)
+            grad.setColorAt(max(0.0, ratio - 0.08), g_on)
+            grad.setColorAt(
+                min(1.0, ratio + 0.02),
+                QColor(base_color.red(), base_color.green(), base_color.blue(), int(glow_alpha * 0.55)),
+            )
+            grad.setColorAt(1.0, g_off)
             p.setBrush(grad)
             p.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
 
-            # 2) 코어 오브
-            core_r = base_r * (0.92 + 0.10 * level)
-            core_grad = QRadialGradient(QPointF(cx - core_r * 0.3, cy - core_r * 0.35), core_r * 1.6)
-            highlight = QColor(base_color).lighter(155)
-            dark = QColor(base_color).darker(320)
-            core_grad.setColorAt(0.0, highlight)
-            core_grad.setColorAt(0.55, base_color)
-            core_grad.setColorAt(1.0, dark)
-            p.setBrush(core_grad)
-            p.setPen(QPen(QColor(255, 255, 255, 46), 1.0))
-            p.drawEllipse(QPointF(cx, cy), core_r, core_r)
+            # 3) 감정별 은은한 포인트 헤일로 (링 바깥쪽만)
+            if self._emotion != "neutral":
+                halo_r = r + 5.5
+                halo = QRadialGradient(QPointF(cx, cy), halo_r)
+                h_ratio = r / halo_r
+                hcol = QColor(emo_color)
+                hcol.setAlpha(72)
+                hcol0 = QColor(emo_color)
+                hcol0.setAlpha(0)
+                halo.setColorAt(max(0.0, h_ratio - 0.02), hcol0)
+                halo.setColorAt(min(1.0, h_ratio + 0.01), hcol)
+                halo.setColorAt(1.0, hcol0)
+                p.setBrush(halo)
+                p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
 
-            # 3) 감정 오버레이 점
-            emo_r = core_r * 0.30
-            ecol = QColor(emo_color)
-            ecol.setAlpha(215)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(ecol)
-            p.drawEllipse(QPointF(cx, cy), emo_r, emo_r)
+            # 4) 원형 마스크(QPainterPath.addEllipse + setClipPath) 아키 초상
+            clip = QPainterPath()
+            clip.addEllipse(QPointF(cx, cy), r, r)
+            p.save()
+            p.setClipPath(clip)
+            if self.has_avatar_pixmap():
+                zoom = 1.0
+                if base == "talking":
+                    zoom = 1.0 + 0.016 * level
+                elif base == "idle":
+                    zoom = 1.0 + 0.004 * (0.5 + 0.5 * math.sin(phase * 0.7))
+                d = (r * 2.0) * zoom
+                p.drawPixmap(
+                    QRectF(cx - d / 2.0, cy - d / 2.0, d, d),
+                    self._pixmap,
+                    QRectF(self._pixmap.rect()),
+                )
+                # 아래쪽 은은한 디테일 섀도우
+                shade = QLinearGradient(0.0, cy + r * 0.30, 0.0, cy + r)
+                shade.setColorAt(0.0, QColor(8, 12, 24, 0))
+                shade.setColorAt(1.0, QColor(8, 12, 24, 76))
+                p.fillRect(QRectF(cx - r, cy, r * 2.0, r), shade)
+            else:
+                # 폴백: 옛 눈알 대신 깔끔한 모노그램('A') 디스크 + 네온 링
+                bg = QRadialGradient(QPointF(cx - r * 0.3, cy - r * 0.35), r * 1.8)
+                bg.setColorAt(0.0, QColor("#2B3B54"))
+                bg.setColorAt(1.0, QColor("#0B1220"))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(bg)
+                p.drawEllipse(QPointF(cx, cy), r, r)
+                font = QFont("Segoe UI", 1)
+                font.setPixelSize(30)
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(QColor(base_color).lighter(125))
+                p.drawText(QRectF(cx - r, cy - r, r * 2.0, r * 2.0), Qt.AlignmentFlag.AlignCenter, NAME_LABEL_TEXT[0])
+            p.restore()
 
-            # 4) 상태별 링
-            if self._base == "talking":
-                for i in range(2):
-                    frac = (phase * 0.22 + i * 0.5) % 1.0
-                    rr = base_r * (1.12 + frac * (0.65 + 0.45 * level))
-                    alpha = int(max(0, 150 * (1.0 - frac)))
-                    pen = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), alpha))
-                    pen.setWidthF(1.8)
-                    p.setPen(pen)
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawEllipse(QPointF(cx, cy), rr, rr)
-            elif self._base == "working":
-                pen = QPen(base_color)
-                pen.setWidthF(2.4)
+            # 5) 초상 위 얇은 글래스 림 + 상단 하이라이트
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            rim = QPen(QColor(255, 255, 255, 46))
+            rim.setWidthF(1.1)
+            p.setPen(rim)
+            p.drawEllipse(QPointF(cx, cy), r - 0.7, r - 0.7)
+            gloss = QPen(QColor(255, 255, 255, 62))
+            gloss.setWidthF(1.4)
+            gloss.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(gloss)
+            gloss_rect = QRectF(cx - r + 2.4, cy - r + 2.4, (r - 2.4) * 2.0, (r - 2.4) * 2.0)
+            p.drawArc(gloss_rect, int(58 * 16), int(64 * 16))
+
+            # 6) 상태 반응 링
+            if base == "talking":
+                # 밝은 민트/시안 펄스 + RMS 기반 굵기/발광 + 물결 리플
+                ring_col = QColor(base_color)
+                ring_col.setAlpha(238)
+                pen = QPen(ring_col)
+                pen.setWidthF(2.4 + 1.0 * level)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(pen)
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                rect = QRectF(cx - base_r * 1.32, cy - base_r * 1.32, base_r * 2.64, base_r * 2.64)
-                start_deg = int((phase * 95.0) % 360.0)
-                p.drawArc(rect, int(start_deg * 16), int(110 * 16))
+                p.drawEllipse(QPointF(cx, cy), r - 0.4, r - 0.4)
+                inner = QPen(QColor(214, 255, 248, int(90 + 70 * level)))
+                inner.setWidthF(1.0)
+                p.setPen(inner)
+                p.drawEllipse(QPointF(cx, cy), r - 2.6, r - 2.6)
+                for i in range(2):
+                    frac = (phase * 0.22 + i * 0.5) % 1.0
+                    rr = r + 0.4 + frac * 6.4
+                    alpha = int(max(0, 168 * (1.0 - frac)))
+                    rp = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), alpha))
+                    rp.setWidthF(1.9)
+                    p.setPen(rp)
+                    p.drawEllipse(QPointF(cx, cy), rr, rr)
+            elif base == "working":
+                # 부드러운 앰버/골드 링 + 회전 원호
+                soft = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), 86))
+                soft.setWidthF(1.8)
+                p.setPen(soft)
+                p.drawEllipse(QPointF(cx, cy), r - 0.3, r - 0.3)
+                arc_pen = QPen(base_color)
+                arc_pen.setWidthF(2.8)
+                arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(arc_pen)
+                arc_rect = QRectF(cx - (r + 0.5), cy - (r + 0.5), (r + 0.5) * 2.0, (r + 0.5) * 2.0)
+                start_deg = (phase * 95.0) % 360.0
+                p.drawArc(arc_rect, int(start_deg * 16), int(110 * 16))
+                tail_angle = math.radians(start_deg)
+                tx = cx + (r + 0.5) * math.cos(tail_angle)
+                ty = cy - (r + 0.5) * math.sin(tail_angle)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 246, 220, 235))
+                p.drawEllipse(QPointF(tx, ty), 2.1, 2.1)
             else:
-                breathe = 0.5 + 0.5 * math.sin(phase * 0.9)
-                rr = base_r * (1.30 + 0.10 * breathe)
-                pen = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), int(70 + 80 * breathe)))
-                pen.setWidthF(1.5)
-                p.setPen(pen)
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), rr, rr)
+                # idle: 은은한 슬레이트/아이스블루 숨쉬는 링
+                breathe = 0.5 + 0.5 * math.sin(phase * 0.7)
+                ring_alpha = int(118 + 74 * breathe)
+                ring = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), ring_alpha))
+                ring.setWidthF(2.2)
+                p.setPen(ring)
+                p.drawEllipse(QPointF(cx, cy), r - 0.4 + 0.5 * breathe, r - 0.4 + 0.5 * breathe)
+                outer = QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), int(36 + 36 * breathe)))
+                outer.setWidthF(1.3)
+                p.setPen(outer)
+                p.drawEllipse(QPointF(cx, cy), r + 1.7 + 0.7 * breathe, r + 1.7 + 0.7 * breathe)
+
+            # 7) 감정별 은은한 포인트 호 (neutral 제외)
+            if self._emotion != "neutral":
+                emo_pen = QPen(QColor(emo_color.red(), emo_color.green(), emo_color.blue(), 225))
+                emo_pen.setWidthF(2.5)
+                emo_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(emo_pen)
+                accent_rect = QRectF(cx - (r + 1.2), cy - (r + 1.2), (r + 1.2) * 2.0, (r + 1.2) * 2.0)
+                # 아래쪽 중앙 44° 호 (Qt 각도는 +x축 기준 반시계)
+                p.drawArc(accent_rect, int(248 * 16), int(44 * 16))
+
             p.end()
 
     class MiniWidget(QWidget):
@@ -472,31 +683,43 @@ def create_mini_widget(
 
             root = QVBoxLayout(self)
             root.setContentsMargins(4, 4, 4, 4)
-            root.setSpacing(0)
-            self.orb = _MiniOrb()
-            root.addWidget(self.orb, 0, Qt.AlignmentFlag.AlignHCenter)
-            root.addStretch(1)
+            root.setSpacing(2)
 
-            name_row = QHBoxLayout()
-            name_row.setContentsMargins(0, 0, 0, 2)
-            name_row.setSpacing(4)
-            name_row.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            # v1.11.1: 번들 공식 아키 초상(또는 config.hud.avatar_path 외부 PNG) 로드
+            self.avatar_path = resolve_mini_avatar_path(self.config, base_dir=widget_base_dir)
+            avatar_pixmap = QPixmap(str(self.avatar_path)) if self.avatar_path is not None else QPixmap()
+            if self.avatar_path is not None and avatar_pixmap.isNull():
+                self.avatar_path = None
+            self.portrait = _MiniPortrait(avatar_pixmap)
+            root.addWidget(self.portrait, 0, Qt.AlignmentFlag.AlignHCenter)
+
+            # 반투명 다크 알약형 `AKI ●` 라벨 배지
+            self.badge = QWidget()
+            self.badge.setObjectName("miniBadge")
+            self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.badge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            self.badge.setFixedHeight(BADGE_HEIGHT)
+            badge_row = QHBoxLayout(self.badge)
+            badge_row.setContentsMargins(8, 0, 8, 0)
+            badge_row.setSpacing(3)
+            badge_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.status_dot = QLabel("●")
             self.status_dot.setObjectName("miniStatusDot")
             self.status_dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.status_dot.setStyleSheet(
-                f"color: {WIDGET_BASE_COLORS['idle']}; background: transparent; border: none; font-size: 10px;"
+                f"color: {WIDGET_BASE_COLORS['idle']}; background: transparent; border: none; font-size: 9px;"
             )
             self.name_label = QLabel(NAME_LABEL_TEXT)
             self.name_label.setObjectName("miniNameLabel")
             self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.name_label.setStyleSheet(
-                "color: #E2E8F0; background: transparent; border: none; "
+                "color: #EAF2FB; background: transparent; border: none; "
                 "font-family: 'Malgun Gothic', 'Segoe UI', sans-serif; font-size: 10px; font-weight: 700;"
             )
-            name_row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-            name_row.addWidget(self.name_label, 0, Qt.AlignmentFlag.AlignVCenter)
-            root.addLayout(name_row)
+            badge_row.addWidget(self.name_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            badge_row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+            root.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._update_badge_style("idle")
 
             # 최상단 재고정 타이머(기본 1000ms · 위젯이 보이는 동안만 동작)
             self._topmost_timer = QTimer(self)
@@ -513,8 +736,17 @@ def create_mini_widget(
             self._apply_position(save=False)
 
         # -- 외형 상태 -------------------------------------------------------
+        def _update_badge_style(self, base: str) -> None:
+            """v1.11.1: 반투명 다크 알약 배지 — 상태 링 색을 얇은 테두리에 은은하게 반영."""
+            color = WIDGET_BASE_COLORS.get(base, WIDGET_BASE_COLORS["idle"])
+            qc = QColor(color)
+            self.badge.setStyleSheet(
+                "QWidget#miniBadge { background-color: rgba(11, 18, 32, 202); "
+                f"border: 1px solid rgba({qc.red()}, {qc.green()}, {qc.blue()}, 128); border-radius: 9px; }}"
+            )
+
         def apply_appearance_state(self, message: Any) -> None:
-            """AppearanceBridge가 보낸(또는 검증한) 상태를 미니 오브·상태 점에 반영한다."""
+            """AppearanceBridge가 보낸(또는 검증한) 상태를 초상 포트레이트·배지에 반영한다."""
             msg = message if isinstance(message, Mapping) else {}
             normalized = build_state_message(
                 base=msg.get("base", "idle"),
@@ -523,15 +755,44 @@ def create_mini_widget(
                 rms=msg.get("rms", 0.0),
             )
             self.appearance_state = normalized
-            self.orb.set_appearance(normalized["base"], normalized["emotion"], normalized["rms"])
+            self.portrait.set_appearance(normalized["base"], normalized["emotion"], normalized["rms"])
             color = WIDGET_BASE_COLORS.get(normalized["base"], WIDGET_BASE_COLORS["idle"])
             self.status_dot.setStyleSheet(
-                f"color: {color}; background: transparent; border: none; font-size: 10px;"
+                f"color: {color}; background: transparent; border: none; font-size: 9px;"
             )
+            self._update_badge_style(normalized["base"])
             self.setToolTip(widget_tooltip_text(normalized["base"], normalized["emotion"]))
 
         def current_appearance(self) -> dict[str, Any]:
-            return self.orb.appearance()
+            return self.portrait.appearance()
+
+        # -- v1.11.1 초상 교체 헬퍼 -----------------------------------------
+        def has_avatar_pixmap(self) -> bool:
+            """공식 아키 초상(또는 교체 초상)이 실제 QPixmap으로 로드돼 있는지."""
+            return self.portrait.has_avatar_pixmap()
+
+        def avatar_path_used(self) -> str | None:
+            return str(self.avatar_path) if self.avatar_path is not None else None
+
+        def set_avatar_pixmap(self, pixmap: Any) -> bool:
+            """외부에서 만든 QPixmap 초상으로 바로 교체(빈 pixmap이면 모노그램 폴백)."""
+            loaded = self.portrait.set_avatar_pixmap(pixmap)
+            self.update()
+            return bool(loaded)
+
+        def reload_avatar(self, config: Any = None, base_dir: Any = None) -> bool:
+            """`config.hud.avatar_path`/번들 초상을 다시 읽어 초상을 교체한다(외형 팩 호환)."""
+            if config is not None:
+                self.config.avatar_path = load_hud_config(config).avatar_path
+            search_dir = base_dir if base_dir is not None else widget_base_dir
+            path = resolve_mini_avatar_path(self.config, base_dir=search_dir)
+            pixmap = QPixmap(str(path)) if path is not None else QPixmap()
+            if path is not None and pixmap.isNull():
+                path = None
+            self.avatar_path = path
+            loaded = self.portrait.set_avatar_pixmap(pixmap)
+            self.update()
+            return bool(loaded)
 
         def status_text(self) -> str:
             state = self.appearance_state
@@ -611,7 +872,7 @@ def create_mini_widget(
             if not self._user_moved and self.config.widget_x is None:
                 self._apply_position(save=False)
             self.show()
-            self.orb.start_animation()
+            self.portrait.start_animation()
             self.raise_on_top()
             if self.config.always_on_top and not self._topmost_timer.isActive():
                 self._topmost_timer.start()
@@ -619,7 +880,7 @@ def create_mini_widget(
 
         def hide_widget(self) -> None:
             self._topmost_timer.stop()
-            self.orb.stop_animation()
+            self.portrait.stop_animation()
             self.hide()
             self.visibility_changed.emit(False)
 
@@ -677,6 +938,9 @@ def create_mini_widget(
                 self.set_always_on_top(bool(new_cfg.always_on_top))
             if bool(new_cfg.click_through) != bool(self.config.click_through):
                 self.set_click_through(bool(new_cfg.click_through))
+            if str(new_cfg.avatar_path or "") != str(self.config.avatar_path or ""):
+                self.config.avatar_path = new_cfg.avatar_path
+                self.reload_avatar()
 
         # -- 우클릭 메뉴 ------------------------------------------------------
         def _pending_count(self) -> int:
@@ -824,12 +1088,12 @@ def create_mini_widget(
 
         def hideEvent(self, event: Any) -> None:  # noqa: N802
             self._topmost_timer.stop()
-            self.orb.stop_animation()
+            self.portrait.stop_animation()
             super().hideEvent(event)
 
         def dispose(self) -> None:
             self._topmost_timer.stop()
-            self.orb.stop_animation()
+            self.portrait.stop_animation()
             if callable(self._unsubscribe):
                 try:
                     self._unsubscribe()

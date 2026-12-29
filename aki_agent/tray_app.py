@@ -3369,6 +3369,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         if mini is None:
             mini = create_mini_widget(
                 config=controller.hud_settings(),
+                base_dir=controller.base_dir,
                 on_click=lambda: _on_toggle_hud(),
                 on_open_approvals=lambda: _open_approvals(),
                 pending_approvals=controller.pending_approval_count,

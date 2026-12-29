@@ -64,8 +64,8 @@ class _FakeServerManager:
 class TestJobWatcherSecurityAndWhitelist(unittest.TestCase):
     def test_example_config_defaults_disabled_and_watcher_does_not_start(self) -> None:
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(aki_agent.__version__, "1.11.0")
-        self.assertEqual(cfg.version, "1.11.0")
+        self.assertEqual(aki_agent.__version__, "1.11.1")
+        self.assertEqual(cfg.version, "1.11.1")
         self.assertFalse(cfg.remote_jobs["enabled"])
         self.assertEqual(cfg.remote_jobs["remote_jobs_dir"], "")
         self.assertFalse(cfg.remote_api["enabled"])
@@ -467,7 +467,7 @@ class TestRemoteAPIBindingAuthAndEndpoints(unittest.TestCase):
                 self.assertEqual(r_stat.status_code, 200)
                 stat_data = r_stat.json()
                 self.assertTrue(stat_data["ok"])
-                self.assertEqual(stat_data["version"], "1.11.0")
+                self.assertEqual(stat_data["version"], "1.11.1")
                 self.assertEqual(set(stat_data["job_watcher"]["allowed_actions"]), set(ALLOWED_ACTIONS))
 
                 # 4) /api/chat + 인증 오디오 파일 스트리밍 + 경로 탈출 차단

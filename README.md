@@ -1,12 +1,19 @@
-# aki-agent v1.11.0
+# aki-agent v1.11.1
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.11.1 핵심 변경 (아키 공식 초상 미니 위젯 리디자인 — 파란 눈알 오브 퇴출 · 보이스 전용 유지)
+- **파란 눈알 오브 퇴출 → 공식 아키 초상 원형 포트레이트**: v1.11.0 실기기 캡처를 보고 하연님이 `"별론데"`, `"디자인이"`라고 지적한 평면 파란 원 + 회색 점 `_MiniOrb`를 완전히 제거했습니다. 번들 공식 아키 일러스트에서 얼굴·어깨를 정사각 크롭한 **`assets/aki_mini_avatar.png`(256×256 PNG, 약 90KB)** 를 `QPainterPath.addEllipse` 원형 마스크 + `setClipPath`로 그리고, 부드러운 드롭 섀도우를 깔았습니다. 이 파일은 `AkiAgent.spec`의 `datas`(`assets/` 트리 전체)로 `sys._MEIPASS/assets/aki_mini_avatar.png`에 번들되어 exe에서도 그대로 로드됩니다(빌드 시 파일 누락 방지 체크 포함).
+- **크기 `96×118px`**: 초상 원형 **72×72px** + 글로우/링 여유(88×88px) + 작고 깔끔한 **반투명 다크 알약형 `AKI ●` 배지**(상태 점 색·테두리 틴트가 상태 링과 동기화).
+- **세련된 상태 반응 글로우 테두리 링**: `idle`=은은한 슬레이트/아이스블루 숨쉬는 링, `talking`=밝은 민트/시안 펄스 + RMS 기반 링 굵기·발광·물결 리플, `working`=부드러운 앰버/골드 회전 원호, **감정별**(happy·sad·angry·surprised·embarrassed) 은은한 헤일로 + 아래쪽 포인트 호.
+- **폴백·외형 팩 호환**: 이미지가 없거나 로드 실패 시에도 옛 눈알이 아니라 깔끔한 모노그램 `A` + 네온 링 폴백. 선택 설정 **`config.hud.avatar_path`(기본 `""`=번들 아키)** 에 외부 PNG 경로를 넣으면 미니 위젯 초상을 바로 교체할 수 있습니다(`reload_avatar()`/`set_avatar_pixmap()` 헬퍼, 빈 경로면 번들 아키로 복귀).
+- **유지**: `v1.2.0` 보이스 전용 규칙 그대로 — 미니 위젯·팝업 어디에도 텍스트 입력칸·대화창·`대화창 열기` 버튼이 없습니다. 무거운 패키지 추가 없음. 자세한 내용은 `CHANGELOG_v1.11.1.md`를 참고하세요.
 
 ## v1.11.0 핵심 변경 (시계 위 투명 미니 위젯 + 부르면 최상단 오버레이 — 보이스 전용 유지)
 - **작업표시줄 시계 위 투명 미니 위젯 (`aki_agent/mini_widget.py`, 신규 · 표준 라이브러리만)**: 프레임리스·투명 배경·작업표시줄 미표시(`Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool`) 위젯을 **주 모니터 우하단 `availableGeometry`의 우하단 = 작업표시줄 시계 바로 위**에 띄웁니다. 드래그로 옮기면 위치를 기억하고(`config.hud.widget_x/widget_y`), 다음 시작 때 화면 안으로 클램프해 복원합니다. 안에는 `v0.4` 투명 아키 캐릭터 슬롯을 예약한 자리의 **미니 오브/링 플레이스홀더**(`AppearanceBridge` 실시간 구독 — `idle`/`talking`/`working` 상태 색·감정 색·RMS 반응) + 작은 이름 라벨 **`AKI`** + **상태 표시 점**이 있습니다. **좌클릭 → HUD 상태창 열기/토글**, **우클릭 메뉴 → `📊 HUD 상태창` · `⏳ 승인 대기 (N건)` · `📌 항상 위 유지` · `🖱️ 클릭 투과` · `🙈 위젯 숨기기`**. `click_through`(기본 `false`)를 켜면 Qt `WindowTransparentForInput` + Windows `WS_EX_TRANSPARENT`로 게임 중 마우스 클릭이 위젯을 통과합니다. 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지).
 - **부르면 최상단으로 뜨기 (`aki_agent/topmost.py`, 신규 공용 헬퍼)**: 호출어 감지·팝업 표시·발화 시작 시 `raise_on_top()`을 실행해 Qt `WindowStaysOnTopHint` + Windows `SetWindowPos(hwnd, HWND_TOPMOST, ..., SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)`로 **포커스(게임 키보드 입력)를 빼앗지 않으면서** 최상단 Z-오더로 올립니다. 위젯·호출 팝업이 떠 있는 동안 `topmost_refresh_ms`(기본 1000ms)마다 가볍게 최상단을 재고정하고 닫히면 정지합니다. 기존 `wake_popup.py` 호출 팝업에도 같은 헬퍼(`raise_on_top`)를 적용했습니다.
 - **설정·트레이 (`config.py`, `tray_app.py`, `config/agent.example.json`)**: `config.hud`에 `mini_widget_enabled`(기본 `true`) · `always_on_top`(기본 `true`) · `click_through`(기본 `false`) · `widget_x`/`widget_y`(선택 저장) · `topmost_refresh_ms`(기본 `1000`, 100~10000)를 추가했습니다. 트레이 메뉴에 **`🧸 미니 위젯 표시`** 체크 토글을 넣고 `always_on_top`·`click_through`·위치 저장을 `TrayController.hud_settings()`/`update_hud_settings()`로 연동합니다.
-- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다. **한계(솔직히)**: 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, **구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다.** 실제 Windows `SetWindowPos`·`WS_EX_TRANSPARENT` 게임 위 동작과 PySide6 투명 렌더링은 실기기 확인이 필요하며, `v0.4` 외형 팩이 오기 전까지 미니 위젯 안은 오브/링 플레이스홀더입니다. 자세한 내용은 `CHANGELOG_v1.11.0.md`를 참고하세요.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다. **한계(솔직히)**: 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, **구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다.** 실제 Windows `SetWindowPos`·`WS_EX_TRANSPARENT` 게임 위 동작과 PySide6 투명 렌더링은 실기기 확인이 필요하며, `v0.4` 외형 팩이 오기 전까지 미니 위젯 안은 오브/링 플레이스홀더입니다(v1.11.1에서 공식 아키 초상 원형 포트레이트로 교체). 자세한 내용은 `CHANGELOG_v1.11.0.md`를 참고하세요.
 
 ## v1.10.0 핵심 변경 (트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결 — 보이스 전용 유지)
 - **승인 대기 통합 실행기 (`aki_agent/approval_runner.py`, 신규 · 표준 라이브러리만)**: `ApprovalQueue`(`pending_actions.json`)에 쌓인 대기 항목을 승인 후 실제 핸들러로 실행하는 `ApprovalRunner.decide(action_id, decision)`·`execute_pending_action(action_id)`를 추가했습니다. `shell.exec`(`ShellExecutor.execute_approved`)·`browser.click`/`browser.type`(`BrowserController.execute_approved`)·`memory.forget`(`MemoryStore.forget`)·`reminder.cancel`(`ReminderScheduler.cancel`)·`pilot_action`(`PilotEngine.execute_approved`) 및 주입된 `extra_handlers`를 디스패치합니다. `list_pending()`은 `action_id`·종류·요약·실행 대상·위험 사유·생성 시각을 돌려주며 민감 패턴은 `redact_sensitive_text()`로 가리고 `browser.type` 입력값 원문은 노출하지 않습니다. `reject`는 상태를 `rejected`로 기록하고 **실행 0건**, 이미 `executed`/`rejected`/`failed`인 항목의 재실행은 `already_processed`로 차단합니다(잠금으로 동시 승인 직렬화).
@@ -101,7 +108,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.11.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.11.1.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -114,7 +121,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

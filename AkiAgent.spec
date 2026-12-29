@@ -16,11 +16,16 @@ except Exception:
     sr_hidden = []
 
 datas = [
+    # v1.11.1: assets/ 트리 전체(aki_mini_avatar.png 공식 아키 초상 포함)를 _MEIPASS/assets로 번들한다.
     (str(root / "assets"), "assets"),
     (str(root / "web"), "web"),
     (str(root / "config" / "agent.example.json"), "config"),
     (str(root / "config" / "persona.aki.example.json"), "config"),
 ] + sr_datas
+
+# v1.11.1: 미니 위젯 공식 아키 초상이 빠진 채 빌드되지 않도록 여기서 확인한다.
+if not (root / "assets" / "aki_mini_avatar.png").is_file():
+    raise SystemExit("v1.11.1 build requires assets/aki_mini_avatar.png")
 
 hiddenimports = [
     "aki_agent.gpt_sovits_plugin",

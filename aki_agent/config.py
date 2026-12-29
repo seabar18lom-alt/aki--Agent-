@@ -355,6 +355,9 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append(f"hud.{key}는 정수 또는 null이어야 합니다.")
+        # v1.11.1: 미니 위젯 초상 교체 경로(선택, 기본 ""=번들 공식 아키)
+        if "avatar_path" in hud_cfg and not isinstance(hud_cfg.get("avatar_path"), str):
+            errors.append("hud.avatar_path는 문자열이어야 합니다.")
 
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
@@ -653,11 +656,13 @@ def update_hud_config(
     widget_x: int | None = None,
     widget_y: int | None = None,
     topmost_refresh_ms: int | None = None,
+    avatar_path: str | None = None,
 ) -> dict[str, Any]:
     """v1.11.0: `config/agent.json`의 `hud` 섹션만 안전하게 바꿔 저장한다.
 
     기존 사용자 설정(다른 키 전부)은 보존하고 전달된 키만 덮어쓴다. `agent.json`이 없으면
     `agent.example.json`을 기초로 새로 만든다. 반환값은 실제로 바뀐 `hud` 항목 dict.
+    v1.11.1: `avatar_path`(빈 문자열=번들 아키 초상) 선택 항목 추가.
     """
     root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
     example_path = root / "config" / "agent.example.json"
@@ -694,6 +699,10 @@ def update_hud_config(
         val_ms = int(max(100, min(10000, int(topmost_refresh_ms))))
         hud["topmost_refresh_ms"] = val_ms
         changes["topmost_refresh_ms"] = val_ms
+    if avatar_path is not None:
+        val_avatar = str(avatar_path).strip()[:512]
+        hud["avatar_path"] = val_avatar
+        changes["avatar_path"] = val_avatar
 
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
