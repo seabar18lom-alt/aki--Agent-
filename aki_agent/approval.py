@@ -52,10 +52,27 @@ class ApprovalQueue:
         self.file_path = Path(file_path)
 
     def _load_all(self) -> list[dict[str, Any]]:
-        if not self.file_path.exists():
-            return []
+        # v1.11.1: Windows에서 다른 스레드가 큐 파일을 교체하는 아주 짧은 순간
+        # read_text가 PermissionError(공유 위반)나 일시적 FileNotFoundError를 낼 수 있어
+        # 짧게 재시도한다(파일이 실제로 없으면 []).
+        last_exc: BaseException | None = None
+        text: str | None = None
+        for attempt in range(25):
+            try:
+                text = self.file_path.read_text(encoding="utf-8")
+                break
+            except FileNotFoundError as exc:
+                last_exc = exc
+                if not self.file_path.exists() and attempt >= 1:
+                    return []
+                time.sleep(0.005)
+            except PermissionError as exc:
+                last_exc = exc
+                time.sleep(0.01 * (1 + attempt % 5))
+        if text is None:
+            raise ApprovalError(f"승인 큐를 읽지 못했어요 ({self.file_path}): {last_exc}") from last_exc
         try:
-            data = json.loads(self.file_path.read_text(encoding="utf-8"))
+            data = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ApprovalError(f"승인 큐 JSON 손상 ({self.file_path}): {exc}") from exc
         if not isinstance(data, list):

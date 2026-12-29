@@ -41,7 +41,7 @@
   5. `set_avatar_pixmap`·`apply_config(avatar_path)`·`reload_avatar()` 외부 초상 교체/복귀
   6. 미리보기 시트 렌더(KST 2026-12-29, `/workspace/downloads/aki-v1111-widget-preview.png`)
 - 로컬 렌더링 미리보기에서 아이스블루 idle 링 · 민트 talking 펄스 · 앰버 working 회전 호 · 감정 포인트 · 모노그램 폴백을 확인했습니다.
-- **Windows CI에서 드러난 승인 큐 읽기/쓰기 경합 수정 (`aki_agent/approval.py`, v1.10.0부터 잠재)**: `ApprovalQueue._save_all`의 `tmp.replace()`가 다른 스레드가 `pending_actions.json`을 읽는 순간 Windows 공유 위반(`PermissionError`)으로 실패할 수 있었습니다. 쓰기 tmp 파일 이름을 프로세스·스레드별로 고유하게 하고, `PermissionError`면 짧게 최대 25회 재시도(끝까지 실패하면 숨기지 않고 오류로 올림)하도록 바꿨습니다. `tests/test_v1111_mini_widget_avatar.py`에 일시적 오류 재시도·지속 오류 실패 폐쇄·동시 읽기 스트레스 테스트를 추가했습니다.
+- **Windows CI에서 드러난 승인 큐 읽기/쓰기 경합 수정 (`aki_agent/approval.py`, v1.10.0부터 잠재)**: `ApprovalQueue._save_all`의 `tmp.replace()`가 다른 스레드가 `pending_actions.json`을 읽는 순간 Windows 공유 위반(`PermissionError`)으로 실패할 수 있고, 반대로 쓰기 중 `read_text`가 짧은 `PermissionError`/`FileNotFoundError`를 낼 수 있었습니다. 쓰기 tmp 파일 이름을 프로세스·스레드별로 고유하게 하고, 쓰기·읽기 모두 짧게 최대 25회 재시도(끝까지 실패하면 숨기지 않고 오류로 올림)하도록 바꿨습니다. `tests/test_v1111_mini_widget_avatar.py`에 읽기/쓰기 일시적 오류 재시도·지속 오류 실패 폐쇄·동시 읽기 스트레스 테스트를 추가했습니다.
 - **한계(솔직히)**:
   1. Windows 11 실제 작업표시줄 위 DPI 스케일링·반투명 그림자·`AkiAgent.exe`(_MEIPASS) 렌더링은 자동 테스트(Linux 오프스크린)로 완전히 검증할 수 없어 Windows 실기기 확인이 필요합니다.
   2. 원본 일러스트가 밝은 하늘색 배경의 1024×1024 이미지라 얼굴·어깨 정사각 크롭을 그대로 원형 마스크 안에 넣었습니다(배경 제거 투명 누끼는 하지 않음 — 초상 배경이 하늘색 그대로 보입니다). 투명 배경 초상이 필요하면 `config.hud.avatar_path`로 교체할 수 있습니다.

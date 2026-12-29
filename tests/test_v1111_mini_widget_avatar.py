@@ -263,6 +263,27 @@ class TestApprovalQueueReplaceRetry(unittest.TestCase):
                         q.enqueue("memory.forget", "기억 삭제", {"memory_id": 2})
             self.assertEqual(list(Path(td).glob("*.tmp")), [])
 
+    def test_load_all_retries_transient_permission_error(self) -> None:
+        from unittest import mock
+
+        from aki_agent.approval import ApprovalQueue
+
+        with tempfile.TemporaryDirectory() as td:
+            q = ApprovalQueue(Path(td) / "pending_actions.json")
+            act = q.enqueue("memory.forget", "기억 삭제", {"memory_id": 9})
+            real_read = Path.read_text
+            calls = {"n": 0}
+
+            def flaky_read(self, *args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise PermissionError("sharing violation")
+                return real_read(self, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", flaky_read):
+                self.assertEqual(q.get(act.action_id).status, "pending")
+            self.assertGreaterEqual(calls["n"], 3)
+
     def test_concurrent_readers_do_not_break_writer(self) -> None:
         import threading
 
@@ -276,11 +297,13 @@ class TestApprovalQueueReplaceRetry(unittest.TestCase):
             a2 = writer.enqueue("memory.forget", "기억 삭제", {"memory_id": 2})
             stop = threading.Event()
             errors: list[BaseException] = []
+            reads = {"n": 0}
 
             def _reader() -> None:
                 while not stop.is_set():
                     try:
                         reader.get(a1.action_id)
+                        reads["n"] += 1
                     except BaseException as exc:  # noqa: BLE001
                         errors.append(exc)
                         return
@@ -295,6 +318,7 @@ class TestApprovalQueueReplaceRetry(unittest.TestCase):
                 stop.set()
                 t.join(timeout=5)
             self.assertEqual(errors, [])
+            self.assertGreaterEqual(reads["n"], 1)
             self.assertEqual(reader.get(a2.action_id).status, "pending")
 
 
