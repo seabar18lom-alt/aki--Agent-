@@ -1,6 +1,6 @@
-"""aki-agent v1.10.0 테스트 — 트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결.
+"""aki-agent v1.11.0 테스트 — 트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결.
 
-1. 버전/문서/예시 설정/스펙 계약(1.10.0) + v1.2.0 보이스 전용 회귀 없음 + 새 무거운 의존성 없음
+1. 버전/문서/예시 설정/스펙 계약(1.11.0) + v1.2.0 보이스 전용 회귀 없음 + 새 무거운 의존성 없음
 2. ApprovalRunner 단위: list_pending(민감값 마스킹·빈 큐) · reject(실행 0건) · approve 실행 디스패치
    (shell.exec · browser.click · browser.type · memory.forget · reminder.cancel · pilot_action · extra_handlers)
    · 잘못된 상태/중복 재실행 차단 · 결과 마스킹·길이 상한
@@ -159,9 +159,9 @@ class TestV1100Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.10.0")
+        self.assertEqual(aki_agent.__version__, "1.11.0")
         example = _example()
-        self.assertEqual(example["version"], "1.10.0")
+        self.assertEqual(example["version"], "1.11.0")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.10.0.md"
         self.assertTrue(changelog.is_file())
@@ -197,8 +197,8 @@ class TestV1100Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.10.0", readme)
-        self.assertIn("v1.10.0 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.11.0", readme)
+        self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.10.0.md", readme)
         for token in (
             "approval.list",
@@ -215,7 +215,7 @@ class TestV1100Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.10.0")
+            self.assertEqual(cfg.version, "1.11.0")
 
             # 기존 사용자 agent.json(버전 1.9.0)도 병합 로드로 도구 기본값이 채워진다.
             _copy_config_tree(root, agent_json={"version": "1.9.0", "tools": {"disabled": []}})
@@ -784,7 +784,7 @@ class TestMailboxApprovalActions(unittest.TestCase):
             self.assertTrue(out["available"])
             self.assertEqual(out["count"], 0)
             self.assertEqual(out["items"], [])
-            self.assertEqual(out["version"], "1.10.0")
+            self.assertEqual(out["version"], "1.11.0")
 
             watcher2 = self._watcher(tmp)
             res2 = watcher2.execute_job_dict({"request_id": "alist-2", "action": "approval.list"})

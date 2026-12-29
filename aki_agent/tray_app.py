@@ -44,9 +44,10 @@ from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent.appearance_bridge import AppearanceBridge
 from aki_agent.approval import ApprovalQueue
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
-from aki_agent.config import AgentConfig, ConfigError, load_config
+from aki_agent.config import AgentConfig, ConfigError, load_config, update_hud_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
 from aki_agent.hud_window import create_hud_window
+from aki_agent.mini_widget import create_mini_widget, load_hud_config
 from aki_agent.ollama_models import (
     OllamaModelInfo,
     list_ollama_models,
@@ -1932,6 +1933,22 @@ class TrayController:
         self.last_wake_status = "음성 호출 켜짐" if enabled else "음성 호출 꺼짐"
         return path
 
+    # --- v1.11.0: 시계 위 투명 미니 위젯·최상단 오버레이 설정 --------------------
+
+    def hud_settings(self) -> dict[str, Any]:
+        """v1.11.0: `config.hud` 설정(기본값 병합)을 dict로 돌려준다."""
+        return load_hud_config(self.cfg.raw).to_dict()
+
+    def update_hud_settings(self, **changes: Any) -> dict[str, Any]:
+        """v1.11.0: `config/agent.json`의 `hud` 섹션만 안전하게 저장하고 런타임 cfg에도 반영한다."""
+        changed = update_hud_config(base_dir=self.base_dir, **changes)
+        hud = self.cfg.raw.get("hud")
+        if not isinstance(hud, dict):
+            hud = {}
+            self.cfg.raw["hud"] = hud
+        hud.update(changed)
+        return self.hud_settings()
+
     # --- v1.4.0: 호출어 이벤트 로거 · Voice ID · 원격 wake.status · HUD 스냅샷 ---
 
     def wake_event_logger(self) -> WakeEventLogger:
@@ -2213,12 +2230,20 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 hud.dispose()
             except Exception:
                 pass
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.dispose()
+            except Exception:
+                pass
         controller.shutdown()
         tray.hide()
         app.quit()
 
     # v1.4.0: HUD 미니 상태창 핸들(지연 생성) + 외형 신호 브리지
     hud_rt: dict[str, Any] = {"window": None}
+    # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 핸들(지연 생성)
+    mini_rt: dict[str, Any] = {"widget": None}
     # v1.5.0: 트레이 메뉴 Pilot 상태 문구(지연 생성) — _refresh_status_views에서 갱신
     pilot_menu_rt: dict[str, Any] = {"state_action": None, "stop_action": None}
     # v1.10.0: 트레이 메뉴 승인 대기 건수(지연 생성) — _refresh_status_views에서 갱신
@@ -2232,7 +2257,16 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             except Exception:
                 pass
 
+    def _apply_appearance_to_mini(msg: object):
+        mini = mini_rt.get("widget")
+        if mini is not None and isinstance(msg, dict):
+            try:
+                mini.apply_appearance_state(msg)
+            except Exception:
+                pass
+
     bridge.appearance_state.connect(_apply_appearance_to_hud)
+    bridge.appearance_state.connect(_apply_appearance_to_mini)
     bridge.status_refresh.connect(lambda: _refresh_status_views())
     controller.appearance_bridge.subscribe(lambda msg: bridge.appearance_state.emit(dict(msg)))
 
@@ -2369,6 +2403,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     # --- v0.7.0 '아키야' 호출어 · 미니 팝업 ---
     wake_popup = create_wake_popup(base_dir=controller.base_dir)
     wake_popup.hide()
+    # v1.11.0: 호출 팝업 최상단 재고정 주기(기본 1000ms) — config.hud.topmost_refresh_ms
+    try:
+        hud_cfg0 = controller.hud_settings()
+        wake_popup.set_topmost_refresh_ms(hud_cfg0.get("topmost_refresh_ms", 1000))
+        wake_popup.set_always_on_top(bool(hud_cfg0.get("always_on_top", True)))
+    except Exception:
+        pass
     wake_rt: dict[str, Any] = {"conversation": None, "listener": None, "stt_status": "", "pinned": False}
     # v1.4.0: 워치독 재시작이 반복될 때 같은 오류 토스트를 30초마다 띄우지 않는다.
     wake_err_alert = {"msg": "", "ts": 0.0}
@@ -2523,9 +2564,17 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         if conv is not None:
             conv.set_pinned(bool(checked))
 
+    def _on_wake_popup_state(state: str, label: str = ""):
+        """v1.11.0: 상태 변경(듣는 중·생각·발화 시작) 때마다 호출 팝업을 최상단으로 다시 올린다(포커스 비탈취)."""
+        wake_popup.set_state(state, label or None)
+        try:
+            wake_popup.raise_on_top()
+        except Exception:
+            pass
+
     bridge.wake_show.connect(lambda: (wake_popup.set_pinned(bool(wake_rt.get("pinned", False))), wake_popup.show_popup()))
     bridge.wake_hide.connect(wake_popup.hide_popup)
-    bridge.wake_state.connect(wake_popup.set_state)
+    bridge.wake_state.connect(_on_wake_popup_state)
     bridge.wake_assistant_text.connect(wake_popup.set_assistant_text)
     bridge.wake_notice.connect(wake_popup.set_notice)
     bridge.wake_alert.connect(
@@ -3281,6 +3330,96 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             visible = True
         act_hud.setChecked(bool(visible))
 
+    # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 (트레이 `🧸 미니 위젯 표시`, 보이스 전용)
+    def _on_mini_always_on_top(enabled: bool):
+        try:
+            controller.update_hud_settings(always_on_top=bool(enabled))
+        except Exception:
+            pass
+        try:
+            wake_popup.set_always_on_top(bool(enabled))
+        except Exception:
+            pass
+
+    def _on_mini_click_through(enabled: bool):
+        try:
+            controller.update_hud_settings(click_through=bool(enabled))
+        except Exception:
+            pass
+
+    def _on_mini_moved(x: int, y: int):
+        try:
+            controller.update_hud_settings(widget_x=int(x), widget_y=int(y))
+        except Exception:
+            pass
+
+    def _on_mini_hide():
+        _hide_mini_widget()
+        try:
+            controller.update_hud_settings(mini_widget_enabled=False)
+        except Exception:
+            pass
+        try:
+            act_mini_widget.setChecked(False)
+        except Exception:
+            pass
+
+    def _get_mini_widget():
+        mini = mini_rt.get("widget")
+        if mini is None:
+            mini = create_mini_widget(
+                config=controller.hud_settings(),
+                on_click=lambda: _on_toggle_hud(),
+                on_open_approvals=lambda: _open_approvals(),
+                pending_approvals=controller.pending_approval_count,
+                on_toggle_always_on_top=_on_mini_always_on_top,
+                on_toggle_click_through=_on_mini_click_through,
+                on_hide=_on_mini_hide,
+                on_position_changed=_on_mini_moved,
+            )
+            mini.visibility_changed.connect(lambda vis: act_mini_widget.setChecked(bool(vis)))
+            try:
+                mini.apply_appearance_state(controller.appearance_bridge.last_state)
+            except Exception:
+                pass
+            mini_rt["widget"] = mini
+        return mini
+
+    def _show_mini_widget():
+        mini = _get_mini_widget()
+        try:
+            mini.apply_appearance_state(controller.appearance_bridge.last_state)
+        except Exception:
+            pass
+        if not mini.isVisible():
+            mini.show_widget()
+        else:
+            mini.raise_on_top()
+
+    def _hide_mini_widget():
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                if mini.isVisible():
+                    mini.hide_widget()
+            except Exception:
+                pass
+
+    def _on_toggle_mini_widget(checked: bool):
+        enabled = bool(checked)
+        try:
+            controller.update_hud_settings(mini_widget_enabled=enabled)
+        except Exception:
+            pass
+        if enabled:
+            _show_mini_widget()
+        else:
+            _hide_mini_widget()
+        try:
+            act_mini_widget.setChecked(enabled)
+        except Exception:
+            pass
+
     menu = QMenu()
     act_wake_toggle = QAction('🎙️ "아키야" 음성 호출', menu)
     act_wake_toggle.setCheckable(True)
@@ -3289,6 +3428,10 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
     act_hud = QAction("📊 HUD 상태창", menu)
     act_hud.setCheckable(True)
+    # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 표시 토글(always_on_top 설정 연동)
+    act_mini_widget = QAction("🧸 미니 위젯 표시", menu)
+    act_mini_widget.setCheckable(True)
+    act_mini_widget.setChecked(bool(controller.hud_settings().get("mini_widget_enabled", True)))
     # v1.5.0: Pilot 상태 표시 + 긴급 정지 액션(보이스 전용 — 텍스트 대화창 없음)
     act_pilot_state = QAction("🤖 파일럿: 대기", menu)
     act_pilot_state.setEnabled(False)
@@ -3377,6 +3520,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
+    act_mini_widget.triggered.connect(lambda checked=False: _on_toggle_mini_widget(checked))
     act_pilot_stop.triggered.connect(_on_pilot_stop)
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
@@ -3388,6 +3532,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_open)
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)
+    menu.addAction(act_mini_widget)
     menu.addSeparator()
     menu.addAction(act_pilot_state)
     menu.addAction(act_pilot_stop)
@@ -3411,6 +3556,16 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         else None
     )
     tray.show()
+
+    def _start_mini_widget_if_enabled():
+        """v1.11.0: 트레이 시작 시 config.hud.mini_widget_enabled(기본 true)면 시계 위 미니 위젯을 띄운다."""
+        try:
+            if bool(controller.hud_settings().get("mini_widget_enabled", True)):
+                _show_mini_widget()
+        except Exception:
+            pass
+
+    _start_mini_widget_if_enabled()
 
     def _bg_startup():
         st = controller.startup()

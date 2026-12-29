@@ -130,6 +130,12 @@ class AgentConfig:
         val = self.raw.get("reminders", {})
         return val if isinstance(val, dict) else {}
 
+    @property
+    def hud(self) -> dict[str, Any]:
+        """v1.11.0: 시계 위 투명 미니 위젯·최상단 오버레이 설정. 없으면 빈 dict(기본값 병합)."""
+        val = self.raw.get("hud", {})
+        return val if isinstance(val, dict) else {}
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 
@@ -323,6 +329,32 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                     errors.append("tools.browser_timeout_sec는 1~120 사이 숫자여야 합니다.")
             except (TypeError, ValueError):
                 errors.append("tools.browser_timeout_sec는 숫자여야 합니다.")
+
+    # v1.11.0: 시계 위 미니 위젯·최상단 오버레이 설정 검증
+    hud_cfg = cfg.raw.get("hud")
+    if isinstance(hud_cfg, dict):
+        for key in ("mini_widget_enabled", "always_on_top", "click_through"):
+            if key in hud_cfg and not isinstance(hud_cfg.get(key), bool):
+                errors.append(f"hud.{key}는 true/false여야 합니다.")
+        if "topmost_refresh_ms" in hud_cfg:
+            raw_ms = hud_cfg.get("topmost_refresh_ms")
+            try:
+                if isinstance(raw_ms, bool):
+                    raise ValueError
+                ms_val = float(raw_ms)
+                if not (100.0 <= ms_val <= 10000.0):
+                    errors.append("hud.topmost_refresh_ms는 100~10000 사이 숫자여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("hud.topmost_refresh_ms는 숫자여야 합니다.")
+        for key in ("widget_x", "widget_y"):
+            raw_pos = hud_cfg.get(key)
+            if raw_pos is None:
+                continue
+            try:
+                if isinstance(raw_pos, bool) or not isinstance(raw_pos, int):
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append(f"hud.{key}는 정수 또는 null이어야 합니다.")
 
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
@@ -599,6 +631,69 @@ def update_remote_jobs_config(
         clean_url = str(skydive_url).strip().rstrip("/")
         rj["skydive_url"] = clean_url
         changes["skydive_url"] = clean_url
+
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(target))
+    return changes
+
+
+def update_hud_config(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    mini_widget_enabled: bool | None = None,
+    always_on_top: bool | None = None,
+    click_through: bool | None = None,
+    widget_x: int | None = None,
+    widget_y: int | None = None,
+    topmost_refresh_ms: int | None = None,
+) -> dict[str, Any]:
+    """v1.11.0: `config/agent.json`의 `hud` 섹션만 안전하게 바꿔 저장한다.
+
+    기존 사용자 설정(다른 키 전부)은 보존하고 전달된 키만 덮어쓴다. `agent.json`이 없으면
+    `agent.example.json`을 기초로 새로 만든다. 반환값은 실제로 바뀐 `hud` 항목 dict.
+    """
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    example_path = root / "config" / "agent.example.json"
+    if not example_path.exists():
+        pkg_example = Path(__file__).resolve().parent.parent / "config" / "agent.example.json"
+        if pkg_example.exists():
+            example_path = pkg_example
+    example_data: dict[str, Any] = _read_json(example_path) if example_path.exists() else {}
+    target = resolve_path(config_path, root) if config_path is not None else (root / "config" / "agent.json")
+    data: dict[str, Any] = _read_json(target) if target.exists() else dict(example_data)
+
+    hud = data.get("hud")
+    if not isinstance(hud, dict):
+        hud = {}
+        data["hud"] = hud
+
+    changes: dict[str, Any] = {}
+    if mini_widget_enabled is not None:
+        hud["mini_widget_enabled"] = bool(mini_widget_enabled)
+        changes["mini_widget_enabled"] = bool(mini_widget_enabled)
+    if always_on_top is not None:
+        hud["always_on_top"] = bool(always_on_top)
+        changes["always_on_top"] = bool(always_on_top)
+    if click_through is not None:
+        hud["click_through"] = bool(click_through)
+        changes["click_through"] = bool(click_through)
+    if widget_x is not None:
+        hud["widget_x"] = int(widget_x)
+        changes["widget_x"] = int(widget_x)
+    if widget_y is not None:
+        hud["widget_y"] = int(widget_y)
+        changes["widget_y"] = int(widget_y)
+    if topmost_refresh_ms is not None:
+        val_ms = int(max(100, min(10000, int(topmost_refresh_ms))))
+        hud["topmost_refresh_ms"] = val_ms
+        changes["topmost_refresh_ms"] = val_ms
 
     new_version = str(example_data.get("version") or "").strip()
     if new_version:

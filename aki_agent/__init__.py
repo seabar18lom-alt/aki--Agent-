@@ -1,4 +1,30 @@
-"""aki-agent v1.10.0 — 트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결.
+"""aki-agent v1.11.0 — 작업표시줄 시계 위 투명 미니 위젯 + 부르면 최상단 오버레이(게임·전체창 위).
+
+v1.11.0:
+1) 작업표시줄 시계 위 투명 미니 위젯 — `aki_agent/mini_widget.py`(신규):
+   - 프레임리스·투명 배경·작업표시줄 미표시(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool),
+     텍스트 입력칸 없음(v1.2.0 보이스 전용 유지).
+   - 기본 위치: 주 모니터 우하단 `availableGeometry`(작업표시줄 제외) 우하단 = 시계 바로 위.
+     드래그 이동 + 위치 기억(`config.hud.widget_x/widget_y`).
+   - 표시: v0.4 투명 아키 캐릭터 슬롯 예약 자리의 미니 오브/링 플레이스홀더
+     (`AppearanceBridge` 구독 — idle/talking/working · 감정 색 · RMS 반응) + `AKI` 이름 라벨 + 상태 점.
+   - 클릭 → HUD 상태창 열기/토글. 우클릭 메뉴: HUD 상태창 · 승인 대기 (N건) · 항상 위 유지 ·
+     클릭 투과 · 위젯 숨기기.
+   - `click_through`(기본 false): Qt WindowTransparentForInput + Windows WS_EX_TRANSPARENT로 게임 중 마우스 통과.
+2) 부르면 최상단으로 뜨기 — `aki_agent/topmost.py`(신규 공용 헬퍼):
+   - `raise_on_top()`: Qt WindowStaysOnTopHint + Windows SetWindowPos(hwnd, HWND_TOPMOST, ...,
+     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) — 포커스(게임 키보드 입력) 비탈취.
+   - 호출어 감지·팝업 표시·발화 시작 시 raise_on_top() 실행 + `topmost_refresh_ms`(기본 1000ms) 주기적 재고정
+     (팝업·위젯이 보이는 동안만, 닫히면 정지). 기존 호출 팝업(`wake_popup.py`)에도 같은 헬퍼 적용.
+   - 한계(정직히): 창모드·테두리 없는 전체창모드 위에는 항상 최상단으로 뜨지만, 구형 독점 전체화면
+     (exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있음(README·설정에 명시).
+3) 설정·트레이 — `config/agent.example.json` `hud` 섹션:
+   - `mini_widget_enabled`(기본 true), `always_on_top`(기본 true), `click_through`(기본 false),
+     `widget_x`/`widget_y`(선택 저장), `topmost_refresh_ms`(기본 1000, 100~10000).
+   - 트레이 메뉴 `🧸 미니 위젯 표시` 체크 토글 + always_on_top 연동(`TrayController.hud_settings`·`update_hud_settings`).
+4) 버전 1.11.0 · `CHANGELOG_v1.11.0.md` · `README.md` 요약 · `tests/test_v1110_mini_widget_topmost.py`.
+
+v1.10.0 — 트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결.
 
 v1.10.0:
 1) 승인 대기 통합 실행기 — `aki_agent/approval_runner.py`(신규, 표준 라이브러리만):
@@ -178,4 +204,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.10.0"
+__version__ = "1.11.0"

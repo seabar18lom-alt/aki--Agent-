@@ -33,6 +33,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from aki_agent.topmost import (
+    DEFAULT_TOPMOST_REFRESH_MS,
+    FULLSCREEN_LIMIT_NOTE_KO,
+    apply_win32_topmost,
+    clamp_topmost_refresh_ms,
+    raise_qt_topmost,
+    set_qt_stays_on_top,
+)
+
 AVATAR_REL_PATH = ("assets", "aki_avatar.png")
 
 POPUP_STATE_LABELS: dict[str, str] = {
@@ -179,6 +188,11 @@ def build_popup_stylesheet() -> str:
     """
 
 
+def popup_topmost_note() -> str:
+    """v1.11.0: 호출 팝업 최상단 오버레이의 정직한 한계 안내(문서·툴팁 공용)."""
+    return FULLSCREEN_LIMIT_NOTE_KO
+
+
 def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | Path | None = None) -> Any:
     """PySide6 미니 팝업 위젯 인스턴스를 만든다(지연 import)."""
     from PySide6.QtCore import QRectF, Qt, QTimer, Signal
@@ -316,7 +330,15 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
                 | Qt.WindowType.Tool,
             )
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            # v1.11.0: 게임 중 '아키야' 호출 시 포커스(키보드 입력)를 빼앗지 않도록 활성화 없이 표시
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             self.setWindowTitle("아키")
+            # v1.11.0: 최상단 재고정(게임·전체창 위) 설정 — 기본 ON, 닫히면 정지
+            self._topmost_always = True
+            self._topmost_interval_ms = int(DEFAULT_TOPMOST_REFRESH_MS)
+            self._topmost_timer = QTimer(self)
+            self._topmost_timer.setInterval(self._topmost_interval_ms)
+            self._topmost_timer.timeout.connect(self._refresh_topmost)
             self.setFixedWidth(POPUP_WIDTH)
             self.setStyleSheet(build_popup_stylesheet())
             self._state = "idle"
@@ -529,10 +551,70 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             self._relayout()
             self._position_bottom_right()
             self.show()
-            self.raise_()
+            # v1.11.0: 호출어 감지·팝업 표시 시 최상단으로(포커스 비탈취 NOACTIVATE)
+            self.raise_on_top()
 
         def hide_popup(self) -> None:
+            self._topmost_timer.stop()
             self.hide()
+
+        # -- v1.11.0 최상단 오버레이 ---------------------------------------
+        def raise_on_top(self) -> bool:
+            """게임·전체창 위 최상단으로 올린다 — `HWND_TOPMOST` + `NOACTIVATE`(포커스 비탈취).
+
+            반환값은 Win32 SetWindowPos 성공 여부(비Windows·실패 시 False). Qt
+            `raise_()`만 부르고 `activateWindow()`는 부르지 않는다.
+            """
+            if not self._topmost_always:
+                try:
+                    self.raise_()
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
+            ok = raise_qt_topmost(self, always_on_top=True)
+            if self.isVisible() and not self._topmost_timer.isActive():
+                self._topmost_timer.start()
+            return bool(ok)
+
+        def _refresh_topmost(self) -> None:
+            if not self.isVisible() or not self._topmost_always:
+                return
+            try:
+                hwnd = int(self.winId())
+            except Exception:  # noqa: BLE001
+                return
+            apply_win32_topmost(hwnd)
+
+        def set_always_on_top(self, enabled: bool) -> None:
+            self._topmost_always = bool(enabled)
+            set_qt_stays_on_top(self, self._topmost_always)
+            if not self._topmost_always:
+                self._topmost_timer.stop()
+            elif self.isVisible():
+                self.raise_on_top()
+
+        def set_topmost_refresh_ms(self, ms: Any) -> int:
+            self._topmost_interval_ms = clamp_topmost_refresh_ms(ms)
+            self._topmost_timer.setInterval(int(self._topmost_interval_ms))
+            return int(self._topmost_interval_ms)
+
+        def topmost_refresh_interval_ms(self) -> int:
+            return int(self._topmost_timer.interval())
+
+        def is_topmost_refresh_active(self) -> bool:
+            return bool(self._topmost_timer.isActive())
+
+        def is_always_on_top(self) -> bool:
+            return bool(self._topmost_always)
+
+        def hideEvent(self, event: Any) -> None:  # noqa: N802
+            self._topmost_timer.stop()
+            super().hideEvent(event)
+
+        def showEvent(self, event: Any) -> None:  # noqa: N802
+            super().showEvent(event)
+            if self._topmost_always and not self._topmost_timer.isActive():
+                self._topmost_timer.start()
 
         def is_popup_visible(self) -> bool:
             return bool(self.isVisible())

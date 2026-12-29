@@ -1,6 +1,6 @@
-"""aki-agent v1.10.0 테스트 — Playwright 브라우저 자동화 도구(browser.*).
+"""aki-agent v1.11.0 테스트 — Playwright 브라우저 자동화 도구(browser.*).
 
-1. 버전/문서/예시 설정/스펙 계약(1.10.0) + v1.2.0 보이스 전용 회귀 없음 + requirements.txt에 playwright 없음
+1. 버전/문서/예시 설정/스펙 계약(1.11.0) + v1.2.0 보이스 전용 회귀 없음 + requirements.txt에 playwright 없음
 2. URL 스킴 차단(file:/javascript:/data:/ftp:) · SSRF(로컬·사설·메타데이터 IP) · DNS 해석 결과(하나라도 비공개면 거부, 실패 폐쇄)
 3. 리다이렉트 SSRF 재검증(SafeRedirectHandler 매 hop 검사 + 폴백 드라이버 경유 + FakeBrowserDriver redirects 검증)
 4. StdlibReadOnlyDriver: HTML 제목·본문·링크 추출, 원문 16KB·텍스트 8000자·링크 50개 상한, 비텍스트 응답,
@@ -228,9 +228,9 @@ class TestV190Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.10.0")
+        self.assertEqual(aki_agent.__version__, "1.11.0")
         example = _example()
-        self.assertEqual(example["version"], "1.10.0")
+        self.assertEqual(example["version"], "1.11.0")
         tools = example["tools"]
         self.assertTrue(tools["browser_enabled"])
         self.assertTrue(tools["browser_headless"])
@@ -277,8 +277,8 @@ class TestV190Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.10.0", readme)
-        self.assertIn("v1.10.0 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.11.0", readme)
+        self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.9.0.md", readme)
         for token in (
             "browser.open",
@@ -296,7 +296,7 @@ class TestV190Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.10.0")
+            self.assertEqual(cfg.version, "1.11.0")
             self.assertEqual(cfg.tools.get("browser_enabled"), True)
             self.assertEqual(cfg.tools.get("browser_headless"), True)
             self.assertEqual(cfg.tools.get("browser_timeout_sec"), 20)
