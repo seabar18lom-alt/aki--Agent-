@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -330,6 +330,22 @@
   "tools": {
     "disabled": [],
     "note": "v1.3.0: 도구 레지스트리(ToolRegistry)에서 끌 도구 이름 목록. 읽기 전용 도구는 자동 허용, high_risk·외부 연락·삭제·결제성 도구는 승인 없이 자동 실행하지 않는다."
+  },
+  "memory": {
+    "enabled": true,
+    "db_path": "data/aki_memory.db",
+    "max_entries": 500,
+    "max_content_chars": 500,
+    "context_limit": 3,
+    "note": "v1.7.0 장기 기억 저장소: 사실(fact)·선호(preference)·메모(note)를 로컬 SQLite(data/aki_memory.db)에 저장한다. 비밀번호·API 키·주민번호·카드번호·OTP 같은 민감정보 패턴은 저장을 거부한다(실패 폐쇄). 검색은 LIKE+토큰 점수(임베딩/torch 없음)이며, 질문과 관련된 기억은 최대 context_limit개로 짧게 시스템 문맥에 주입한다. max_entries 상한을 넘으면 가장 오래 갱신되지 않은 기억부터 정리한다."
+  },
+  "reminders": {
+    "enabled": true,
+    "db_path": "data/aki_reminders.db",
+    "poll_interval_sec": 20,
+    "max_pending": 100,
+    "speak": true,
+    "note": "v1.7.0 리마인더·스케줄러: 1회성(once)·매일(daily)·매주(weekly) 리마인더를 로컬 SQLite(data/aki_reminders.db)에 저장하고 백그라운드 데몬 폴러(기본 20초 주기)가 도래한 알림을 트레이 알림 + 선택 TTS(voice.enabled일 때) + AppearanceBridge happy/talking 짧은 신호로 발화한다. 과거·모호한 시각은 거부한다. 원격 우체통 reminder.status는 대기 건수·다음 예정 시각만 노출한다(원문 비노출)."
   },
   "youtube": {
     "expected_channel_id": "UC0ddYeG_lC9uwZ_mRhClB-g",

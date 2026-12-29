@@ -15,6 +15,8 @@ memory/*.json
 memory/*.jsonl
 memory/*.md
 !memory/.gitkeep
+# v1.7.0: 런타임 SQLite DB(장기 기억·리마인더)
+data/
 outputs/audio/*
 !outputs/audio/.gitkeep
 outputs/video/*

@@ -1,4 +1,29 @@
-"""aki-agent v1.6.0 — LLM tool-call 루프 + Pilot 자연어 연결 + 간결 답변 모드.
+"""aki-agent v1.7.0 — 기억 · 리마인더 · 스케줄러.
+
+v1.7.0:
+1) 장기 기억 저장소 — `aki_agent/memory_store.py` (로컬 SQLite · stdlib only):
+   - 사실(fact)·선호(preference)·메모(note)를 `data/aki_memory.db`에 저장·검색·목록·삭제(`remember`, `search`,
+     `list_recent`, `forget`). 중복 저장은 새 행을 쌓지 않고 갱신, `max_entries`(기본 500) 상한 초과 시 가장
+     오래 갱신되지 않은 기억부터 정리.
+   - 민감정보 보호(실패 폐쇄): 비밀번호·API 키·주민번호·카드번호·OTP·계좌번호 패턴이 감지되면 `SensitiveMemoryError`로
+     저장을 거부한다.
+   - 한국어/영어 키워드 검색(`LIKE` 후보 + 토큰 점수, 임베딩/torch 없음). `format_memory_context(query, limit=3)`가
+     질문과 관련된 기억을 최대 3개·400자 이내로 짧게 골라 `Brain` 시스템 문맥에 주입한다.
+2) 리마인더 · 스케줄러 — `aki_agent/reminder_scheduler.py` (로컬 SQLite + 데몬 폴러):
+   - 1회성(`once`)·매일(`daily`)·매주(`weekly`) 리마인더 생성·목록·취소·완료(`add`, `list_pending`, `cancel`,
+     `mark_fired`). 시각 표현은 ISO, `10분 뒤`·`1시간 30분 뒤`·`in 10 minutes`, `내일 09:00`·`모레 아침 7시`,
+     `매일 07:00`·`매주 월요일 09:00`을 지원하고 과거·모호·잘못된 시각은 `ReminderTimeError`로 거부한다.
+   - 백그라운드 데몬 스레드 폴러(기본 20초 주기, 시작/정지 안전, 정지 시 join 정리)가 도래한 알림을
+     `on_reminder_due` 콜백으로 발화. 반복 리마인더는 발화 뒤 다음 회차로 이동(놓친 회차 몰아 발화 없음).
+   - `TrayController` 연동: 트레이 알림 + 선택적 TTS(`reminders.speak`, `voice.enabled`일 때) +
+     `AppearanceBridge` `talking`/`happy` 짧은 신호(3000ms). `config.reminders.enabled`·`config.memory.enabled` 기본 true.
+3) `ToolRegistry` & `tool_loop` 자동 등록 — `aki_agent/tool_loop.py`:
+   - `memory.save`(local_write), `memory.search`(read_only), `memory.forget`(high_risk·승인 필요),
+     `reminder.add`(local_write), `reminder.list`(read_only), `reminder.cancel`(high_risk·승인 필요).
+   - `build_assistant_tool_registry`가 `TrayController._default_brain`에서 자동 연결되어 `Brain.chat` tool-call 루프에서
+     말로 바로 호출된다.
+   - 원격 우체통 읽기 전용 `reminder.status` 추가(12번째 화이트리스트 action, 대기 건수·다음 예정 시각만 노출 — 원문 비노출).
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 부활 금지. 무거운 외부 패키지 추가 없음(sqlite3만).
 
 v1.6.0:
 1) LLM tool-call 루프 — `aki_agent/tool_loop.py`, `brain.py`:
@@ -69,4 +94,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"

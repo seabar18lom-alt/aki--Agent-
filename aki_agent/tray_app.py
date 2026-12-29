@@ -1,5 +1,9 @@
-"""aki-agent v1.6.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
+"""aki-agent v1.7.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
+v1.7.0: 장기 기억 저장소(`memory_store`)·리마인더 스케줄러(`reminder_scheduler`)를 `TrayController`에 연결.
+리마인더 발화 시 트레이 알림 + 선택적 TTS(`reminders.speak`) + `AppearanceBridge` `talking`/`happy` 짧은 신호.
+`memory.save`·`memory.search`·`memory.forget`·`reminder.add`·`reminder.list`·`reminder.cancel` 도구 자동 등록,
+원격 우체통 읽기 전용 `reminder.status`(대기 건수·다음 예정 시각만) 연결. 보이스 전용 규칙 유지.
 v1.6.0: `_default_brain`이 도구 레지스트리(tool-call 루프·`pilot.execute`→기존 `PilotEngine`·`list_directory`)를
 연결하고, 설정 창 `하이브리드 LLM` 탭에 간결 답변 모드(`brain.concise_mode`) 체크박스를 추가했습니다.
 보이스 전용 규칙 유지.
@@ -517,6 +521,8 @@ class TrayController:
         remote_api: RemoteAPIServer | None = None,
         progress: ProgressTracker | None = None,
         pilot_engine: Any | None = None,
+        memory_store: Any | None = None,
+        reminder_scheduler: Any | None = None,
     ) -> None:
         self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
         self.cfg = cfg or load_config(base_dir=self.base_dir, ensure_dirs=True)
@@ -556,6 +562,149 @@ class TrayController:
         )
         # v1.5.0: Pilot 1 안전 화면 제어 엔진(주 경로 Skydive, 선택적 UIA/OCR 보조, ApprovalQueue·AppearanceBridge 연동)
         self.pilot_engine: Any | None = pilot_engine if pilot_engine is not None else self._build_pilot_engine()
+        # v1.7.0: 장기 기억 저장소·리마인더 스케줄러(지연 생성 — 설정 비활성/생성 실패 시 None)
+        self._memory_store: Any | None = memory_store
+        self._memory_store_ready: bool = memory_store is not None
+        self.reminder_scheduler: Any | None = reminder_scheduler
+        self._reminder_scheduler_ready: bool = reminder_scheduler is not None
+        # v1.7.0: 리마인더 발화 시 트레이 알림을 내보낼 훅(tray 메인에서 bridge.notify.emit으로 연결)
+        self.reminder_notify_hook: Callable[[str, str], Any] | None = None
+        self.last_reminder_fired: dict[str, Any] | None = None
+        self._last_reminder_tts_thread: threading.Thread | None = None
+
+    # --- v1.7.0 장기 기억·리마인더 -------------------------------------
+    def memory_store_instance(self) -> Any | None:
+        """v1.7.0: 설정(`memory`)으로 MemoryStore를 지연 생성해 캐시한다. 비활성·실패 시 None."""
+        if not self._memory_store_ready:
+            self._memory_store_ready = True
+            try:
+                from aki_agent.memory_store import build_memory_store_from_config
+
+                self._memory_store = build_memory_store_from_config(self.cfg.raw, base_dir=self.base_dir)
+            except Exception as exc:  # noqa: BLE001 - 기억 저장소 실패가 트레이를 막지 않는다
+                logger.warning("[기억] 저장소 생성 실패: %s", exc)
+                self._memory_store = None
+        return self._memory_store
+
+    def _build_reminder_scheduler(self) -> Any | None:
+        try:
+            from aki_agent.reminder_scheduler import build_reminder_scheduler_from_config
+
+            return build_reminder_scheduler_from_config(
+                self.cfg.raw, base_dir=self.base_dir, on_reminder_due=self._on_reminder_due
+            )
+        except Exception as exc:  # noqa: BLE001 - 스케줄러 생성 실패가 트레이를 막지 않는다
+            logger.warning("[리마인더] 스케줄러 생성 실패: %s", exc)
+            return None
+
+    def reminder_scheduler_instance(self) -> Any | None:
+        """v1.7.0: 설정(`reminders`)으로 ReminderScheduler를 지연 생성해 캐시한다. 비활성·실패 시 None."""
+        if not self._reminder_scheduler_ready:
+            self._reminder_scheduler_ready = True
+            self.reminder_scheduler = self._build_reminder_scheduler()
+        return self.reminder_scheduler
+
+    def start_reminder_scheduler(self) -> bool:
+        """v1.7.0: 리마인더 백그라운드 폴러를 시작한다(트레이 시작 시 호출)."""
+        sched = self.reminder_scheduler_instance()
+        if sched is None:
+            return False
+        try:
+            return bool(sched.start())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[리마인더] 폴러 시작 실패: %s", exc)
+            return False
+
+    def stop_reminder_scheduler(self) -> bool:
+        sched = self.reminder_scheduler
+        if sched is None:
+            return True
+        try:
+            return bool(sched.stop())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[리마인더] 폴러 정지 실패: %s", exc)
+            return False
+
+    def _speak_reminder(self, text: str) -> None:
+        """v1.7.0: 리마인더 TTS 발화(백그라운드 스레드 — 폴러를 막지 않는다)."""
+        try:
+            self.ensure_server_for_speech()
+            voice = self._voice_factory(self.cfg)
+            res = voice.speak(f"리마인더예요. {text}", play=True)
+            if getattr(res, "output_path", None) and Path(res.output_path).exists():
+                self.last_audio_path = Path(res.output_path)
+            self._record_voice_result(res)
+        except Exception as exc:  # noqa: BLE001 - TTS 실패가 폴러/트레이를 막지 않는다
+            logger.warning("[리마인더] TTS 발화 실패: %s", exc)
+
+    def _on_reminder_due(self, reminder: Any) -> dict[str, Any]:
+        """v1.7.0: 도래한 리마인더 → 트레이 알림 + 선택 TTS + AppearanceBridge happy/talking 짧은 신호."""
+        text = str(getattr(reminder, "text", reminder) or "").strip()
+        if not text:
+            return {"notified": False, "tts_scheduled": False}
+        self.last_reminder_fired = {"text": text, "fired_at": time.time()}
+        # 1) 외형 신호: talking + happy (3000ms 뒤 자동 복귀는 외형 도구 규격)
+        try:
+            self.appearance_bridge.emit(base="talking", emotion="happy", duration_ms=3000)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[리마인더] 외형 신호 실패: %s", exc)
+        # 2) 트레이 알림
+        notified = False
+        hook = self.reminder_notify_hook
+        if callable(hook):
+            try:
+                hook("⏰ 아키 리마인더", text)
+                notified = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[리마인더] 트레이 알림 실패: %s", exc)
+        # 3) 선택적 TTS — 설정 reminders.speak + voice.enabled일 때만, 별도 스레드로
+        tts_scheduled = False
+        rc = self.cfg.reminders if isinstance(self.cfg.reminders, dict) else {}
+        if bool(rc.get("speak", True)) and bool(self.cfg.voice.get("enabled", True)):
+            worker = threading.Thread(
+                target=self._speak_reminder, args=(text,), name="aki-reminder-tts", daemon=True
+            )
+            self._last_reminder_tts_thread = worker
+            worker.start()
+            tts_scheduled = True
+        return {"notified": notified, "tts_scheduled": tts_scheduled}
+
+    def reminder_status_snapshot(self) -> dict[str, Any]:
+        """v1.7.0: 원격 우체통 `reminder.status`용 읽기 전용 스냅샷 — 대기 건수·다음 예정 시각만(원문 비노출)."""
+        sched = self.reminder_scheduler_instance()
+        if sched is None or not hasattr(sched, "status_snapshot"):
+            return {
+                "enabled": False,
+                "running": False,
+                "pending_count": 0,
+                "next_due_at": "",
+                "next_due_at_epoch": None,
+                "next_due_ko": "",
+            }
+        try:
+            snap = sched.status_snapshot()
+        except Exception as exc:  # noqa: BLE001 - 진단 실패가 우체통을 깨면 안 된다
+            logger.warning("[리마인더] 상태 조회 실패: %s", exc)
+            return {
+                "enabled": False,
+                "running": False,
+                "pending_count": 0,
+                "next_due_at": "",
+                "next_due_at_epoch": None,
+                "next_due_ko": "",
+                "last_error": str(exc)[:200],
+            }
+        if not isinstance(snap, dict):
+            snap = {}
+        # 원문(text 등)이 절대 새지 않도록 보고 싶은 키만 추려 반환한다
+        return {
+            "enabled": bool(snap.get("enabled", False)),
+            "running": bool(snap.get("running", False)),
+            "pending_count": int(snap.get("pending_count", 0) or 0),
+            "next_due_at": str(snap.get("next_due_at", "") or ""),
+            "next_due_at_epoch": snap.get("next_due_at_epoch"),
+            "next_due_ko": str(snap.get("next_due_ko", "") or ""),
+        }
 
     def _build_pilot_engine(self) -> Any | None:
         """v1.5.0: 설정(`pilot`·`skydive`)으로 PilotEngine을 만든다. 실패해도 트레이가 뜨도록 None."""
@@ -632,7 +781,7 @@ class TrayController:
         return effective_app_version(self.cfg.version)
 
     def _default_brain(self, cfg: AgentConfig) -> Brain:
-        """v1.6.0: 도구 레지스트리(tool-call 루프·pilot.execute·list_directory)까지 연결한 기본 두뇌."""
+        """v1.7.0: 도구 레지스트리(tool-call 루프·pilot.execute·list_directory·memory/reminder 도구)와 장기 기억 주입까지 연결한 기본 두뇌."""
         memory = LocalMemory(
             memory_dir=cfg.memory_dir,
             max_history=int(cfg.brain.get("max_history_messages", 20)),
@@ -646,6 +795,8 @@ class TrayController:
             base_dir=cfg.base_dir,
             approvals=approvals,
         )
+        memory_store = self.memory_store_instance()
+        reminder_scheduler = self.reminder_scheduler_instance()
         tool_registry = None
         try:
             from aki_agent.tool_loop import build_assistant_tool_registry
@@ -657,6 +808,8 @@ class TrayController:
                 stats_provider=self._stats_provider,
                 ollama_lister=self._tool_ollama_lister,
                 switch_model=self._tool_switch_model,
+                memory_store=memory_store,
+                reminder_scheduler=reminder_scheduler,
             )
         except Exception as exc:  # noqa: BLE001 - 레지스트리 생성 실패가 대화를 막지 않는다
             logger.warning("[도구] 기본 레지스트리 생성 실패 → 일반 채팅만 사용: %s", exc)
@@ -669,6 +822,7 @@ class TrayController:
             skydive_handler=skydive_handler,
             tool_registry=tool_registry,
             approval_queue=approvals,
+            memory_store=memory_store,
         )
 
     def _tool_ollama_lister(self) -> dict[str, Any]:
@@ -788,6 +942,7 @@ class TrayController:
                 restart_handler=self._remote_update_restart_handler,
                 wake_status_provider=self.wake_status_snapshot,
                 pilot_status_provider=self.pilot_status_snapshot,
+                reminder_status_provider=self.reminder_status_snapshot,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1510,6 +1665,7 @@ class TrayController:
         self.stop_wake_listener()
         self.close_wake_event_logger()
         self.stop_remote_services()
+        self.stop_reminder_scheduler()
         self.playback.stop()
         if self.server.stop_on_exit:
             return self.server.stop()
@@ -1604,6 +1760,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         status_refresh = Signal()
 
     bridge = Bridge()
+    # v1.7.0: 리마인더 발화(백그라운드 스케줄러 스레드) → 트레이 알림 시그널로 전달
+    controller.reminder_notify_hook = lambda title, body: bridge.notify.emit(title, body)
     update_lock = threading.Lock()
     update_busy = {"active": False}
 
@@ -2793,6 +2951,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         st = controller.startup()
         bridge.server_ready.emit(st.message)
         bridge.wake_startup.emit()
+        # v1.7.0: 리마인더 백그라운드 폴러 시작(설정 reminders.enabled=false면 내부에서 건너뜀)
+        controller.start_reminder_scheduler()
         last_err = controller.pop_update_last_error()
         if last_err:
             bridge.notify.emit("aki-agent 업데이트 안내", f"지난 업데이트 적용에 문제가 있었어요: {last_err}")

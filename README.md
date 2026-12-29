@@ -1,6 +1,13 @@
-# aki-agent v1.6.0
+# aki-agent v1.7.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.7.0 핵심 변경 (기억 · 리마인더 · 스케줄러 — 보이스 전용 유지)
+- **장기 기억 저장소 (`aki_agent/memory_store.py`)**: 사실(`fact`)·선호(`preference`)·메모(`note`)를 로컬 SQLite(`data/aki_memory.db`)에 저장·검색·목록·삭제합니다(표준 라이브러리 `sqlite3`만, 임베딩/torch 없음). **민감정보 보호(실패 폐쇄)**: 비밀번호·API 키·주민번호·카드번호·OTP·계좌번호 패턴이 감지되면 `SensitiveMemoryError`로 저장을 거부합니다. 한국어/영어 키워드 검색은 `LIKE` 후보 + 토큰 점수이며, `format_memory_context(query, limit=3)`가 질문과 관련된 기억을 최대 3개·400자 이내로 짧게 골라 `Brain` 시스템 문맥에 주입합니다. 중복 저장은 새 행을 쌓지 않고 갱신하고 `max_entries`(기본 500) 상한을 넘으면 오래된 기억부터 정리합니다.
+- **리마인더 · 스케줄러 (`aki_agent/reminder_scheduler.py`)**: 1회성(**`once`**)·매일(**`daily`**)·매주(**`weekly`**) 리마인더를 로컬 SQLite(`data/aki_reminders.db`)에 저장하고 백그라운드 데몬 폴러(기본 20초 주기)가 도래한 알림을 발화합니다. 시각은 ISO(`2026-12-31 09:00`), `10분 뒤`·`1시간 30분 뒤`·`in 10 minutes`, `내일 09:00`·`모레 아침 7시`, `매일 07:00`·`매주 월요일 09:00`을 지원하고 **과거·모호·잘못된 시각은 `ReminderTimeError`로 거부**합니다. 발화 시 `TrayController`가 **트레이 알림 + 선택적 TTS(`reminders.speak`, `voice.enabled`일 때) + `AppearanceBridge` `talking`/`happy` 짧은 신호(3000ms)**를 보냅니다. 반복 리마인더는 발화 뒤 다음 회차로 옮겨가고 놓친 회차를 몰아 발화하지 않습니다.
+- **말로 쓰는 도구 6종 (`ToolRegistry` & `tool_loop` 자동 등록)**: `memory.save`(로컬 쓰기) · `memory.search`(읽기 전용) · `memory.forget`(삭제 — 승인 필요) · `reminder.add`(로컬 쓰기) · `reminder.list`(읽기 전용) · `reminder.cancel`(취소·삭제 — 승인 필요). `build_assistant_tool_registry`가 `TrayController._default_brain`에서 자동 연결해 `Brain.chat` tool-call 루프에서 말로 바로 호출합니다.
+- **원격 우체통 읽기 전용 `reminder.status`**(12번째 화이트리스트 action): **대기 건수·다음 예정 시각만** 반환하며 리마인더 원문은 노출하지 않습니다. 설정은 `config.memory.enabled`·`config.reminders.enabled`(둘 다 기본 `true`)입니다.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다. 설정·한계는 `CHANGELOG_v1.7.0.md`를 참고하세요.
 
 ## v1.6.0 핵심 변경 (LLM tool-call 루프 · Pilot 자연어 연결 · 간결 답변 모드 — 보이스 전용 유지)
 - **LLM tool-call 루프** (`aki_agent/tool_loop.py`, `aki_agent/brain.py`): `Brain.chat`이 `ToolRegistry.tool_schemas()`를 Ollama `/api/chat`의 `tools` 파라미터(또는 Gemini/OpenAI 호환 `tools`, 모의 클라이언트)로 넘겨 **LLM이 스스로 도구를 호출**하고, 그 결과를 다시 LLM에 먹여 최종 한국어 답변을 만듭니다. `지금 몇 시야?`·`RAM 상태`·`무슨 모델` 같은 간단한 질문은 기존 `instant_router`가 먼저 0.1초 즉답합니다.
@@ -69,7 +76,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.6.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.7.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -82,7 +89,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

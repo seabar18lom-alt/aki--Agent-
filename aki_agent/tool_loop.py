@@ -32,7 +32,9 @@ from typing import Any, Callable, Mapping, Sequence
 import requests
 
 from aki_agent.tool_registry import (
+    RISK_HIGH_RISK,
     RISK_LOCAL_WRITE,
+    RISK_READ_ONLY,
     ToolRegistry,
     build_default_tool_registry_from_config,
 )
@@ -272,7 +274,9 @@ class OpenAICompatibleToolClient:
         from aki_agent.brain import contains_sensitive_data
 
         for msg in messages:
-            if msg.get("role") == "system" and not str(msg.get("content") or "").startswith("[저장된 대화 요약]"):
+            if msg.get("role") == "system" and not str(msg.get("content") or "").startswith(
+                ("[저장된 대화 요약]", "[저장된 기억]")
+            ):
                 continue  # 정적 페르소나 프롬프트(비밀값 없음)는 제외
             content = str(msg.get("content") or "")
             if contains_sensitive_data(content):
@@ -795,6 +799,217 @@ def register_pilot_tool(
     return registry
 
 
+# ---------------------------------------------------------------------------
+# v1.7.0: 장기 기억 · 리마인더 도구
+# ---------------------------------------------------------------------------
+
+MEMORY_SAVE_TOOL_NAME = "memory.save"
+MEMORY_SEARCH_TOOL_NAME = "memory.search"
+MEMORY_FORGET_TOOL_NAME = "memory.forget"
+REMINDER_ADD_TOOL_NAME = "reminder.add"
+REMINDER_LIST_TOOL_NAME = "reminder.list"
+REMINDER_CANCEL_TOOL_NAME = "reminder.cancel"
+
+_MEMORY_SAVE_DESCRIPTION = (
+    "사용자가 기억해 달라고 한 사실·선호·메모를 로컬 장기 기억(SQLite)에 저장합니다. "
+    "비밀번호·API 키·주민번호·카드번호·OTP 같은 민감정보로 보이는 내용은 저장을 거부합니다."
+)
+_MEMORY_SAVE_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "content": {"type": "string", "description": "기억할 내용(한국어 한두 문장, 500자 이하)"},
+        "kind": {
+            "type": "string",
+            "enum": ["fact", "preference", "note"],
+            "description": "사실(fact)·선호(preference)·메모(note). 기본 note",
+        },
+    },
+    "required": ["content"],
+}
+_MEMORY_SEARCH_DESCRIPTION = (
+    "저장된 장기 기억을 한국어/영어 키워드로 검색합니다(읽기 전용). "
+    "질문과 관련된 사용자의 사실·선호·메모를 찾을 때 사용하세요."
+)
+_MEMORY_SEARCH_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "검색할 키워드나 질문"},
+        "limit": {"type": "integer", "description": "최대 결과 수(1~20, 기본 5)"},
+    },
+    "required": ["query"],
+}
+_MEMORY_FORGET_DESCRIPTION = (
+    "저장된 기억 한 건을 삭제합니다(삭제는 승인 후에만 실행). "
+    "memory_id 또는 검색어 query로 대상을 지정합니다."
+)
+_MEMORY_FORGET_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "memory_id": {"type": "integer", "description": "삭제할 기억의 id"},
+        "query": {"type": "string", "description": "id를 모를 때 검색어로 가장 잘 맞는 기억 1건을 지정"},
+    },
+    "required": [],
+}
+_REMINDER_ADD_DESCRIPTION = (
+    "로컬 리마인더를 예약합니다. when에는 '10분 뒤', '1시간 30분 뒤', '내일 09:00', '모레 아침 7시', "
+    "'매일 07:00', '매주 월요일 09:00', '2026-12-31 09:00' 같은 표현을 씁니다. "
+    "이미 지난 시각이나 모호한 표현은 거부됩니다."
+)
+_REMINDER_ADD_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string", "description": "알려 줄 내용(예: '약 먹기')"},
+        "when": {"type": "string", "description": "언제 알려 줄지(예: '10분 뒤', '내일 09:00', '매일 07:00')"},
+        "schedule": {
+            "type": "string",
+            "enum": ["once", "daily", "weekly"],
+            "description": "선택. 비우면 when 표현에서 자동으로 정해집니다.",
+        },
+    },
+    "required": ["text", "when"],
+}
+_REMINDER_LIST_DESCRIPTION = "대기 중인 리마인더 목록을 예정 시각 순으로 보여줍니다(읽기 전용)."
+_REMINDER_LIST_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {"limit": {"type": "integer", "description": "최대 개수(기본 10, 최대 20)"}},
+    "required": [],
+}
+_REMINDER_CANCEL_DESCRIPTION = "예약된 리마인더를 취소(삭제)합니다. 삭제는 승인 후에만 실행됩니다."
+_REMINDER_CANCEL_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {"reminder_id": {"type": "integer", "description": "취소할 리마인더 id"}},
+    "required": ["reminder_id"],
+}
+
+
+def register_memory_tools(
+    registry: ToolRegistry,
+    memory_store: Any,
+    *,
+    replace: bool = False,
+) -> ToolRegistry:
+    """v1.7.0: `memory.save`·`memory.search`·`memory.forget` 도구를 등록한다.
+
+    - `memory.save`(local_write): 저장 성공 시 dict, 민감정보·입력 오류는 예외로 거부(도구 결과 error로 전달).
+    - `memory.search`(read_only): 키워드 검색 결과.
+    - `memory.forget`(high_risk·승인 필요): 삭제는 자동 실행하지 않고 RiskPolicy가 승인 대기로 멈춘다.
+    """
+
+    def _memory_save(content: Any = "", kind: Any = "note", **_: Any) -> dict[str, Any]:
+        entry = memory_store.remember(content, kind=kind or "note", source="tool")
+        return {"saved": True, "entry": entry.to_dict()}
+
+    def _memory_search(query: Any = "", limit: Any = 5, **_: Any) -> dict[str, Any]:
+        q = str(query or "").strip()
+        if not q:
+            raise ValueError("검색어(query)가 비어 있어요.")
+        hits = memory_store.search(q, limit=limit)
+        return {"query": q, "count": len(hits), "results": [e.to_dict() for e in hits]}
+
+    def _memory_forget(memory_id: Any = None, query: Any = "", **_: Any) -> dict[str, Any]:
+        return memory_store.forget(memory_id, query=str(query or ""))
+
+    registry.register(
+        name=MEMORY_SAVE_TOOL_NAME,
+        description=_MEMORY_SAVE_DESCRIPTION,
+        risk_level=RISK_LOCAL_WRITE,
+        handler=_memory_save,
+        timeout_s=5.0,
+        tags=("memory", "save"),
+        parameters=_MEMORY_SAVE_PARAMETERS,
+        replace=replace,
+    )
+    registry.register(
+        name=MEMORY_SEARCH_TOOL_NAME,
+        description=_MEMORY_SEARCH_DESCRIPTION,
+        risk_level=RISK_READ_ONLY,
+        handler=_memory_search,
+        timeout_s=5.0,
+        tags=("memory", "search"),
+        parameters=_MEMORY_SEARCH_PARAMETERS,
+        replace=replace,
+    )
+    registry.register(
+        name=MEMORY_FORGET_TOOL_NAME,
+        description=_MEMORY_FORGET_DESCRIPTION,
+        risk_level=RISK_HIGH_RISK,
+        requires_approval=True,
+        handler=_memory_forget,
+        timeout_s=5.0,
+        tags=("memory", "delete"),
+        parameters=_MEMORY_FORGET_PARAMETERS,
+        replace=replace,
+    )
+    return registry
+
+
+def register_reminder_tools(
+    registry: ToolRegistry,
+    scheduler: Any,
+    *,
+    replace: bool = False,
+) -> ToolRegistry:
+    """v1.7.0: `reminder.add`·`reminder.list`·`reminder.cancel` 도구를 등록한다.
+
+    - `reminder.add`(local_write): 자연어 시각 표현으로 예약.
+    - `reminder.list`(read_only): 대기 중 리마인더 목록.
+    - `reminder.cancel`(high_risk·승인 필요): 취소(삭제)는 자동 실행하지 않고 승인 대기로 멈춘다.
+    """
+
+    def _reminder_add(text: Any = "", when: Any = "", schedule: Any = None, **_: Any) -> dict[str, Any]:
+        rem = scheduler.add(str(text or ""), when, schedule=schedule, source="tool")
+        return {"added": True, "reminder": rem.to_dict()}
+
+    def _reminder_list(limit: Any = 10, **_: Any) -> dict[str, Any]:
+        try:
+            lim = max(1, min(20, int(limit)))
+        except (TypeError, ValueError):
+            lim = 10
+        items = scheduler.list_pending(limit=lim)
+        return {
+            "count": len(items),
+            "pending_count": scheduler.count_pending(),
+            "reminders": [r.to_dict() for r in items],
+        }
+
+    def _reminder_cancel(reminder_id: Any = None, **_: Any) -> dict[str, Any]:
+        cancelled = scheduler.cancel(reminder_id)
+        return {"cancelled": bool(cancelled), "reminder_id": reminder_id}
+
+    registry.register(
+        name=REMINDER_ADD_TOOL_NAME,
+        description=_REMINDER_ADD_DESCRIPTION,
+        risk_level=RISK_LOCAL_WRITE,
+        handler=_reminder_add,
+        timeout_s=5.0,
+        tags=("reminder", "schedule"),
+        parameters=_REMINDER_ADD_PARAMETERS,
+        replace=replace,
+    )
+    registry.register(
+        name=REMINDER_LIST_TOOL_NAME,
+        description=_REMINDER_LIST_DESCRIPTION,
+        risk_level=RISK_READ_ONLY,
+        handler=_reminder_list,
+        timeout_s=5.0,
+        tags=("reminder", "list"),
+        parameters=_REMINDER_LIST_PARAMETERS,
+        replace=replace,
+    )
+    registry.register(
+        name=REMINDER_CANCEL_TOOL_NAME,
+        description=_REMINDER_CANCEL_DESCRIPTION,
+        risk_level=RISK_HIGH_RISK,
+        requires_approval=True,
+        handler=_reminder_cancel,
+        timeout_s=5.0,
+        tags=("reminder", "cancel", "delete"),
+        parameters=_REMINDER_CANCEL_PARAMETERS,
+        replace=replace,
+    )
+    return registry
+
+
 def build_assistant_tool_registry(
     cfg: Any,
     *,
@@ -804,11 +1019,16 @@ def build_assistant_tool_registry(
     stats_provider: Any | None = None,
     ollama_lister: Callable[[], Any] | None = None,
     switch_model: Callable[..., Any] | None = None,
+    memory_store: Any | None = None,
+    reminder_scheduler: Any | None = None,
 ) -> ToolRegistry:
-    """AgentConfig(또는 raw dict)로 v1.6.0 기본 비서 도구 레지스트리를 만든다.
+    """AgentConfig(또는 raw dict)로 v1.7.0 기본 비서 도구 레지스트리를 만든다.
 
-    - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`
-    - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시)
+    - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`,
+      `memory.search`, `reminder.list`
+    - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시),
+      `memory.save`(기억 저장소 연결 시), `reminder.add`(리마인더 스케줄러 연결 시)
+    - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`(삭제·취소는 사용자 승인 후에만 실행)
     """
     if isinstance(cfg, Mapping):
         raw: Mapping[str, Any] = cfg
@@ -862,13 +1082,23 @@ def build_assistant_tool_registry(
     )
     if pilot_engine is not None or pilot_engine_provider is not None:
         register_pilot_tool(registry, engine=pilot_engine, engine_provider=pilot_engine_provider)
+    if memory_store is not None:
+        register_memory_tools(registry, memory_store)
+    if reminder_scheduler is not None:
+        register_reminder_tools(registry, reminder_scheduler)
     return registry
 
 
 __all__ = [
     "DEFAULT_MAX_TOOL_ROUNDS",
     "MAX_TOOL_ROUNDS_LIMIT",
+    "MEMORY_FORGET_TOOL_NAME",
+    "MEMORY_SAVE_TOOL_NAME",
+    "MEMORY_SEARCH_TOOL_NAME",
     "PILOT_TOOL_NAME",
+    "REMINDER_ADD_TOOL_NAME",
+    "REMINDER_CANCEL_TOOL_NAME",
+    "REMINDER_LIST_TOOL_NAME",
     "OllamaToolClient",
     "OpenAICompatibleToolClient",
     "ToolCallRequest",
@@ -882,6 +1112,8 @@ __all__ = [
     "format_max_rounds_ko",
     "format_pilot_result_ko",
     "format_tool_approval_ko",
+    "register_memory_tools",
     "register_pilot_tool",
+    "register_reminder_tools",
     "run_tool_loop",
 ]

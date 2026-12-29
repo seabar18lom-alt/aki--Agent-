@@ -313,6 +313,7 @@ class Brain:
         tool_registry: Any | None = None,
         approval_queue: Any | None = None,
         tool_loop_client: Any | None = None,
+        memory_store: Any | None = None,
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
@@ -328,6 +329,8 @@ class Brain:
         self._tool_registry = tool_registry
         self._approval_queue = approval_queue
         self._tool_loop_client = tool_loop_client
+        # v1.7.0: 장기 기억 저장소(있으면 질문과 관련된 기억을 시스템 문맥으로 짧게 주입)
+        self._memory_store = memory_store
         # v1.3.0: 즉답 라우터(설정 `brain.instant_router`가 있을 때만 켜짐 — 직접 생성한 Brain 테스트는 영향 없음)
         self._instant_router = instant_router
         if self._instant_router is None:
@@ -360,9 +363,25 @@ class Brain:
         summary = self.memory.load_summary()
         if summary:
             messages.append({"role": "system", "content": f"[저장된 대화 요약]\n{summary}"})
+        # v1.7.0: 질문과 관련된 장기 기억을 짧게 주입(관련 기억이 없으면 아무것도 넣지 않음)
+        memory_context = self._format_memory_context(user_text)
+        if memory_context:
+            messages.append({"role": "system", "content": memory_context})
         messages.extend(self.memory.load_recent())
         messages.append({"role": "user", "content": user_text})
         return messages
+
+    def _format_memory_context(self, user_text: str) -> str:
+        """v1.7.0: 장기 기억 저장소에서 관련 기억 문맥을 만든다(오류는 대화를 막지 않음)."""
+        store = self._memory_store
+        if store is None:
+            return ""
+        try:
+            text = store.format_memory_context(user_text)
+        except Exception as exc:  # noqa: BLE001 - 기억 주입 실패가 대화를 막지 않는다
+            logger.warning("[기억] 문맥 주입 실패: %s", exc)
+            return ""
+        return str(text or "").strip()
 
     # --- 라우팅 판단 ---------------------------------------------------
     def _hybrid_cfg(self) -> dict[str, Any]:
@@ -403,9 +422,10 @@ class Brain:
 
     def _messages_contain_sensitive(self, messages: list[dict[str, str]]) -> bool:
         for msg in messages:
-            if msg.get("role") == "system" and not str(msg.get("content", "")).startswith("[저장된 대화 요약]"):
+            content = str(msg.get("content", ""))
+            if msg.get("role") == "system" and not content.startswith(("[저장된 대화 요약]", "[저장된 기억]")):
                 continue  # 정적 페르소나 프롬프트(비밀값 없음)는 제외
-            if contains_sensitive_data(str(msg.get("content", ""))):
+            if contains_sensitive_data(content):
                 return True
         return False
 

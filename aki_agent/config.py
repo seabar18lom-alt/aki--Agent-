@@ -118,6 +118,18 @@ class AgentConfig:
         val = self.raw.get("voice_id", {})
         return val if isinstance(val, dict) else {}
 
+    @property
+    def memory(self) -> dict[str, Any]:
+        """v1.7.0: 장기 기억 저장소(SQLite) 설정. 없으면 빈 dict(기본 켜짐)."""
+        val = self.raw.get("memory", {})
+        return val if isinstance(val, dict) else {}
+
+    @property
+    def reminders(self) -> dict[str, Any]:
+        """v1.7.0: 리마인더·스케줄러 설정. 없으면 빈 dict(기본 켜짐)."""
+        val = self.raw.get("reminders", {})
+        return val if isinstance(val, dict) else {}
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 
@@ -238,6 +250,43 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             except (TypeError, ValueError):
                 errors.append("brain.tool_loop.max_tool_rounds는 1 이상의 정수여야 합니다.")
 
+    # v1.7.0: 장기 기억·리마인더 설정 검증
+    mem_cfg = cfg.raw.get("memory")
+    if isinstance(mem_cfg, dict):
+        if "enabled" in mem_cfg and not isinstance(mem_cfg.get("enabled"), bool):
+            errors.append("memory.enabled는 true/false여야 합니다.")
+        for key in ("max_entries", "max_content_chars", "context_limit"):
+            if key in mem_cfg:
+                raw_val = mem_cfg.get(key)
+                try:
+                    if isinstance(raw_val, bool):
+                        raise ValueError
+                    if int(raw_val) < 1:
+                        errors.append(f"memory.{key}는 1 이상의 정수여야 합니다.")
+                except (TypeError, ValueError):
+                    errors.append(f"memory.{key}는 1 이상의 정수여야 합니다.")
+    rem_cfg = cfg.raw.get("reminders")
+    if isinstance(rem_cfg, dict):
+        if "enabled" in rem_cfg and not isinstance(rem_cfg.get("enabled"), bool):
+            errors.append("reminders.enabled는 true/false여야 합니다.")
+        if "speak" in rem_cfg and not isinstance(rem_cfg.get("speak"), bool):
+            errors.append("reminders.speak는 true/false여야 합니다.")
+        if "poll_interval_sec" in rem_cfg:
+            raw_poll = rem_cfg.get("poll_interval_sec")
+            try:
+                if isinstance(raw_poll, bool):
+                    raise ValueError
+                if not (0.05 <= float(raw_poll) <= 3600.0):
+                    errors.append("reminders.poll_interval_sec는 0.05~3600 사이 숫자여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("reminders.poll_interval_sec는 숫자여야 합니다.")
+        if "max_pending" in rem_cfg:
+            raw_mp = rem_cfg.get("max_pending")
+            try:
+                if isinstance(raw_mp, bool) or int(raw_mp) < 1:
+                    errors.append("reminders.max_pending은 1 이상의 정수여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("reminders.max_pending은 1 이상의 정수여야 합니다.")
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
         roots = file_cfg.get("allowed_roots", ["workspace"])
