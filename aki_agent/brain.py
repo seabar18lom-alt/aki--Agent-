@@ -261,6 +261,7 @@ def build_system_prompt(
     *,
     concise_mode: bool = False,
     persona_tone: str = "default",
+    home_dir: str | Path | None = None,
 ) -> str:
     """aki-character-bible.md [확정] 사실 + 안전 가드를 반영해 시스템 프롬프트를 구성한다.
 
@@ -268,7 +269,10 @@ def build_system_prompt(
     v0.7.2: 매 호출 시 현재 날짜·요일·시각·시간대를 동적으로 주입하고 한국어 응답을 고정한다.
     (고정 문자열을 캐시하지 않고 매 요청 프롬프트에 새로 계산해 넣는다.)
     v1.6.0: `concise_mode=True`이면 핵심 결론·다음 행동부터 짧게 답하는 간결 모드 규칙을 덧붙인다.
+    v1.15.4: 실제 사용자 홈(`USERPROFILE`/`Path.home()`) 기준 바탕화면·다운로드·문서 절대 경로와
+    한국어 전용 규칙을 동적으로 넣는다(qwen2.5:7b가 `.`(설치 폴더)을 바탕화면으로 착각하거나 중국어로 답하던 문제).
     """
+    from aki_agent.tool_loop import windows_special_folder_lines_ko
     current_time_text = format_current_datetime_ko(now)
     identity = persona.get("identity", {}) if isinstance(persona, dict) else {}
     name_ko = identity.get("name_ko", "아키")
@@ -301,8 +305,9 @@ def build_system_prompt(
         "- API 키·비밀번호·토큰·주민번호·카드번호 같은 민감 정보를 밖으로 내보내거나 출력하지 마세요.",
         f"현재 날짜와 시각: {current_time_text} (사용자 PC의 로컬 시간대 기준).",
         "날짜·요일·시각을 묻는 질문에는 바로 위 '현재 날짜와 시각' 값을 근거로 답하고, 절대 추측하거나 지어내지 마세요.",
-        "언어 규칙: 어떤 질문에도 항상 한국어로만 답하세요. 사용자가 다른 언어로 묻거나 질문이 어려워도 중국어·영어 등 다른 언어로 바꾸지 마세요(고유명사·코드·명령·경로는 예외).",
+        "언어 규칙: 어떤 질문에도 항상 한국어로만 답하세요. 사용자가 다른 언어로 묻거나 질문이 어려워도 중국어·영어 등 다른 언어로 바꾸지 마세요(고유명사·코드·명령·경로는 예외). 항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요.",
     ]
+    lines.extend(windows_special_folder_lines_ko(home_dir))
     for note in notes:
         lines.append(f"- {note}")
     return "\n".join(lines)
@@ -728,9 +733,9 @@ class Brain:
         return bool(self._tool_loop_cfg().get("enabled", True))
 
     def _max_tool_rounds(self) -> int:
-        from aki_agent.tool_loop import clamp_max_tool_rounds
+        from aki_agent.tool_loop import DEFAULT_MAX_TOOL_ROUNDS, clamp_max_tool_rounds
 
-        return clamp_max_tool_rounds(self._tool_loop_cfg().get("max_tool_rounds", 4))
+        return clamp_max_tool_rounds(self._tool_loop_cfg().get("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS))
 
     def _build_tool_loop_client(self) -> Any | None:
         """테스트 주입 클라이언트가 있으면 그것을, 없으면 설정 provider(Ollama 기본/외부 API)로 만든다."""

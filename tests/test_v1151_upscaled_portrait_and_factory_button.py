@@ -1,6 +1,6 @@
-"""aki-agent v1.15.3 테스트 — 업스케일 초상 교체 + Agent Factory 폴더 열기 버튼 잘림 보정.
+"""aki-agent v1.15.4 테스트 — 업스케일 초상 교체 + Agent Factory 폴더 열기 버튼 잘림 보정.
 
-1. 버전/문서/CHANGELOG/README 계약(1.15.3)
+1. 버전/문서/CHANGELOG/README 계약(1.15.4)
 2. 번들 `assets/aki_mini_avatar.png`: 512×512 RGBA(투명 배경), LANCZOS 업스케일 크롭, 머리장식·리본 미절단
    - HUD·전신 로비·미니 위젯·Agent Factory·PWA 아이콘(`/aki-avatar.png`)이 모두 같은 파일을 공유
 3. Agent Factory 5단계 `📂 폴더 열기` 버튼: minimumHeight(36)·Fixed 정책 + 결과 카드 표시 후 실제 렌더 높이 ≥ 36px
@@ -39,9 +39,9 @@ class TestV1151Contract(unittest.TestCase):
     def test_version_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.3")
+        self.assertEqual(aki_agent.__version__, "1.15.4")
         example = _example()
-        self.assertEqual(example["version"], "1.15.3")
+        self.assertEqual(example["version"], "1.15.4")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.15.1.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -61,19 +61,19 @@ class TestV1151Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.3", readme)
+        self.assertIn("# aki-agent v1.15.4", readme)
         self.assertIn("v1.15.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.15.1.md", readme)
         for token in ("512×512", "RGBA", "openFolderButton", "minimumHeight(36)"):
             self.assertIn(token, readme, token)
 
-        # 웹 PWA 표시 배지/제목·매니페스트 설명도 1.15.3
+        # 웹 PWA 표시 배지/제목·매니페스트 설명도 1.15.4
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.15.3", index)
-        self.assertIn(">v1.15.3<", index)
+        self.assertIn("aki-agent v1.15.4", index)
+        self.assertIn(">v1.15.4<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.15.3", manifest["description"])
+            self.assertIn("v1.15.4", manifest["description"])
             self.assertTrue(any(ic.get("src") == "/aki-avatar.png" for ic in manifest["icons"]))
 
 
@@ -279,7 +279,7 @@ class TestV1151HudAndWidgetQt(unittest.TestCase):
             "concise_mode": False,
             "approvals": [],
             "recent_logs": [],
-            "version": "1.15.3",
+            "version": "1.15.4",
         }
 
     def test_hud_loads_512_portrait_and_renders(self) -> None:

@@ -1,4 +1,19 @@
-"""aki-agent v1.15.3 — 🔓 remote.enable (Tailscale IPv4 자동 감지 · 원격 우체통으로 폰 리모컨 켜기).
+"""aki-agent v1.15.4 — 🧠 멀티스텝 12라운드·루프 방지·실행 단계 요약.
+
+v1.15.4 (2026-12-30, 하연님 승인 "좋아 진행해줘"):
+1) 최대 tool-call 라운드 `max_tool_rounds` 기본값 4 → 12 (`aki_agent/tool_loop.py` DEFAULT_MAX_TOOL_ROUNDS=12,
+   MAX_TOOL_ROUNDS_LIMIT=20 클램프, `brain.py`도 같은 기본 상수 사용). 예전 기본값 4 그대로인 사용자 설정은
+   `config.py` `_apply_v1154_migrations`가 12로 안전 이전하며, 직접 바꾼 다른 값과 v1.15.4 이상의 명시값은 유지한다.
+2) 중복/무한 루프 안전장치 — 같은 도구명 + 정규화된 동일 인자(키 정렬 JSON 해시)로 연속 3회 호출하면
+   3번째는 실행하지 않고 조기 중단(`status="loop_detected"`, `stopped_reason="duplicate_call"`)하며
+   이유를 한국어로 짧게 반환한다.
+3) 상한/조기 중단 시 진행 결과 요약 — `format_progress_summary_ko`가 지금까지 성공한 도구 단계 수와
+   이름을 `지금까지 N단계 완료: 1) ... 완료 · 2) ... 완료` 형식으로 덧붙인다(인자·출력·민감 값 제외).
+4) 실기기 버그 수정 — `windows_special_folder_lines_ko`가 실제 사용자 홈(`USERPROFILE` → `Path.home()`) 기준
+   `바탕화면 = …\Desktop · 다운로드 = …\Downloads · 문서 = …\Documents` 절대 경로와 `항상 자연스러운 한국어로만 답변하세요`
+   규칙을 시스템 프롬프트·tool-loop 안내에 동적으로 넣는다(`qwen2.5:7b`가 `.`(설치 폴더)을 바탕화면으로 착각하거나 중국어로 답하던 문제).
+   `cli.py` `cmd_remote_api`의 `ApprovalRunner`에 `shell_executor`·`config`·`base_dir` 연결.
+5) 버전 1.15.4 · `CHANGELOG_v1.15.4.md` · `tests/test_v1154_tool_rounds_12.py`.
 
 v1.15.3 (2026-12-30):
 1) 원격 우체통 화이트리스트 16번째 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 15개 → 16개):
@@ -309,7 +324,7 @@ v1.6.0:
    - `Brain.chat`이 `ToolRegistry.tool_schemas()`를 Ollama `/api/chat`의 `tools` 파라미터(또는 Gemini/OpenAI 호환
      `tools`, 테스트용 모의 클라이언트)로 넘겨 LLM이 스스로 도구를 호출하고, 결과를 다시 LLM에 먹여 최종
      한국어 답변을 받는다. 즉답 라우터(시각·RAM·모델 등)는 계속 먼저 0.1초 즉답한다.
-   - 안전 가드: 최대 tool-call 라운드 `max_tool_rounds`(기본 4, 1~8 클램프) 상한에서 안전 종료, `ToolRegistry.invoke()`의
+   - 안전 가드: 최대 tool-call 라운드 `max_tool_rounds`(v1.15.4부터 기본 12, 1~20 클램프) 상한에서 안전 종료, `ToolRegistry.invoke()`의
      `approval_required=True`(고위험·제한 패턴 도구)는 자동 실행하지 않고 즉시 루프를 멈춰 `ApprovalQueue`의 승인 번호와
      한국어 승인 안내를 반환, tool-call 미지원·API 오류·타임아웃은 크래시 없이 기존 일반 채팅으로 폴백.
    - 읽기 전용 기본 도구 `list_directory` 추가(`SafeDirectoryLister`): `file_access.allowed_roots` 안에서만 목록 조회,
@@ -373,4 +388,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.15.3"
+__version__ = "1.15.4"

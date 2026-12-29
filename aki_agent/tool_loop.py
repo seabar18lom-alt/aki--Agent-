@@ -1,4 +1,12 @@
-"""aki-agent v1.6.0 — LLM tool-call 루프 + Pilot 자연어 연결 + 간결 모드 보조.
+"""aki-agent v1.15.4 — LLM tool-call 루프 + Pilot 자연어 연결 + 간결 모드 보조.
+
+v1.15.4 (2026-12-30):
+1) 최대 tool-call 라운드 `max_tool_rounds` 기본값 4 → 12 (설정 1~20으로 클램프).
+2) 중복/무한 루프 안전장치 — 같은 도구명 + 정규화된 동일 인자로 연속 3회 호출하면 12라운드까지
+   낭비하지 않고 조기 중단(`status="loop_detected"`)하며 원인을 한국어로 짧게 돌려준다.
+   (세 번째 호출은 실행하지 않는다 — 같은 동작을 또 반복하지 않기 위해.)
+3) 상한/조기 중단 시 진행 결과 요약 — 지금까지 성공한 도구 단계 수와 이름을
+   `지금까지 N단계 완료: 1) ... 완료 · 2) ... 완료`처럼 짧게 덧붙인다(민감 값·긴 출력 제외).
 
 무엇
 - `ToolRegistry.tool_schemas()`를 LLM(Ollama `/api/chat`의 `tools` 파라미터, 또는 Gemini/OpenAI 호환
@@ -9,8 +17,8 @@
   차단, 위험 버튼/키/Enter 승인 게이트, AppearanceBridge working→idle)는 한 겹도 우회하지 않는다.
 
 안전 가드
-1. 최대 tool-call 라운드 상한 `max_tool_rounds`(기본 4, 1~8로 클램프) — 상한에 닿으면 더 LLM을 부르지 않고
-   안전하게 멈춘다.
+1. 최대 tool-call 라운드 상한 `max_tool_rounds`(기본 12, 1~20으로 클램프) — 상한에 닿으면 더 LLM을 부르지 않고
+   안전하게 멈춘다. 같은 도구를 같은 인자로 연속 3회 요청하면 조기 중단한다.
 2. `ToolRegistry.invoke()`가 `approval_required=True`를 돌려주면(고위험·제한 패턴 도구) 자동 실행하지 않고
    즉시 루프를 멈춘 뒤 `ApprovalQueue`에 쌓인 승인 요청 번호와 함께 한국어 승인 안내를 반환한다.
 3. `pilot.execute` 결과가 `approval_required`·`stopped`·`blocked`·`failed`면(위험 동작 승인 대기, 긴급 정지,
@@ -23,8 +31,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -41,13 +51,54 @@ from aki_agent.tool_registry import (
 
 logger = logging.getLogger("aki_agent.tool_loop")
 
-DEFAULT_MAX_TOOL_ROUNDS = 4
-MAX_TOOL_ROUNDS_LIMIT = 8
+DEFAULT_MAX_TOOL_ROUNDS = 12
+MAX_TOOL_ROUNDS_LIMIT = 20
+LOOP_DETECT_CONSECUTIVE = 3
 DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 PILOT_TOOL_NAME = "pilot.execute"
 PILOT_RESULT_KEY = "pilot_result"
 
 _MAX_TOOL_CONTENT_CHARS = 4000
+_MAX_PROGRESS_SUMMARY_ITEMS = 8
+
+# v1.15.4: 실제 Windows 특수 폴더 경로 안내(한국어 Windows에서도 실제 폴더명은 영문 Desktop/Downloads/Documents)
+WINDOWS_FOLDER_RULE_MARKER = "Windows 실제 폴더 경로 규칙"
+_SPECIAL_FOLDER_MAP: tuple[tuple[str, str], ...] = (
+    ("바탕화면", "Desktop"),
+    ("다운로드", "Downloads"),
+    ("문서", "Documents"),
+)
+TOOL_LOOP_KOREAN_ONLY_RULE = (
+    "언어 규칙: 항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요"
+    "(도구 이름·경로·코드·고유명사는 예외). 도구 실행 결과를 설명할 때도 반드시 한국어로만 설명하세요."
+)
+
+
+def resolve_user_home_dir(home_dir: str | Path | None = None) -> Path:
+    """사용자 홈 디렉터리를 구한다(명시 값 → USERPROFILE → Path.home() 순)."""
+    if home_dir is not None and str(home_dir).strip():
+        return Path(str(home_dir))
+    env_home = str(os.environ.get("USERPROFILE") or "").strip()
+    if env_home:
+        return Path(env_home)
+    return Path.home()
+
+
+def windows_special_folder_lines_ko(home_dir: str | Path | None = None) -> list[str]:
+    """실제 홈 기준 바탕화면·다운로드·문서 절대 경로 안내 줄을 만든다."""
+    home = resolve_user_home_dir(home_dir)
+    mapping = " · ".join(f"{ko} = {home / en}" for ko, en in _SPECIAL_FOLDER_MAP)
+    return [
+        f"{WINDOWS_FOLDER_RULE_MARKER}(사용자 PC 기준 — 한국어 Windows에서도 실제 폴더명은 영문):",
+        f"- {mapping}",
+        "- 사용자가 '바탕화면'이라고 하면 아키 설치 폴더(`.`·상대경로)를 조회하지 말고 반드시 위 `Desktop` 절대 경로를 "
+        "`list_directory` 등 도구 인자로 넘기세요. '다운로드'·'문서'도 각각 위 `Downloads`·`Documents` 절대 경로를 쓰세요.",
+    ]
+
+
+def build_tool_loop_guidance_ko(home_dir: str | Path | None = None) -> str:
+    """tool-loop용 동적 안내문(실제 특수 폴더 경로 + 한국어 전용 규칙)."""
+    return "\n".join(windows_special_folder_lines_ko(home_dir) + [TOOL_LOOP_KOREAN_ONLY_RULE])
 
 
 class ToolLoopError(RuntimeError):
@@ -96,7 +147,7 @@ class ToolLoopOutcome:
     """tool-call 루프 결과."""
 
     text: str
-    status: str  # final | approval_required | pilot_stopped | max_rounds | no_tools
+    status: str  # final | approval_required | pilot_stopped | max_rounds | loop_detected | no_tools
     stopped_reason: str = ""
     rounds: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -397,11 +448,70 @@ def format_tool_approval_ko(result: Any) -> str:
     return text
 
 
-def format_max_rounds_ko(max_rounds: int) -> str:
-    return (
-        f"도구 호출이 최대 {max_rounds}라운드 상한에 도달해서 여기서 안전하게 멈췄어요. "
-        "필요한 내용을 한 번 더 말씀해 주시면 이어서 확인할게요."
+def format_progress_summary_ko(
+    trace: Sequence[Mapping[str, Any]] | None,
+    *,
+    max_items: int = _MAX_PROGRESS_SUMMARY_ITEMS,
+) -> str:
+    """지금까지 성공한 도구 단계 수와 이름만 짧게 요약한다(인자·출력·민감 값은 넣지 않는다)."""
+    entries = [t for t in (trace or []) if isinstance(t, Mapping)]
+    succeeded = [
+        str(t.get("tool") or "").strip()
+        for t in entries
+        if bool(t.get("ok")) and str(t.get("tool") or "").strip()
+    ]
+    if not succeeded:
+        return ""
+    total = len(succeeded)
+    shown = succeeded[: max(1, int(max_items))]
+    steps = " · ".join(f"{i}) {name} 완료" for i, name in enumerate(shown, 1))
+    if total > len(shown):
+        steps += f" 외 {total - len(shown)}개"
+    failed = sum(
+        1
+        for t in entries
+        if not bool(t.get("ok")) and not bool(t.get("approval_required"))
     )
+    tail = f" (실패 {failed}건)" if failed else ""
+    return f"지금까지 {total}단계 완료: {steps}{tail}."
+
+
+def format_max_rounds_ko(
+    max_rounds: int,
+    trace: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    text = f"도구 호출이 최대 {max_rounds}라운드 상한에 도달해서 여기서 안전하게 멈췄어요."
+    summary = format_progress_summary_ko(trace)
+    if summary:
+        text += f" {summary}"
+    return text + " 필요한 내용을 한 번 더 말씀해 주시면 이어서 확인할게요."
+
+
+def format_loop_detected_ko(
+    tool_name: str,
+    streak: int = LOOP_DETECT_CONSECUTIVE,
+    trace: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    text = (
+        f"'{tool_name}' 도구를 같은 인자로 {streak}번 연속 호출해서 같은 동작이 반복되는 것 같아 "
+        "여기서 안전하게 멈췄어요."
+    )
+    summary = format_progress_summary_ko(trace)
+    if summary:
+        text += f" {summary}"
+    return text + " 다른 방법이 있으면 말씀해 주세요."
+
+
+def _call_signature(name: str, args: Mapping[str, Any]) -> str:
+    """도구명 + 정규화된 인자(키 정렬 JSON)의 해시. 민감 값 원문은 보관하지 않는다."""
+    try:
+        normalized = json.dumps(
+            dict(args), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+        )
+    except Exception:  # noqa: BLE001 - 직렬화 불가 인자는 문자열 표현으로 대체
+        normalized = repr(sorted((str(k), str(v)) for k, v in dict(args).items()))
+    digest = hashlib.sha256(normalized.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"{name}|{digest}"
 
 
 def format_pilot_result_ko(payload: Mapping[str, Any] | None) -> str:
@@ -485,8 +595,21 @@ def run_tool_loop(
         return ToolLoopOutcome(text="", status="no_tools", provider=provider, model=model)
 
     working: list[dict[str, Any]] = [dict(m) for m in messages]
+    # v1.15.4: 시스템 프롬프트에 특수 폴더 경로 안내가 없으면 시스템 메시지들 뒤에 동적으로 넣어 준다.
+    _has_folder_rule = any(
+        m.get("role") == "system" and WINDOWS_FOLDER_RULE_MARKER in str(m.get("content") or "")
+        for m in working
+    )
+    if not _has_folder_rule:
+        _insert_at = 0
+        for _idx, _msg in enumerate(working):
+            if _msg.get("role") == "system":
+                _insert_at = _idx + 1
+        working.insert(_insert_at, {"role": "system", "content": build_tool_loop_guidance_ko()})
     trace: list[dict[str, Any]] = []
     rounds_used = 0
+    last_signature = ""
+    repeat_streak = 0
 
     for round_idx in range(1, limit + 1):
         turn = client.complete(working, schemas)
@@ -521,6 +644,35 @@ def run_tool_loop(
             args_dict = dict(args) if isinstance(args, Mapping) else {}
             if not name:
                 continue
+
+            # v1.15.4: 같은 도구 + 같은 인자가 연속 3회면 3번째는 실행하지 않고 조기 중단한다.
+            signature = _call_signature(name, args_dict)
+            if signature == last_signature:
+                repeat_streak += 1
+            else:
+                last_signature = signature
+                repeat_streak = 1
+            if repeat_streak >= LOOP_DETECT_CONSECUTIVE:
+                trace.append(
+                    {
+                        "round": round_idx,
+                        "tool": name,
+                        "ok": False,
+                        "status": "loop_detected",
+                        "arguments": _safe_arguments_for_trace(args_dict),
+                    }
+                )
+                return ToolLoopOutcome(
+                    text=format_loop_detected_ko(name, repeat_streak, trace),
+                    status="loop_detected",
+                    stopped_reason="duplicate_call",
+                    rounds=rounds_used,
+                    tool_calls=trace,
+                    provider=provider,
+                    model=model,
+                    estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                )
+
             result = registry.invoke(name, args_dict, approval_queue=approval_queue)
 
             if bool(getattr(result, "approval_required", False)):
@@ -626,7 +778,7 @@ def run_tool_loop(
             working.append(client.tool_message(call, _tool_result_content(result)))
 
     return ToolLoopOutcome(
-        text=format_max_rounds_ko(limit),
+        text=format_max_rounds_ko(limit, trace),
         status="max_rounds",
         stopped_reason="max_rounds",
         rounds=rounds_used,
@@ -1138,6 +1290,7 @@ def build_assistant_tool_registry(
 
 __all__ = [
     "DEFAULT_MAX_TOOL_ROUNDS",
+    "LOOP_DETECT_CONSECUTIVE",
     "MAX_TOOL_ROUNDS_LIMIT",
     "MEMORY_FORGET_TOOL_NAME",
     "MEMORY_SAVE_TOOL_NAME",
@@ -1146,6 +1299,8 @@ __all__ = [
     "REMINDER_ADD_TOOL_NAME",
     "REMINDER_CANCEL_TOOL_NAME",
     "REMINDER_LIST_TOOL_NAME",
+    "TOOL_LOOP_KOREAN_ONLY_RULE",
+    "WINDOWS_FOLDER_RULE_MARKER",
     "OllamaToolClient",
     "OpenAICompatibleToolClient",
     "ToolCallRequest",
@@ -1155,12 +1310,17 @@ __all__ = [
     "ToolLoopUnsupported",
     "ToolTurn",
     "build_assistant_tool_registry",
+    "build_tool_loop_guidance_ko",
     "clamp_max_tool_rounds",
+    "format_loop_detected_ko",
     "format_max_rounds_ko",
+    "format_progress_summary_ko",
     "format_pilot_result_ko",
     "format_tool_approval_ko",
     "register_memory_tools",
     "register_pilot_tool",
     "register_reminder_tools",
+    "resolve_user_home_dir",
     "run_tool_loop",
+    "windows_special_folder_lines_ko",
 ]

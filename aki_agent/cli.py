@@ -545,7 +545,22 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
 
     stats_prov = SystemStatsProvider()
     approval_queue = ApprovalQueue(cfg.pending_actions_file)
-    approval_runner = ApprovalRunner(approval_queue)
+    # v1.15.4: 트레이 `_build_approval_runner`와 동일하게 승인된 shell.exec 등이 실제로 실행되도록 셸 실행기를 연결한다.
+    from aki_agent.shell_tool import ShellExecutor
+
+    _tools_cfg = cfg.raw.get("tools") if isinstance(cfg.raw, dict) and isinstance(cfg.raw.get("tools"), dict) else {}
+    _shell_executor = None
+    if bool(_tools_cfg.get("shell_enabled", True)):
+        try:
+            _shell_executor = ShellExecutor(_tools_cfg, base_dir=cfg.base_dir)
+        except Exception:  # noqa: BLE001 - 실행기 생성 실패는 승인 처리를 막지 않는다
+            _shell_executor = None
+    approval_runner = ApprovalRunner(
+        approval_queue,
+        shell_executor=_shell_executor,
+        config=cfg,
+        base_dir=cfg.base_dir,
+    )
 
     def _list_approvals() -> list[dict]:
         items = approval_queue.list_actions(status="pending")

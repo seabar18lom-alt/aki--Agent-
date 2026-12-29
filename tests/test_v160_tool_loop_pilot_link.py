@@ -298,14 +298,14 @@ class TestV160Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.3")
+        self.assertEqual(aki_agent.__version__, "1.15.4")
         example = _example()
-        self.assertEqual(example["version"], "1.15.3")
+        self.assertEqual(example["version"], "1.15.4")
         brain = example["brain"]
         self.assertIs(brain["concise_mode"], False)
         tl = brain["tool_loop"]
         self.assertIs(tl["enabled"], True)
-        self.assertEqual(tl["max_tool_rounds"], 4)
+        self.assertEqual(tl["max_tool_rounds"], 12)
         self.assertEqual(tl["provider"], "ollama")
         self.assertIn("note", tl)
         # v1.5.0 pilot 설정 유지
@@ -356,7 +356,7 @@ class TestV160Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.3", readme)
+        self.assertIn("# aki-agent v1.15.4", readme)
         self.assertIn("v1.6.0 핵심 변경 (LLM tool-call 루프", readme)
         self.assertIn("v1.5.0 핵심 변경 (Pilot 1", readme)
         self.assertIn("v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)", readme)
@@ -367,9 +367,9 @@ class TestV160Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.15.3")
+        self.assertEqual(cfg.version, "1.15.4")
         self.assertIs(cfg.brain["concise_mode"], False)
-        self.assertEqual(cfg.brain["tool_loop"]["max_tool_rounds"], 4)
+        self.assertEqual(cfg.brain["tool_loop"]["max_tool_rounds"], 12)
 
     def test_old_config_without_new_sections_still_loads(self) -> None:
         from aki_agent.config import load_config
@@ -380,7 +380,7 @@ class TestV160Contract(unittest.TestCase):
             cfg = load_config(base_dir=root)
             self.assertEqual(cfg.raw["user_custom"], "keep-me")
             self.assertIs(cfg.brain["concise_mode"], False)
-            self.assertEqual(cfg.brain["tool_loop"]["max_tool_rounds"], 4)
+            self.assertEqual(cfg.brain["tool_loop"]["max_tool_rounds"], 12)
             self.assertIs(cfg.brain["tool_loop"]["enabled"], True)
 
     def test_invalid_tool_loop_and_concise_config_rejected(self) -> None:
@@ -1042,21 +1042,25 @@ class TestApprovalStop(unittest.TestCase):
 
 
 class TestMaxToolRounds(unittest.TestCase):
-    def test_always_tool_call_stops_at_default_4(self) -> None:
+    def test_always_tool_call_stops_at_default_12(self) -> None:
         from aki_agent.tool_loop import run_tool_loop
 
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             reg = _assistant_registry(tmp)
-            client = ScriptedClient([_tool_turn(_call_request("time.now", {})) for _ in range(10)])
+            # 같은 인자가 3턴 연속이면 루프 가드에 걸리므로 매번 다른 인자로 12라운드 상한을 검증한다.
+            client = ScriptedClient(
+                [_tool_turn(_call_request("time.now", {"seq": i})) for i in range(14)]
+            )
             outcome = run_tool_loop([{"role": "user", "content": "무한 루프 테스트"}], reg, client)
             self.assertEqual(outcome.status, "max_rounds")
             self.assertEqual(outcome.stopped_reason, "max_rounds")
-            self.assertEqual(outcome.rounds, 4)
-            self.assertEqual(len(client.calls), 4)
-            self.assertEqual(len(outcome.tool_calls), 4)
-            self.assertIn("4라운드", outcome.text)
+            self.assertEqual(outcome.rounds, 12)
+            self.assertEqual(len(client.calls), 12)
+            self.assertEqual(len(outcome.tool_calls), 12)
+            self.assertIn("12라운드", outcome.text)
             self.assertIn("안전", outcome.text)
+            self.assertIn("지금까지 12단계 완료", outcome.text)
 
     def test_clamp_and_configurable_rounds(self) -> None:
         from aki_agent.tool_loop import (
@@ -1066,13 +1070,14 @@ class TestMaxToolRounds(unittest.TestCase):
             run_tool_loop,
         )
 
-        self.assertEqual(DEFAULT_MAX_TOOL_ROUNDS, 4)
-        self.assertEqual(clamp_max_tool_rounds(None), 4)
+        self.assertEqual(DEFAULT_MAX_TOOL_ROUNDS, 12)
+        self.assertEqual(MAX_TOOL_ROUNDS_LIMIT, 20)
+        self.assertEqual(clamp_max_tool_rounds(None), 12)
         self.assertEqual(clamp_max_tool_rounds(0), 1)
         self.assertEqual(clamp_max_tool_rounds(-3), 1)
         self.assertEqual(clamp_max_tool_rounds(999), MAX_TOOL_ROUNDS_LIMIT)
-        self.assertEqual(clamp_max_tool_rounds("bad"), 4)
-        self.assertEqual(clamp_max_tool_rounds(True), 4)
+        self.assertEqual(clamp_max_tool_rounds("bad"), 12)
+        self.assertEqual(clamp_max_tool_rounds(True), 12)
         self.assertEqual(clamp_max_tool_rounds(2), 2)
 
         with tempfile.TemporaryDirectory() as td:
@@ -1080,6 +1085,7 @@ class TestMaxToolRounds(unittest.TestCase):
             reg = _assistant_registry(tmp)
             client = ScriptedClient([_tool_turn(_call_request("time.now", {})) for _ in range(10)])
             outcome = run_tool_loop([{"role": "user", "content": "x"}], reg, client, max_rounds=2)
+            # 같은 호출을 2번까지만 허용(3번째는 loop_detected)하므로 max_rounds=2 상한에 먼저 닿는다.
             self.assertEqual(outcome.status, "max_rounds")
             self.assertEqual(outcome.rounds, 2)
             self.assertEqual(len(client.calls), 2)
@@ -1626,7 +1632,7 @@ class TestConciseMode(unittest.TestCase):
             self.assertIn("tool_loop", cfg.brain)
             cfg2 = load_config(base_dir=root)
             self.assertIs(load_tray_settings(cfg2).concise_mode, True)
-            self.assertEqual(cfg2.brain["tool_loop"]["max_tool_rounds"], 4)
+            self.assertEqual(cfg2.brain["tool_loop"]["max_tool_rounds"], 12)
 
             save_tray_settings(root, TraySettings(concise_mode=False))
             data2 = json.loads((root / "config" / "agent.json").read_text(encoding="utf-8"))

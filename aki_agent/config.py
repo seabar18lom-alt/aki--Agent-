@@ -592,6 +592,44 @@ def _apply_v03_migrations(
     return migrated
 
 
+def _migrate_v1154_rounds_on_save(data: dict[str, Any], example_data: dict[str, Any]) -> None:
+    """저장 직전, 예전 기본값 `4` 그대로인 max_tool_rounds를 12로 함께 이전한다.
+
+    다른 설정 저장(예: remote.enable·HUD 설정)이 version을 1.15.4로 먼저 올려 버리면 다음 로드에서
+    `_apply_v1154_migrations`가 건너뛰어질 수 있으므로 저장 시점에 같은 규칙으로 함께 이전한다.
+    """
+    if _parse_version(data.get("version", "0.0.0")) >= (1, 15, 4):
+        return
+    path = ("brain", "tool_loop", "max_tool_rounds")
+    if _get_nested(data, path) != 4:
+        return
+    new_default = _get_nested(example_data, path)
+    if new_default is None or new_default == 4:
+        return
+    _set_nested(data, path, new_default)
+
+
+def _apply_v1154_migrations(
+    merged: dict[str, Any],
+    user_data: dict[str, Any],
+    example_data: dict[str, Any],
+) -> list[str]:
+    """v1.15.4: 예전 기본값(4) 그대로인 brain.tool_loop.max_tool_rounds만 새 기본값 12로 이전한다.
+
+    사용자가 직접 바꾼 다른 값은 건드리지 않고, v1.15.4 이상 설정의 명시값도 그대로 둔다.
+    """
+    if _parse_version(user_data.get("version", "0.0.0")) >= (1, 15, 4):
+        return []
+    path = ("brain", "tool_loop", "max_tool_rounds")
+    if _get_nested(user_data, path) != 4:
+        return []
+    new_default = _get_nested(example_data, path)
+    if new_default is None or new_default == 4:
+        return []
+    _set_nested(merged, path, new_default)
+    return [".".join(path)]
+
+
 def load_config(
     base_dir: str | Path | None = None,
     config_path: str | Path | None = None,
@@ -616,7 +654,11 @@ def load_config(
     if chosen_cfg is not None:
         user_data = _read_json(chosen_cfg)
         merged = _deep_merge(base_data, user_data)
-        migrations = _apply_v03_migrations(merged, user_data, base_data) + _apply_v04_migrations(merged, user_data, base_data)
+        migrations = (
+            _apply_v03_migrations(merged, user_data, base_data)
+            + _apply_v04_migrations(merged, user_data, base_data)
+            + _apply_v1154_migrations(merged, user_data, base_data)
+        )
     else:
         merged = dict(base_data)
         migrations = []
@@ -717,6 +759,7 @@ def update_remote_jobs_config(
         rj["skydive_url"] = clean_url
         changes["skydive_url"] = clean_url
 
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -791,6 +834,7 @@ def update_remote_api_config(
             ra["token"] = clean_tok
             changes["token_set"] = True
 
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -873,6 +917,7 @@ def update_hud_config(
         hud["avatar_path"] = val_avatar
         changes["avatar_path"] = val_avatar
 
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -920,6 +965,7 @@ def update_persona_tone(
         raise ConfigError("persona_tone은 default/friendly/night 중 하나여야 합니다.")
     target, data, example_data = _edit_json_target(base_dir, config_path)
     data["persona_tone"] = clean
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -982,6 +1028,7 @@ def update_discord_proxy_config(
             raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
         dp["sample_rate"] = sr
         changes["sample_rate"] = sr
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1016,6 +1063,7 @@ def update_agent_preferences(
             data["tools"] = tools
         tools["browser_backend"] = bb
         changes["browser_backend"] = bb
+    _migrate_v1154_rounds_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version

@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.15.3",
+  "version": "1.15.4",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -22,9 +22,9 @@
     "concise_mode": false,
     "tool_loop": {
       "enabled": true,
-      "max_tool_rounds": 4,
+      "max_tool_rounds": 12,
       "provider": "ollama",
-      "note": "v1.6.0: LLM이 ToolRegistry.tool_schemas() 도구를 스스로 호출하는 멀티턴 tool-call 루프. 최대 max_tool_rounds(기본 4, 1~8) 라운드, 승인 필요 도구는 자동 실행하지 않고 즉시 승인 안내로 멈춥니다. tool-call 미지원·오류·타임아웃이면 기존 일반 채팅으로 안전 폴백합니다. provider는 ollama(기본) 또는 fallback_api."
+      "note": "v1.6.0: LLM이 ToolRegistry.tool_schemas() 도구를 스스로 호출하는 멀티턴 tool-call 루프. v1.15.4: 최대 max_tool_rounds(기본 12, 1~20 클램프) 라운드, 같은 도구명+같은 인자로 연속 3회 호출하면 조기 중단(loop_detected), 상한/조기 중단 시 지금까지 성공한 단계 수와 이름을 짧게 요약해 안내합니다. 승인 필요 도구는 자동 실행하지 않고 즉시 승인 안내로 멈춥니다. tool-call 미지원·오류·타임아웃이면 기존 일반 채팅으로 안전 폴백합니다. provider는 ollama(기본) 또는 fallback_api."
     },
     "instant_router": {
       "enabled": true,
