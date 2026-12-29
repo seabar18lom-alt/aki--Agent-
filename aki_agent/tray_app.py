@@ -2127,11 +2127,17 @@ class TrayController:
         }
 
     def recent_activity_logs(self, limit: int = 12) -> list[str]:
-        """v1.13.0: HUD 로그 탭용 최근 호출어 로그 꼬리(원본 오디오 없음)."""
+        """v1.13.0: HUD 로그 탭용 최근 호출어 로그 꼬리(원본 오디오 없음).
+
+        WakeEventLogger 핸들을 새로 열지 않고 파일을 읽기 전용으로만 읽는다 — Windows에서 열린 파일 핸들이
+        남으면 임시 폴더 정리·파일 교체가 막히기 때문이다.
+        """
         lines: list[str] = []
         try:
-            text = self.wake_event_logger().read_text(3000)
-            lines = [ln.strip() for ln in text.splitlines() if ln.strip()][-int(limit):]
+            log_path = default_wake_log_path(self.base_dir)
+            if log_path.is_file():
+                text = log_path.read_text(encoding="utf-8", errors="replace")
+                lines = [ln.strip() for ln in text[-4000:].splitlines() if ln.strip()][-int(limit):]
         except Exception:  # noqa: BLE001
             lines = []
         outcome = self.last_approval_outcome
