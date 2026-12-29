@@ -273,6 +273,7 @@ def build_system_prompt(
     한국어 전용 규칙을 동적으로 넣는다(qwen2.5:7b가 `.`(설치 폴더)을 바탕화면으로 착각하거나 중국어로 답하던 문제).
     """
     from aki_agent.tool_loop import windows_special_folder_lines_ko
+    from aki_agent.tool_loop import WINDOWS_SHELL_PATH_RULE_KO
     current_time_text = format_current_datetime_ko(now)
     identity = persona.get("identity", {}) if isinstance(persona, dict) else {}
     name_ko = identity.get("name_ko", "아키")
@@ -308,6 +309,7 @@ def build_system_prompt(
         "언어 규칙: 어떤 질문에도 항상 한국어로만 답하세요. 사용자가 다른 언어로 묻거나 질문이 어려워도 중국어·영어 등 다른 언어로 바꾸지 마세요(고유명사·코드·명령·경로는 예외). 항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요.",
     ]
     lines.extend(windows_special_folder_lines_ko(home_dir))
+    lines.append(WINDOWS_SHELL_PATH_RULE_KO)
     for note in notes:
         lines.append(f"- {note}")
     return "\n".join(lines)
@@ -548,7 +550,39 @@ class Brain:
         content = str((data.get("message") or {}).get("content", "")).strip()
         if not content:
             raise BrainError("Ollama 응답이 비어 있습니다.")
+        content = self._guard_korean_ollama(messages, content, host, model, timeout)
         return BrainReply(text=content, provider="ollama", model=model, estimated_cost_usd=0.0, used_fallback=False)
+
+    def _guard_korean_ollama(self, messages: list[dict[str, str]], content: str, host: str, model: str, timeout: int) -> str:
+        """v1.16.0: 중국어·일본어·영어 응답이면 한국어로 1회 재요청, 그래도 실패하면 짧은 한국어 안내."""
+        from aki_agent.tool_loop import (
+            KOREAN_FALLBACK_NOTICE,
+            KOREAN_RETRY_INSTRUCTION,
+            is_non_korean_response,
+        )
+
+        if not is_non_korean_response(content):
+            return content
+        logger.info("[언어 가드] 비한국어 응답 감지 → 한국어 재요청 1회")
+        retry_messages = list(messages) + [
+            {"role": "assistant", "content": content},
+            {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
+        ]
+        try:
+            resp2 = self._http_post(
+                f"{host}/api/chat",
+                json={"model": model, "messages": retry_messages, "stream": False},
+                timeout=timeout,
+            )
+            resp2.raise_for_status()
+            data2 = resp2.json()
+        except Exception as exc:  # noqa: BLE001 - 재요청 실패는 안내 문구로 대체
+            logger.warning("[언어 가드] 한국어 재요청 실패: %s", exc)
+            return KOREAN_FALLBACK_NOTICE
+        retried = str((data2.get("message") or {}).get("content", "")).strip() if isinstance(data2, dict) else ""
+        if retried and not is_non_korean_response(retried):
+            return retried
+        return KOREAN_FALLBACK_NOTICE
 
     def _call_fallback_api(
         self,
@@ -599,6 +633,33 @@ class Brain:
         content = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
         if not content:
             raise BrainError("fallback API 응답이 비어 있습니다.")
+        from aki_agent.tool_loop import (
+            KOREAN_FALLBACK_NOTICE,
+            KOREAN_RETRY_INSTRUCTION,
+            is_non_korean_response,
+        )
+
+        if is_non_korean_response(content):
+            logger.info("[언어 가드] 외부 API 비한국어 응답 → 한국어 재요청 1회")
+            retry_messages = list(messages) + [
+                {"role": "assistant", "content": content},
+                {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
+            ]
+            try:
+                resp2 = self._http_post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": retry_messages, "temperature": 0.4},
+                    timeout=timeout,
+                )
+                resp2.raise_for_status()
+                data2 = resp2.json()
+                choices2 = data2.get("choices") or [] if isinstance(data2, dict) else []
+                retried = str(choices2[0].get("message", {}).get("content", "")).strip() if choices2 else ""
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[언어 가드] 외부 API 한국어 재요청 실패: %s", exc)
+                retried = ""
+            content = retried if (retried and not is_non_korean_response(retried)) else KOREAN_FALLBACK_NOTICE
 
         actual_out_tokens = _estimate_tokens(content)
         in_rate = float(fb.get("estimated_cost_per_1k_input_usd", 0.0003))
@@ -762,7 +823,7 @@ class Brain:
 
         return OllamaToolClient(self.cfg, http_post=self._http_post)
 
-    def _try_tool_loop(self, messages: list[dict[str, Any]]) -> BrainReply | None:
+    def _try_tool_loop(self, messages: list[dict[str, Any]], *, origin: dict[str, Any] | None = None) -> BrainReply | None:
         """v1.6.0: LLM이 스스로 도구를 호출하는 멀티턴 루프. 미지원·오류·타임아웃은 None(→ 일반 채팅 폴백)."""
         if not self._tool_loop_enabled():
             return None
@@ -786,6 +847,7 @@ class Brain:
                 client,
                 approval_queue=self._approval_queue,
                 max_rounds=self._max_tool_rounds(),
+                origin=origin,
             )
         except ToolLoopUnsupported as exc:
             logger.info("[도구 루프] tool-call 미지원 → 일반 채팅으로 폴백: %s", exc)
@@ -813,7 +875,8 @@ class Brain:
             tool_calls=list(outcome.tool_calls or []),
         )
 
-    def chat(self, user_text: str) -> BrainReply:
+    def chat(self, user_text: str, *, origin: dict[str, Any] | None = None) -> BrainReply:
+        """일반 대화 진입점. v1.16.0: origin(채널·원문·음성 여부)은 승인 대기 payload에 기록된다."""
         sky = self._try_skydive(user_text)
         if sky is not None:
             return sky
@@ -821,7 +884,7 @@ class Brain:
         if instant is not None:
             return instant
         messages = self._build_messages(user_text)
-        tool_reply = self._try_tool_loop(messages)
+        tool_reply = self._try_tool_loop(messages, origin=origin)
         if tool_reply is not None:
             self.memory.append("user", user_text)
             self.memory.append("assistant", tool_reply.text)

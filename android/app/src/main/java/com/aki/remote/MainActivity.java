@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private boolean editingSettings = false;
     private boolean webViewConfigured = false;
     private boolean pageLoadFailed = false;
+    private boolean webPageLoaded = false;
     private int tokenInjectionReloads = 0;
     private PermissionRequest pendingAudioRequest;
 
@@ -188,6 +189,18 @@ public class MainActivity extends Activity {
                 : R.string.hint_secret_saved);
         setConnectError(null);
         setConnectBusy(false);
+    }
+
+    /** v1.16.0: 설정 화면에서 뒤로 돌아올 때 페이지를 다시 불러오지 않고 기존 WebView(채팅 로그)를 이어 보여준다. */
+    private void resumeWebView() {
+        editingSettings = false;
+        connectView.setVisibility(View.GONE);
+        errorView.setVisibility(View.GONE);
+        floatingChip.setVisibility(View.VISIBLE);
+        webContainer.setVisibility(View.VISIBLE);
+        webView.setVisibility(View.VISIBLE);
+        webView.onResume();
+        webView.resumeTimers();
     }
 
     private void toggleSecretVisibility() {
@@ -325,6 +338,11 @@ public class MainActivity extends Activity {
         s.setSaveFormData(false);
         s.setMediaPlaybackRequiresUserGesture(false); // 응답 오디오 재생 허용
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // v1.16.0: 웹 UI가 APK 안임을 감지해 우하단 플로팅 칩과 겹치지 않는 안전 여백을 적용할 수 있게 UA 표식을 붙인다.
+        String ua = s.getUserAgentString();
+        if (ua != null && !ua.contains("AkiRemoteAndroid")) {
+            s.setUserAgentString(ua + " AkiRemoteAndroid/1.16");
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -341,6 +359,7 @@ public class MainActivity extends Activity {
         baseUrl = url;
         token = tok;
         pageLoadFailed = false;
+        webPageLoaded = false;
         tokenInjectionReloads = MAX_TOKEN_INJECTION_RELOADS;
         ensureWebViewConfigured();
         connectView.setVisibility(View.GONE);
@@ -360,6 +379,7 @@ public class MainActivity extends Activity {
             return;
         }
         pageLoadFailed = false;
+        webPageLoaded = false;
         tokenInjectionReloads = MAX_TOKEN_INJECTION_RELOADS;
         errorView.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
@@ -399,12 +419,45 @@ public class MainActivity extends Activity {
                 + JSONObject.quote(LS_TOKEN_KEY) + ")||'');}catch(e){return '';}})()";
         webView.evaluateJavascript(checkJs, value -> {
             String current = unquoteJsString(value);
-            if (token.equals(current) || tokenInjectionReloads <= 0) {
+            if (token.equals(current)) {
                 tokenInjectionReloads = 0;
-                // 값이 다르고 재시도 한도를 넘었으면 마지막으로 한 번 더 저장만 해 둔다.
-                if (!token.equals(current)) {
-                    webView.evaluateJavascript(setTokenJs(), null);
-                }
+                finishPageLoad();
+                return;
+            }
+            // v1.16.0: 웹 localStorage에 다른 토큰이 이미 있으면(예: 웹 인증 카드에서 PIN 페어링으로 새 세션 토큰 발급)
+            // 옛 prefs 토큰으로 덮어쓰지 말고, 현재 웹 토큰이 유효하면 prefs를 그쪽으로 동기화해 재실행 시 401 재발을 막는다.
+            if (!current.isEmpty()) {
+                final String webToken = current;
+                io.execute(() -> {
+                    boolean valid = false;
+                    try {
+                        RemoteApiClient.verifyToken(baseUrl, webToken);
+                        valid = true;
+                    } catch (Exception ignored) {
+                        valid = false;
+                    }
+                    final boolean keepWebToken = valid;
+                    main.post(() -> {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (keepWebToken) {
+                            token = webToken;
+                            prefs.edit().putString(KEY_TOKEN, webToken).apply();
+                            tokenInjectionReloads = 0;
+                            finishPageLoad();
+                        } else if (tokenInjectionReloads > 0) {
+                            tokenInjectionReloads--;
+                            webView.evaluateJavascript(setTokenJs(), result -> webView.reload());
+                        } else {
+                            finishPageLoad();
+                        }
+                    });
+                });
+                return;
+            }
+            if (tokenInjectionReloads <= 0) {
+                webView.evaluateJavascript(setTokenJs(), null);
                 finishPageLoad();
                 return;
             }
@@ -426,6 +479,7 @@ public class MainActivity extends Activity {
 
     private void finishPageLoad() {
         webProgress.setVisibility(View.GONE);
+        webPageLoaded = true;
     }
 
     private String describeWebViewError(WebResourceError error) {
@@ -661,7 +715,12 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (connectView.getVisibility() == View.VISIBLE) {
             if (editingSettings && !baseUrl.isEmpty() && !token.isEmpty()) {
-                showWebView(baseUrl, token);
+                // v1.16.0: 설정 화면에서 돌아올 때 재로드하지 않고 기존 웹 화면(채팅 로그 유지)으로 복귀한다.
+                if (webViewConfigured && webPageLoaded) {
+                    resumeWebView();
+                } else {
+                    showWebView(baseUrl, token);
+                }
             } else {
                 finish();
             }

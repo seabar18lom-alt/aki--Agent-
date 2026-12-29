@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.15.4",
+  "version": "1.16.0",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -199,7 +199,7 @@
     "overwrite_requires_approval": true,
     "allow_delete": false,
     "never_send_to_external_api": true,
-    "note": "allowed_roots 안에서만 목록·읽기·검색·쓰기가 가능합니다. 민감 파일(.env, token.json, *.key 등)은 차단되고, 덮어쓰기는 승인 대기, 삭제는 기본 비활성입니다."
+    "note": "allowed_roots 안에서만 목록·읽기·검색·쓰기가 가능합니다. 민감 파일(.env, token.json, *.key 등)은 차단되고, 덮어쓰기는 승인 대기, 삭제는 기본 비활성입니다. v1.16.0: 구버전 기본값 [\"workspace\"] 하나만 있으면 사용자 홈(Desktop·Downloads·Documents 포함)을 함께 허용하도록 로드 시 안전하게 확장되며, tools.file_roots가 설정되어 있으면 list_directory도 같은 루트를 씁니다. 새 폴더 만들기는 승인 없이 file.mkdir 도구를 쓰고, shell_tool의 ~/Desktop·$HOME 표기는 실제 홈 절대경로로 자동 치환됩니다."
   },
   "cmd_access": {
     "enabled": true,

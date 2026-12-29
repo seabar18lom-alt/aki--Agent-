@@ -35,6 +35,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -72,6 +73,90 @@ TOOL_LOOP_KOREAN_ONLY_RULE = (
     "언어 규칙: 항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요"
     "(도구 이름·경로·코드·고유명사는 예외). 도구 실행 결과를 설명할 때도 반드시 한국어로만 설명하세요."
 )
+# v1.16.0: Windows 셸·경로 실수 방지 규칙(리눅스식 ~/Desktop·cd 지속 착각 방지)
+WINDOWS_SHELL_PATH_RULE_KO = (
+    "Windows 셸·경로 규칙: Windows에는 `~/Desktop`·`~\\Desktop`·`$HOME` 같은 리눅스 경로 문법이 통하지 않으니 "
+    "절대경로(예: 사용자 홈 아래 `Desktop` 전체 경로)를 쓰세요. `shell.exec`은 호출마다 새 cmd.exe 프로세스라 "
+    "`cd`가 다음 호출로 이어지지 않습니다 — 상대경로 대신 항상 절대경로를 쓰세요. "
+    "새 폴더 만들기는 승인 없이 `file.mkdir`을 쓰고, PowerShell 명령(New-Item·Get-ChildItem 등)은 `shell.exec`에서 자동으로 PowerShell로 실행됩니다."
+)
+
+# v1.16.0: 중국어·일본어·영어 응답 가드(코드·경로 제외 후 판정)
+KOREAN_RETRY_INSTRUCTION = (
+    "이전 답변이 한국어가 아니었습니다. 반드시 자연스러운 한국어로만 다시 답변하세요"
+    "(도구 이름·경로·명령·코드·고유명사는 원래대로 두어도 됩니다)."
+)
+KOREAN_FALLBACK_NOTICE = "죄송해요, 답변을 한국어로 정리하지 못했어요. 한 번 더 말씀해 주시면 한국어로만 답할게요."
+_CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`]*`")
+_URL_RE = re.compile(r"https?://\S+")
+_WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|\\\\)[^\s'\"<>|）]*")
+_POSIX_PATH_RE = re.compile(r"(?<!\w)/(?:[\w.\-]+/)+[\w.\-]*")
+_HANGUL_RE = re.compile(r"[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]")
+_CJK_RE = re.compile(r"[\u4E00-\u9FFF\u3040-\u30FF\u3400-\u4DBF]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+
+def _strip_code_and_paths(text: str) -> str:
+    t = _CODE_BLOCK_RE.sub(" ", str(text or ""))
+    t = _INLINE_CODE_RE.sub(" ", t)
+    t = _URL_RE.sub(" ", t)
+    t = _WIN_PATH_RE.sub(" ", t)
+    t = _POSIX_PATH_RE.sub(" ", t)
+    return t
+
+
+def is_non_korean_response(text: str) -> bool:
+    """중국어·일본어·영어 위주의 최종 응답이면 True(한국어 1회 재요청 대상).
+
+    - 코드 블록·인라인 코드·URL·Windows/POSIX 경로는 제외하고 판정한다.
+    - 한자·가나 비율 > 5%, 또는 한글 0자인데 한자/가나가 있거나 영어 단어 2개 이상(8자 이상),
+      또는 한글 비율이 10% 미만이면서 영어가 20자 이상·4단어 이상이면 비한국어 응답으로 본다.
+    """
+    raw_text = str(text or "").strip()
+    # JSON 구조 응답(계획·도구 인자·구조화 출력)은 산문이 아니므로 언어 가드 대상에서 제외한다.
+    if raw_text[:1] in ("{", "["):
+        try:
+            json.loads(raw_text)
+            return False
+        except Exception:  # noqa: BLE001
+            pass
+    stripped = _strip_code_and_paths(text)
+    if not stripped.strip():
+        return False
+    hangul = len(_HANGUL_RE.findall(stripped))
+    cjk = len(_CJK_RE.findall(stripped))
+    latin_words_list = _LATIN_WORD_RE.findall(stripped)
+    latin_words = len(latin_words_list)
+    latin_letters = sum(len(w) for w in latin_words_list)
+    if hangul + cjk + latin_letters == 0:
+        return False
+    if cjk > 0 and (cjk / max(1, hangul + cjk)) > 0.05:
+        return True
+    if hangul == 0 and cjk >= 2:
+        return True
+    if hangul == 0 and latin_words >= 2 and latin_letters >= 8:
+        return True
+    if hangul > 0 and latin_letters >= 20 and latin_words >= 4 and (hangul / (hangul + latin_letters)) < 0.10:
+        return True
+    return False
+
+
+def ensure_korean_text(
+    text: str,
+    retry_call: Callable[[str], str] | None = None,
+) -> str:
+    """비한국어 응답이면 retry_call(1회)로 한국어 재요청하고, 그래도 실패하면 짧은 한국어 안내로 대체한다."""
+    if not is_non_korean_response(text):
+        return text
+    if retry_call is not None:
+        try:
+            retried = str(retry_call(text) or "").strip()
+            if retried and not is_non_korean_response(retried):
+                return retried
+        except Exception as exc:  # noqa: BLE001 - 재요청 실패해도 대화를 막지 않는다
+            logger.warning("[언어 가드] 한국어 재요청 실패: %s", exc)
+    return KOREAN_FALLBACK_NOTICE
 
 
 def resolve_user_home_dir(home_dir: str | Path | None = None) -> Path:
@@ -97,8 +182,11 @@ def windows_special_folder_lines_ko(home_dir: str | Path | None = None) -> list[
 
 
 def build_tool_loop_guidance_ko(home_dir: str | Path | None = None) -> str:
-    """tool-loop용 동적 안내문(실제 특수 폴더 경로 + 한국어 전용 규칙)."""
-    return "\n".join(windows_special_folder_lines_ko(home_dir) + [TOOL_LOOP_KOREAN_ONLY_RULE])
+    """tool-loop용 동적 안내문(실제 특수 폴더 경로 + Windows 셸 경로 규칙 + 한국어 전용 규칙)."""
+    return "\n".join(
+        windows_special_folder_lines_ko(home_dir)
+        + [WINDOWS_SHELL_PATH_RULE_KO, TOOL_LOOP_KOREAN_ONLY_RULE]
+    )
 
 
 class ToolLoopError(RuntimeError):
@@ -576,6 +664,23 @@ def _safe_arguments_for_trace(args: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def _ensure_korean_tool_loop_final(client: Any, working: Sequence[Mapping[str, Any]], schemas: Any, text: str) -> str:
+    """v1.16.0: 최종 응답이 중국어·일본어·영어 위주면 한국어로 1회 재요청(실패 시 한국어 안내로 대체)."""
+    if not is_non_korean_response(text):
+        return text
+
+    def _retry(prev_text: str) -> str:
+        retry_messages: list[dict[str, Any]] = [dict(m) for m in working]
+        retry_messages.append({"role": "assistant", "content": prev_text})
+        retry_messages.append({"role": "system", "content": KOREAN_RETRY_INSTRUCTION})
+        turn2 = client.complete(retry_messages, schemas)
+        if isinstance(turn2, Mapping):
+            return str(turn2.get("text") or "")
+        return str(getattr(turn2, "text", "") or "")
+
+    return ensure_korean_text(text, _retry)
+
+
 def run_tool_loop(
     messages: Sequence[Mapping[str, Any]],
     registry: Any,
@@ -584,6 +689,7 @@ def run_tool_loop(
     approval_queue: Any | None = None,
     max_rounds: Any = DEFAULT_MAX_TOOL_ROUNDS,
     pilot_tool_name: str = PILOT_TOOL_NAME,
+    origin: Mapping[str, Any] | None = None,
 ) -> ToolLoopOutcome:
     """LLM이 도구를 스스로 호출하는 멀티턴 루프를 안전 가드와 함께 실행한다."""
     limit = clamp_max_tool_rounds(max_rounds)
@@ -627,6 +733,7 @@ def run_tool_loop(
             final_text = str(turn.text or "").strip()
             if not final_text:
                 raise ToolLoopClientError("tool-call 루프 응답이 비어 있어요.")
+            final_text = _ensure_korean_tool_loop_final(client, working, schemas, final_text)
             return ToolLoopOutcome(
                 text=final_text,
                 status="final",
@@ -673,7 +780,7 @@ def run_tool_loop(
                     estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
                 )
 
-            result = registry.invoke(name, args_dict, approval_queue=approval_queue)
+            result = registry.invoke(name, args_dict, approval_queue=approval_queue, origin=origin)
 
             if bool(getattr(result, "approval_required", False)):
                 trace.append(
@@ -1299,8 +1406,11 @@ __all__ = [
     "REMINDER_ADD_TOOL_NAME",
     "REMINDER_CANCEL_TOOL_NAME",
     "REMINDER_LIST_TOOL_NAME",
+    "KOREAN_FALLBACK_NOTICE",
+    "KOREAN_RETRY_INSTRUCTION",
     "TOOL_LOOP_KOREAN_ONLY_RULE",
     "WINDOWS_FOLDER_RULE_MARKER",
+    "WINDOWS_SHELL_PATH_RULE_KO",
     "OllamaToolClient",
     "OpenAICompatibleToolClient",
     "ToolCallRequest",
@@ -1312,7 +1422,9 @@ __all__ = [
     "build_assistant_tool_registry",
     "build_tool_loop_guidance_ko",
     "clamp_max_tool_rounds",
+    "ensure_korean_text",
     "format_loop_detected_ko",
+    "is_non_korean_response",
     "format_max_rounds_ko",
     "format_progress_summary_ko",
     "format_pilot_result_ko",

@@ -27,10 +27,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import threading
+import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from aki_agent.approval import ApprovalError, ApprovalQueue, PendingAction
+
+logger = logging.getLogger("aki_agent.approval_runner")
 
 DECISION_APPROVE = "approve"
 DECISION_REJECT = "reject"
@@ -46,6 +52,10 @@ MAX_RESULT_ITEMS = 20
 MAX_RESULT_DEPTH = 4
 MAX_RESULT_TEXT_CHARS = 400
 MAX_LIST_ITEMS = 50
+# v1.16.0: 승인 결과 인박스(stdout/stderr 발췌·요약) 상한
+EXCERPT_MAX_CHARS = 4096
+APPROVAL_RESULTS_MAX_ITEMS = 20
+APPROVAL_RESULTS_FILENAME = "approval_results.json"
 
 # 실행기가 직접 처리하는 kind(도구 이름 또는 action_type)
 SHELL_EXEC_KIND = "shell.exec"
@@ -150,6 +160,19 @@ def _mask_obj(obj: Any, *, depth: int = 0, max_str: int = MAX_RESULT_STR_CHARS, 
 def _payload_of(action: PendingAction) -> dict[str, Any]:
     payload = getattr(action, "payload", None)
     return dict(payload) if isinstance(payload, Mapping) else {}
+
+
+def _origin_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """승인 대기 payload의 `origin`(요청 출처)을 정리해 돌려준다(없으면 빈 dict)."""
+    raw = payload.get("origin") if isinstance(payload, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return {}
+    try:
+        from aki_agent.tool_registry import sanitize_origin
+
+        return sanitize_origin(raw)
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _args_of(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -258,18 +281,173 @@ def approval_item_summary(action: PendingAction) -> dict[str, Any]:
     }
 
 
+def _first_lines_excerpt(value: Any, *, max_lines: int = 2, max_chars: int = 200) -> str:
+    """텍스트에서 앞의 비어 있지 않은 1~2줄만 뽑아 짧은 한 줄 발췌로 만든다."""
+    text = str(value if value is not None else "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    out = " / ".join(lines[: max(1, int(max_lines))])
+    if max_chars and len(out) > max_chars:
+        out = out[: max(0, max_chars - 1)] + "…"
+    return out
+
+
+def _excerpt_of(value: Any, limit: int = EXCERPT_MAX_CHARS) -> str:
+    """결과 인박스용 발췌 — 민감 패턴을 마스킹하고 줄바꿈을 유지한 채 최대 4KB로 자른다."""
+    text = str(value if value is not None else "").replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        return ""
+    try:
+        from aki_agent.remote_task import redact_sensitive_text
+
+        text = redact_sensitive_text(text)
+    except Exception:  # noqa: BLE001 - 마스킹 모듈 로드 실패 시에도 원문을 그대로 남기지 않는다
+        text = "[민감정보 마스킹 불가]"
+    text = "".join(ch for ch in text if ch in ("\n", "\t") or ord(ch) >= 32)
+    if limit and len(text) > limit:
+        text = text[: max(0, limit - 1)] + "…"
+    return text
+
+
+def format_chat_message_ko(outcome: Mapping[str, Any]) -> str:
+    """승인 결과를 홈 채팅·음성 회신용 한 줄 한국어 요약으로 만든다."""
+    out = outcome if isinstance(outcome, Mapping) else {}
+    kind_label = str(out.get("kind_label") or out.get("kind") or "작업").strip() or "작업"
+    decision = str(out.get("decision") or "").strip().lower()
+    status = str(out.get("status") or "").strip().lower()
+    text = str(out.get("result_text") or out.get("error") or "").strip()
+    if bool(out.get("blocked")):
+        return mask_sensitive_text(f"⛔ 안전 정책상 차단돼서 실행하지 않았어요: {text}", 240)
+    if decision == DECISION_REJECT and status == "rejected":
+        return "❌ 승인 요청을 거부했어요. 실행하지 않았습니다."
+    if bool(out.get("success")) or (bool(out.get("ok")) and bool(out.get("executed"))):
+        return mask_sensitive_text(f"✅ {kind_label} 완료 — {text}", 240)
+    if str(out.get("error_code") or "") == "nonzero_exit":
+        return mask_sensitive_text(f"⚠️ {kind_label} 실패 — {text}", 240)
+    return mask_sensitive_text(f"⚠️ {kind_label} 처리 실패 — {text or '실행하지 못했어요.'}", 240)
+
+
+def approval_result_store_path(base_dir: str | Path | None = None) -> Path:
+    """승인 결과 인박스 파일 경로(`data/approval_results.json`)."""
+    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent.parent
+    return (root / "data" / APPROVAL_RESULTS_FILENAME).resolve()
+
+
+def load_approval_results(path: str | Path) -> list[dict[str, Any]]:
+    """결과 인박스(최신순 목록)를 읽는다. 없거나 손상되면 빈 목록."""
+    p = Path(path)
+    try:
+        if not p.is_file():
+            return []
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return []
+    items = data.get("results") if isinstance(data, Mapping) else data
+    if not isinstance(items, list):
+        return []
+    return [dict(it) for it in items if isinstance(it, Mapping)]
+
+
+def save_approval_results(path: str | Path, results: list[dict[str, Any]]) -> bool:
+    """결과 인박스를 원자적으로 저장한다(Windows PermissionError 재시도 포함). 실패해도 예외 없이 False."""
+    p = Path(path)
+    payload = {"version": 1, "updated_at": int(time.time()), "results": list(results)}
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[승인] 결과 인박스 폴더 생성 실패: %s", exc)
+        return False
+    tmp = p.with_name(p.name + f".tmp.{os.getpid()}.{threading.get_ident()}")
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(str(tmp), str(p))
+            return True
+        except PermissionError as exc:  # Windows에서 다른 프로세스가 읽는 중이면 잠시 뒤 재시도
+            last_err = exc
+            time.sleep(0.05 * (attempt + 1))
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            break
+    try:
+        if tmp.exists():
+            tmp.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+    logger.warning("[승인] 결과 인박스 저장 실패: %s", last_err)
+    return False
+
+
+def record_approval_result(
+    path: str | Path,
+    record: Mapping[str, Any],
+    *,
+    max_items: int = APPROVAL_RESULTS_MAX_ITEMS,
+) -> bool:
+    """결과 1건을 인박스 맨 앞에 추가한다(같은 action_id는 교체, 최근 N건 유지)."""
+    rid = str(record.get("action_id") or "")
+    if not rid:
+        return False
+    items = load_approval_results(path)
+    merged = dict(record)
+    merged["action_id"] = rid
+    merged["ts"] = int(merged.get("ts") or time.time())
+    items = [it for it in items if str(it.get("action_id") or "") != rid]
+    items.insert(0, merged)
+    return save_approval_results(path, items[: max(1, int(max_items))])
+
+
+def update_approval_result(path: str | Path, action_id: str, **fields: Any) -> bool:
+    """기존 결과 레코드를 갱신한다. 없으면 새 레코드로 추가(업서트)."""
+    rid = str(action_id or "")
+    if not rid:
+        return False
+    items = load_approval_results(path)
+    found = False
+    for it in items:
+        if str(it.get("action_id") or "") == rid:
+            it.update(fields)
+            found = True
+            break
+    if not found:
+        rec = {"action_id": rid, "ts": int(time.time()), **fields}
+        items.insert(0, rec)
+    return save_approval_results(path, items[:APPROVAL_RESULTS_MAX_ITEMS])
+
+
+def get_approval_result(path: str | Path, action_id: str) -> dict[str, Any] | None:
+    rid = str(action_id or "")
+    if not rid:
+        return None
+    for it in load_approval_results(path):
+        if str(it.get("action_id") or "") == rid:
+            return it
+    return None
+
+
 def _result_text_for(kind: str, result: Mapping[str, Any] | None) -> str:
     res = dict(result or {})
     if kind == SHELL_EXEC_KIND:
         rc = res.get("returncode")
         dur = res.get("duration_ms")
+        stdout_ex = _first_lines_excerpt(res.get("stdout"))
+        stderr_ex = _first_lines_excerpt(res.get("stderr"))
         if rc is not None:
-            text = f"명령 실행 완료 (종료 코드 {rc}"
-            if isinstance(dur, (int, float)):
-                text += f", {round(float(dur))}ms"
-            text += ")"
-            return text
-        return "명령 실행 완료"
+            try:
+                rc_int = int(rc)
+            except (TypeError, ValueError):
+                rc_int = None
+            if rc_int == 0:
+                text = "명령 실행 완료 (종료 코드 0"
+                if isinstance(dur, (int, float)):
+                    text += f", {round(float(dur))}ms"
+                text += ")"
+                # v1.16.0: 성공이면 stdout 첫 1~2줄(200자 이내)을 함께 보여 준다.
+                return f"{text} · {stdout_ex}" if stdout_ex else text
+            detail = stderr_ex or stdout_ex
+            # v1.16.0: 실패(rc!=0)는 '실패'로 명확히 표시하고 stderr 첫 1~2줄을 붙인다.
+            return f"명령 실패 (종료 코드 {rc})" + (f" · {detail}" if detail else "")
+        return "명령 실행 완료" + (f" · {stdout_ex}" if stdout_ex else "")
     if kind == BROWSER_CLICK_KIND:
         status = str(res.get("status") or "").strip()
         if status == "clicked":
@@ -332,6 +510,12 @@ class ApprovalRunner:
         self._config = config
         self._base_dir = base_dir
         self._lock = threading.Lock()
+        self.results_path: Path | None = None
+        store_base = base_dir
+        if store_base is None:
+            store_base = getattr(config, "base_dir", None) if config is not None else None
+        if store_base is not None:
+            self.results_path = approval_result_store_path(store_base)
 
     # ---- 지연 연결(필요할 때만 생성) ------------------------------------
 
@@ -515,8 +699,10 @@ class ApprovalRunner:
 
     def _base_outcome(self, action: PendingAction, *, decision: str) -> dict[str, Any]:
         kind = resolve_action_kind(action)
+        origin = _origin_from_payload(_payload_of(action))
         return {
             "ok": False,
+            "success": False,
             "action_id": str(action.action_id),
             "kind": kind,
             "kind_label": kind_label_ko(kind),
@@ -532,8 +718,51 @@ class ApprovalRunner:
             "decided_at": str(action.decided_at or ""),
             "executed_at": str(action.executed_at or ""),
             "result_text": "",
+            "chat_message": "",
+            "output_excerpt": "",
+            "stdout_excerpt": "",
+            "stderr_excerpt": "",
+            "origin": origin,
             "result": {},
         }
+
+    # ---- v1.16.0: 결과 인박스 ------------------------------------------
+
+    def _record_result(self, out: Mapping[str, Any]) -> None:
+        if self.results_path is None:
+            return
+        try:
+            rec = {
+                "action_id": str(out.get("action_id") or ""),
+                "kind": str(out.get("kind") or ""),
+                "kind_label": str(out.get("kind_label") or ""),
+                "decision": str(out.get("decision") or ""),
+                "status": str(out.get("status") or ""),
+                "ok": bool(out.get("ok")),
+                "success": bool(out.get("success")),
+                "executed": bool(out.get("executed")),
+                "blocked": bool(out.get("blocked")),
+                "error_code": str(out.get("error_code") or ""),
+                "error": str(out.get("error") or ""),
+                "result_text": str(out.get("result_text") or ""),
+                "chat_message": str(out.get("chat_message") or ""),
+                "output_excerpt": str(out.get("output_excerpt") or ""),
+                "stdout_excerpt": str(out.get("stdout_excerpt") or ""),
+                "stderr_excerpt": str(out.get("stderr_excerpt") or ""),
+                "origin": dict(out.get("origin") or {}) if isinstance(out.get("origin"), Mapping) else {},
+                "decided_at": str(out.get("decided_at") or ""),
+                "executed_at": str(out.get("executed_at") or ""),
+                "ts": int(time.time()),
+            }
+            record_approval_result(self.results_path, rec)
+        except Exception as exc:  # noqa: BLE001 - 인박스 저장 실패가 승인 결과를 막지 않는다
+            logger.warning("[승인] 결과 인박스 기록 실패: %s", exc)
+
+    def get_result(self, action_id: Any) -> dict[str, Any] | None:
+        """최근 승인 결과 인박스에서 action_id 결과 1건을 읽는다."""
+        if self.results_path is None:
+            return None
+        return get_approval_result(self.results_path, str(action_id or "").strip())
 
     # ---- 공개 API -------------------------------------------------------
 
@@ -588,6 +817,7 @@ class ApprovalRunner:
     def _error_outcome(self, aid: str, decision: str, code: str, message: str) -> dict[str, Any]:
         return {
             "ok": False,
+            "success": False,
             "action_id": str(aid or ""),
             "kind": "",
             "kind_label": "",
@@ -603,6 +833,11 @@ class ApprovalRunner:
             "decided_at": "",
             "executed_at": "",
             "result_text": "",
+            "chat_message": "",
+            "output_excerpt": "",
+            "stdout_excerpt": "",
+            "stderr_excerpt": "",
+            "origin": {},
             "result": {},
         }
 
@@ -624,9 +859,12 @@ class ApprovalRunner:
             return out
         final = self._base_outcome(updated, decision=DECISION_REJECT)
         final["ok"] = True
+        final["success"] = False
         final["status"] = "rejected"
         final["executed"] = False
         final["result_text"] = "요청을 거부했어요. 실행하지 않았습니다."
+        final["chat_message"] = format_chat_message_ko(final)
+        self._record_result(final)
         return final
 
     def _handle_approve(self, action: PendingAction, *, note: str = "") -> dict[str, Any]:
@@ -660,12 +898,16 @@ class ApprovalRunner:
                 updated = action
         out = self._base_outcome(updated, decision=DECISION_APPROVE)
         out["ok"] = False
+        out["success"] = False
         out["blocked"] = True
         out["executed"] = False
         out["status"] = str(updated.status)
         out["error_code"] = str(code)
         out["error"] = mask_sensitive_text(message, MAX_ERROR_CHARS)
         out["result_text"] = f"안전 정책상 차단했어요: {mask_sensitive_text(message, 160)}"
+        out["chat_message"] = format_chat_message_ko(out)
+        out["output_excerpt"] = ""
+        self._record_result(out)
         return out
 
     def _run_checked(self, action: PendingAction, *, note: str = "") -> dict[str, Any]:
@@ -756,20 +998,50 @@ class ApprovalRunner:
             final_action = updated
         out = self._base_outcome(final_action, decision=DECISION_APPROVE)
         executed = str(final_action.status) == "executed"
-        out["ok"] = executed
         out["executed"] = executed
         out["status"] = str(final_action.status)
-        masked_result = _mask_obj(raw_result if isinstance(raw_result, Mapping) else {"value": raw_result})
+        raw_map: dict[str, Any] = dict(raw_result) if isinstance(raw_result, Mapping) else {"value": raw_result}
+        masked_result = _mask_obj(raw_map)
         out["result"] = dict(masked_result) if isinstance(masked_result, Mapping) else {"value": masked_result}
+        # v1.16.0: stdout/stderr 발췌(마스킹·최대 4KB)를 인박스·UI용으로 보관한다.
+        if kind == SHELL_EXEC_KIND:
+            out["stdout_excerpt"] = _excerpt_of(raw_map.get("stdout"))
+            out["stderr_excerpt"] = _excerpt_of(raw_map.get("stderr"))
         out["result_text"] = mask_sensitive_text(
             _result_text_for(kind, out["result"]), MAX_RESULT_TEXT_CHARS
         )
-        if not executed:
-            out["error_code"] = "execution_failed"
-            out["error"] = mask_sensitive_text(
-                str((final_action.execution_result or {}).get("error") or "실행하지 못했어요."),
-                MAX_ERROR_CHARS,
-            )
+        # v1.16.0: 실행됐더라도 종료 코드가 0이 아니면 실패다(ok/success=False, error_code=nonzero_exit).
+        success = executed
+        error_code = ""
+        error_msg = ""
+        if executed:
+            if kind == SHELL_EXEC_KIND:
+                rc_raw = raw_map.get("returncode")
+                try:
+                    rc_val: int | None = int(rc_raw)
+                except (TypeError, ValueError):
+                    rc_val = None
+                if rc_val is not None and rc_val != 0:
+                    success = False
+                    error_code = "nonzero_exit"
+                    err_line = _first_lines_excerpt(raw_map.get("stderr"), max_lines=2, max_chars=160)
+                    out_line = _first_lines_excerpt(raw_map.get("stdout"), max_lines=1, max_chars=120)
+                    detail = err_line or out_line
+                    error_msg = f"명령이 종료 코드 {rc_val}로 실패했어요" + (f": {detail}" if detail else "")
+        else:
+            error_code = "execution_failed"
+            error_msg = str((final_action.execution_result or {}).get("error") or "실행하지 못했어요.")
+        out["ok"] = bool(success)
+        out["success"] = bool(success)
+        if not success:
+            out["error_code"] = error_code
+            out["error"] = mask_sensitive_text(error_msg, MAX_ERROR_CHARS)
+        excerpt = out["stdout_excerpt"]
+        if out["stderr_excerpt"] and out["stderr_excerpt"] not in excerpt:
+            excerpt = (excerpt + ("\n" if excerpt else "") + out["stderr_excerpt"]).strip()
+        out["output_excerpt"] = excerpt or out["result_text"]
+        out["chat_message"] = format_chat_message_ko(out)
+        self._record_result(out)
         return out
 
     def _handle_execution_error(self, action_id: str, action: PendingAction, exc: Exception) -> dict[str, Any]:
@@ -792,12 +1064,15 @@ class ApprovalRunner:
                     pass
             out = self._base_outcome(current, decision=DECISION_APPROVE)
             out["ok"] = False
+            out["success"] = False
             out["executed"] = False
             out["blocked"] = True
             out["status"] = str(current.status)
             out["error_code"] = sec_code
             out["error"] = mask_sensitive_text(f"{type(exc).__name__}: {exc}", MAX_ERROR_CHARS)
             out["result_text"] = f"안전 정책상 차단했어요: {mask_sensitive_text(str(exc), 200)}"
+            out["chat_message"] = format_chat_message_ko(out)
+            self._record_result(out)
             return out
 
         # 2) 일반 실행 실패: 아직 approved면 failed로 확정한다(중복 재실행 방지)
@@ -810,10 +1085,13 @@ class ApprovalRunner:
                 except Exception:  # noqa: BLE001
                     pass
         out = self._base_outcome(current, decision=DECISION_APPROVE)
+        out["success"] = False
         out["error_code"] = code or "execution_failed"
         out["error"] = mask_sensitive_text(f"{type(exc).__name__}: {exc}", MAX_ERROR_CHARS)
         out["result_text"] = f"실행하지 못했어요: {mask_sensitive_text(str(exc), 200)}"
         out["status"] = str(current.status)
+        out["chat_message"] = format_chat_message_ko(out)
+        self._record_result(out)
         return out
 
     @staticmethod
@@ -874,9 +1152,19 @@ __all__ = [
     "approval_item_summary",
     "describe_action_detail",
     "describe_action_reason",
+    "APPROVAL_RESULTS_FILENAME",
+    "APPROVAL_RESULTS_MAX_ITEMS",
+    "EXCERPT_MAX_CHARS",
+    "approval_result_store_path",
     "execute_pending_action",
+    "format_chat_message_ko",
+    "get_approval_result",
     "kind_label_ko",
+    "load_approval_results",
     "mask_sensitive_text",
+    "record_approval_result",
     "resolve_action_kind",
+    "save_approval_results",
     "to_json_safe",
+    "update_approval_result",
 ]

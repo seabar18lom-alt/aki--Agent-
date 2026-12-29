@@ -1,4 +1,19 @@
-"""aki-agent v1.15.4 — 🧠 멀티스텝 12라운드·루프 방지·실행 단계 요약.
+r"""aki-agent v1.16.0 — 🔍 정밀 점검 일괄 수정 (승인 결과 회신·세션 영속화·Desktop 경로·저장공간 즉답·모바일 UX).
+
+v1.16.0 (2026-12-30, 하연님 승인 "🚀 v1.16.0 일괄 수정 출발"):
+1) 묶음 A — 승인 후 결과 회신 파이프라인: 승인 대기 payload에 origin(채널·원문·음성 여부) 기록(`tool_registry.invoke`),
+   `ApprovalRunner`가 종료 코드로 성공/실패를 판정(`rc!=0 → ok=False, error_code=nonzero_exit`), stdout/stderr 발췌(최대 4KB)와
+   한 줄 요약(`chat_message`)을 최근 결과 인박스(`data/approval_results.json`, 원자 저장·최근 20건)에 보관, `/api/chat`이
+   `approval_required`·`approval_id` 반환, `/api/approvals/decide`가 `success`·`chat_message`·`output_excerpt`·`audio_url`·`origin`
+   반환 + `GET /api/approvals/result/<action_id>` 추가, 폰 웹이 승인 즉시 홈 채팅 버블·음성·결과 카드로 회신.
+2) 묶음 B — 24시간 세션 토큰 디스크 영속화: `data/remote_sessions.json`에 sha256 해시+만료 epoch만 저장(평문 토큰 금지),
+   PC 앱 업데이트·재시작·`remote.enable` 재기동 후에도 폰 세션이 유지됩니다(1회용 PIN은 기존처럼 메모리 전용).
+3) 묶음 C — 경로·읽기 전용: `list_directory` 허용 루트를 tools.file_roots/홈으로 통일(구버전 ["workspace"]는 홈 추가),
+   승인 없는 폴더 생성 도구 `file.mkdir`, `shell.exec` PowerShell cmdlet 자동 감지 + `~/Desktop`·`$HOME` 홈 경로 자동 치환,
+   `system.stats` 디스크 포함·저장공간/네트워크/프로세스/배터리 즉답(MAX_INSTANT_CHARS 96), 중국어·일본어·영어 응답 1회 한국어 재요청 가드.
+4) 묶음 D — 모바일 UX: TTS 발음 정규화(`normalize_ko_tts_text` — CPU→씨피유, GB→기가바이트, RTX 3060→알티엑스 삼공육공),
+   연결 끊김/401 표시·상단바 고정, 전송 중 중복 방지, 캡처 라이트박스·핀치 줌·KST 시각, Android 토큰 동기화·채팅 로그 유지·플로팅 칩 안전 여백.
+5) 버전 1.16.0 · `CHANGELOG_v1.16.0.md` · `tests/test_v1160_audit_fixes.py`.
 
 v1.15.4 (2026-12-30, 하연님 승인 "좋아 진행해줘"):
 1) 최대 tool-call 라운드 `max_tool_rounds` 기본값 4 → 12 (`aki_agent/tool_loop.py` DEFAULT_MAX_TOOL_ROUNDS=12,
@@ -388,4 +403,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.15.4"
+__version__ = "1.16.0"

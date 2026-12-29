@@ -6,6 +6,10 @@ const state = {
   activeTab: "home",
   status: null,
   approvals: [],
+  approvalResults: {},
+  deciding: new Set(),
+  sending: false,
+  lastApprovalId: "",
   lastAudioObjectUrl: null,
   lastCaptureObjectUrl: null,
   deferredInstallPrompt: null,
@@ -13,6 +17,31 @@ const state = {
   listening: false,
   pollTimer: null,
 };
+
+// Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩(⟳/⚙)과 겹치지 않도록 아래 여백을 늘린다.
+if (/AkiRemoteAndroid/i.test(navigator.userAgent || "")) {
+  document.documentElement.classList.add("apk");
+}
+
+function formatKstTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return new Intl.DateTimeFormat("ko-KR", {
+      timeZone: "Asia/Seoul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
 
 function esc(s) {
   return String(s ?? "")
@@ -56,8 +85,18 @@ async function apiFetch(path, opts = {}) {
   }
   if (res.status === 401 && !opts.skipAuth) {
     setConnBadge("인증 실패", "err");
-    $("authCard")?.classList.remove("hidden");
-    throw new Error(data?.error || "인증 토큰이 올바르지 않습니다 (401).");
+    const card = $("authCard");
+    if (card) {
+      card.classList.remove("hidden");
+      try {
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch {
+        card.scrollIntoView();
+      }
+    }
+    const err = new Error(data?.error || "인증 토큰이 올바르지 않습니다 (401).");
+    err.status = 401;
+    throw err;
   }
   if (!res.ok) {
     const err = new Error(data?.error || `HTTP ${res.status}`);
@@ -208,10 +247,13 @@ function renderApprovalsList(items) {
   }
   host.innerHTML = state.approvals
     .map((item) => {
-      const id = esc(item.id || item.action_id || "");
+      const rawId = String(item.id || item.action_id || "");
+      const id = esc(rawId);
       const kind = esc(item.kind_label || item.kind || item.action_type || "작업 승인");
       const summary = esc(item.summary || item.reason || "세부 설명 없음");
       const detail = esc(item.detail || item.command || item.target || "");
+      const busy = state.deciding.has(rawId);
+      const dis = busy ? " disabled" : "";
       const high =
         String(item.risk || "").toLowerCase() === "high" ||
         String(item.kind || "").startsWith("shell.") ||
@@ -225,8 +267,8 @@ function renderApprovalsList(items) {
         `<div class="approval-summary">${summary}</div>` +
         (detail ? `<div class="approval-detail">${detail}</div>` : "") +
         `<div class="approval-actions">` +
-        `<button class="btn-approve" type="button" data-decide="approve" data-id="${id}">✅ 허용</button>` +
-        `<button class="btn-reject" type="button" data-decide="reject" data-id="${id}">❌ 거부</button>` +
+        `<button class="btn-approve" type="button" data-decide="approve" data-id="${id}"${dis}>${busy ? "처리 중…" : "✅ 허용"}</button>` +
+        `<button class="btn-reject" type="button" data-decide="reject" data-id="${id}"${dis}>❌ 거부</button>` +
         `</div>` +
         `</article>`
       );
@@ -238,6 +280,61 @@ function renderApprovalsList(items) {
   });
 }
 
+function renderApprovalResults() {
+  const host = $("approvalResults");
+  if (!host) return;
+  const cards = Object.values(state.approvalResults || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  if (!cards.length) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = cards
+    .map((c) => {
+      const cls = c.blocked ? "blocked" : c.ok ? "ok" : "warn";
+      const icon = c.blocked ? "⛔" : c.ok ? "✅" : "⚠️";
+      const out = c.output_excerpt ? String(c.output_excerpt) : "";
+      return (
+        `<article class="approval-result-card ${cls}" data-action-id="${esc(c.action_id)}">` +
+        `<div class="approval-top">` +
+        `<span class="approval-kind">${icon} ${esc(c.kind_label || "작업")}</span>` +
+        `<span class="approval-id">${esc(c.action_id)}</span>` +
+        `</div>` +
+        `<div class="approval-summary">${esc(c.chat_message || "")}</div>` +
+        (out
+          ? `<details class="bubble-detail"><summary>출력 보기</summary><pre class="bubble-pre">${esc(out)}</pre>` +
+            `<button class="copy-btn" type="button" data-copy="${esc(c.action_id)}">출력 복사</button></details>`
+          : "") +
+        `</article>`
+      );
+    })
+    .join("");
+  host.querySelectorAll("button[data-copy]").forEach((btn) => {
+    btn.onclick = () => {
+      const c = state.approvalResults[btn.dataset.copy];
+      copyText(c?.output_excerpt || "");
+      btn.textContent = "복사됨";
+      setTimeout(() => (btn.textContent = "출력 복사"), 1500);
+    };
+  });
+}
+
+function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(String(text || "")).catch(() => {});
+      return;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = String(text || "");
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch {}
+}
+
 async function fetchStatus() {
   if (!state.token) {
     setConnBadge("인증 필요", "");
@@ -247,6 +344,9 @@ async function fetchStatus() {
     const data = await apiFetch("/api/status");
     renderStatus(data);
   } catch (err) {
+    if (err && err.status !== 401) {
+      setConnBadge("연결 끊김", "err");
+    }
     if ($("statusBox")) $("statusBox").textContent = `연결 오류: ${err.message}`;
   }
 }
@@ -261,32 +361,67 @@ async function fetchApprovals() {
   }
 }
 
+function handleApprovalResult(actionId, decision, res) {
+  const ok = Boolean(res.success);
+  const blocked = Boolean(res.blocked);
+  const text = res.chat_message || res.result_text || res.error || "처리 완료되었습니다.";
+  const kindLabel = res.kind_label || res.kind || "작업";
+  const meta = `승인 결과 · ${kindLabel} · ${actionId}`;
+  appendBubble("aki", text, meta, res.output_excerpt || "");
+  state.approvalResults[actionId] = {
+    action_id: actionId,
+    kind_label: kindLabel,
+    decision,
+    ok,
+    blocked,
+    chat_message: text,
+    output_excerpt: res.output_excerpt || res.result_text || "",
+    ts: Date.now(),
+  };
+  renderApprovalResults();
+  if (res.audio_url) {
+    playAuthenticatedAudio(res.audio_url);
+  }
+}
+
 async function decideApproval(actionId, decision, btnEl) {
   if (!actionId || !state.token) return;
+  if (state.deciding.has(actionId)) return;
+  state.deciding.add(actionId);
   if (btnEl) btnEl.disabled = true;
+  renderApprovalsList(state.approvals);
   if ($("approvalFeedback")) {
     $("approvalFeedback").textContent = `${decision === "approve" ? "허용" : "거부"} 처리 중...`;
   }
+  let outcome = null;
   try {
     const res = await apiFetch("/api/approvals/decide", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action_id: actionId, decision }),
     });
+    outcome = res;
     if ($("approvalFeedback")) {
-      $("approvalFeedback").textContent = res.result_text || res.message || "처리 완료되었습니다.";
+      $("approvalFeedback").textContent = res.chat_message || res.result_text || res.message || "처리 완료되었습니다.";
     }
   } catch (err) {
-    const blocked = err.status === 403 || Boolean(err.payload?.blocked);
+    const payload = err.payload || {};
+    const blocked = err.status === 403 || Boolean(payload.blocked);
+    if (payload.action_id || payload.chat_message || payload.result_text || blocked) {
+      outcome = { ...payload, ok: false, success: false, blocked };
+    }
     if ($("approvalFeedback")) {
       $("approvalFeedback").textContent = blocked
-        ? `⛔ 안전 차단됨: ${err.message}`
+        ? `⛔ 안전 차단됨: ${payload.chat_message || err.message}`
         : `처리 실패: ${err.message}`;
     }
-  } finally {
-    await fetchApprovals();
-    await fetchStatus();
   }
+  if (outcome) {
+    handleApprovalResult(actionId, decision, outcome);
+  }
+  state.deciding.delete(actionId);
+  await fetchApprovals();
+  await fetchStatus();
 }
 
 async function switchModel(tier) {
@@ -386,7 +521,7 @@ async function captureScreen() {
     $("captureFrame")?.classList.add("loaded");
     const dim = res.width && res.height ? `${res.width}×${res.height}` : "캡처 완료";
     if ($("captureMeta")) {
-      $("captureMeta").textContent = `${dim} · ${res.source || "screen"} · ${res.captured_at || ""}`;
+      $("captureMeta").textContent = `${dim} · ${res.source || "screen"} · ${formatKstTime(res.captured_at) || res.captured_at || ""}`;
     }
   } catch (err) {
     if ($("captureMeta")) $("captureMeta").textContent = `캡처 실패: ${err.message}`;
@@ -395,12 +530,46 @@ async function captureScreen() {
   }
 }
 
-function appendBubble(role, text, meta = "") {
+function openLightbox(src) {
+  const lb = $("lightbox");
+  const img = $("lightboxImg");
+  if (!lb || !img || !src) return;
+  img.src = src;
+  lb.classList.remove("hidden");
+}
+
+function closeLightbox() {
+  $("lightbox")?.classList.add("hidden");
+}
+
+function appendBubble(role, text, meta = "", detail = "") {
   const box = $("chatLog");
   if (!box) return;
   const div = document.createElement("div");
   div.className = `bubble ${role}`;
   div.innerHTML = `<div class="bubble-text">${esc(text).replace(/\n/g, "<br>")}</div>`;
+  if (detail) {
+    const details = document.createElement("details");
+    details.className = "bubble-detail";
+    const summary = document.createElement("summary");
+    summary.textContent = "출력 보기 (접기/펼치기)";
+    const pre = document.createElement("pre");
+    pre.className = "bubble-pre";
+    pre.textContent = String(detail);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "copy-btn";
+    copyBtn.textContent = "출력 복사";
+    copyBtn.onclick = () => {
+      copyText(detail);
+      copyBtn.textContent = "복사됨";
+      setTimeout(() => (copyBtn.textContent = "출력 복사"), 1500);
+    };
+    details.appendChild(summary);
+    details.appendChild(pre);
+    details.appendChild(copyBtn);
+    div.appendChild(details);
+  }
   if (meta) {
     const m = document.createElement("div");
     m.className = "meta";
@@ -431,6 +600,7 @@ async function playAuthenticatedAudio(audioUrl) {
 }
 
 async function sendChat() {
+  if (state.sending) return;
   const input = $("chatInput");
   const msg = (input?.value || "").trim();
   if (!msg) return;
@@ -439,6 +609,7 @@ async function sendChat() {
     if ($("chatStatus")) $("chatStatus").textContent = "먼저 상단에서 토큰 또는 PIN으로 연결하세요.";
     return;
   }
+  state.sending = true;
   input.value = "";
   appendBubble("user", msg);
   if ($("sendChatBtn")) $("sendChatBtn").disabled = true;
@@ -451,13 +622,27 @@ async function sendChat() {
     });
     const meta = [res.provider, res.model, res.voice_status].filter(Boolean).join(" · ");
     appendBubble("aki", res.reply || "(응답 없음)", meta);
-    if ($("chatStatus")) $("chatStatus").textContent = res.audio_url ? "음성 응답 수신 완료" : "응답 완료";
+    if (res.approval_required) {
+      state.lastApprovalId = res.approval_id || "";
+      if ($("chatStatus")) {
+        $("chatStatus").textContent = `승인이 필요해요 — 🛡️ 승인 대기 탭에서 허용해 주세요${res.approval_id ? ` (승인 번호: ${res.approval_id})` : ""}`;
+      }
+      $("approvalBannerBtn")?.classList.add("attention");
+      $("tabApprovalsBtn")?.classList.add("attention");
+      fetchApprovals();
+      fetchStatus();
+    } else {
+      $("approvalBannerBtn")?.classList.remove("attention");
+      $("tabApprovalsBtn")?.classList.remove("attention");
+      if ($("chatStatus")) $("chatStatus").textContent = res.audio_url ? "음성 응답 수신 완료" : "응답 완료";
+    }
     if (res.audio_url) {
       await playAuthenticatedAudio(res.audio_url);
     }
   } catch (err) {
     if ($("chatStatus")) $("chatStatus").textContent = `전송 오류: ${err.message}`;
   } finally {
+    state.sending = false;
     if ($("sendChatBtn")) $("sendChatBtn").disabled = false;
   }
 }
@@ -557,6 +742,15 @@ function bindEvents() {
   $("btnDiscordToggle").onclick = toggleDiscord;
   $("btnEmergencyStop").onclick = triggerEmergencyStop;
   $("btnCapture").onclick = captureScreen;
+  $("captureImg")?.addEventListener("click", () => openLightbox(state.lastCaptureObjectUrl || $("captureImg")?.src));
+  $("lightbox")?.addEventListener("click", closeLightbox);
+  $("lightboxClose")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeLightbox();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeLightbox();
+  });
 
   $("voiceMicBtn").onclick = toggleVoiceMic;
   $("sendChatBtn").onclick = sendChat;

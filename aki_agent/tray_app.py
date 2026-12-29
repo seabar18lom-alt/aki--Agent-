@@ -38,8 +38,9 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent.appearance_bridge import AppearanceBridge
@@ -1164,8 +1165,27 @@ class TrayController:
         if not isinstance(res, dict):
             res = {"ok": False, "error": "올바르지 않은 승인 결과"}
         self.last_approval_outcome = dict(res)
+        self._record_approval_memory(res)
         self._notify_approval_outcome(res)
         return res
+
+    def _record_approval_memory(self, res: dict[str, Any]) -> None:
+        """v1.16.0: 승인 결과(성공·실패·거부·차단)를 대화 기억(LocalMemory)에 한 줄로 남긴다."""
+        try:
+            action_id = str(res.get("action_id") or "").strip()
+            if not action_id:
+                return
+            summary = str(res.get("chat_message") or res.get("result_text") or res.get("error") or "").strip()
+            if not summary:
+                return
+            memory = LocalMemory(
+                memory_dir=self.cfg.memory_dir,
+                max_history=int(self.cfg.brain.get("max_history_messages", 20)),
+                auto_summarize_after=int(self.cfg.brain.get("auto_summarize_after", 16)),
+            )
+            memory.append("assistant", f"[승인 결과] {summary}")
+        except Exception as exc:  # noqa: BLE001 - 기억 기록 실패가 승인 처리를 막지 않는다
+            logger.warning("[승인] 결과 기억 기록 실패: %s", exc)
 
     def _notify_approval_outcome(self, res: dict[str, Any]) -> None:
         """v1.10.0: 승인 결과를 트레이 알림 훅 + 선택적 AppearanceBridge 짧은 신호로 보여 준다."""
@@ -1546,10 +1566,22 @@ class TrayController:
 
     def _remote_chat(self, text: str, speak: bool) -> dict[str, Any]:
         brain = self._brain_factory(self.cfg)
+        # v1.16.0: 승인 대기 항목에 요청 출처(origin)를 기록해 승인 후 결과를 홈 채팅·음성으로 회신한다.
+        origin = {"channel": "remote_chat", "user_text": text, "want_speak": bool(speak)}
         try:
+            reply = brain.chat(text, origin=origin)
+        except TypeError:
             reply = brain.chat(text)
         except BrainError as exc:
-            return {"reply": f"[안내] {exc}", "provider": "error", "model": "", "voice_status": "응답 실패", "audio_file": ""}
+            return {
+                "reply": f"[안내] {exc}",
+                "provider": "error",
+                "model": "",
+                "voice_status": "응답 실패",
+                "audio_file": "",
+                "approval_required": False,
+                "approval_id": "",
+            }
         audio_file = ""
         voice_status = "음성 미요청"
         if speak and bool(self.cfg.voice.get("enabled", True)):
@@ -1570,7 +1602,82 @@ class TrayController:
             "model": reply.model,
             "voice_status": voice_status,
             "audio_file": audio_file,
+            # v1.16.0: 승인 대기가 생겼다는 사실을 응답으로 바로 전달(배지·안내 강조용)
+            "approval_required": bool(getattr(reply, "approval_required", False)),
+            "approval_id": str(getattr(reply, "approval_id", "") or ""),
         }
+
+    def _approval_result_audio(self, text: str) -> str:
+        """v1.16.0: 승인 결과 한 줄 요약을 TTS 파일로 생성(재생은 폰/PC 몫)하고 경로를 돌려준다."""
+        if not bool(self.cfg.voice.get("enabled", True)):
+            return ""
+        try:
+            self.ensure_server_for_speech()
+            voice = self._voice_factory(self.cfg)
+            res = voice.speak(str(text or ""), play=False)
+            if res.output_path and Path(res.output_path).exists():
+                self.last_audio_path = Path(res.output_path)
+                return str(res.output_path)
+        except Exception as exc:  # noqa: BLE001 - 승인 결과 음성 실패는 텍스트 회신으로 충분
+            logger.warning("[승인] 결과 음성 생성 실패: %s", exc)
+        return ""
+
+    def _remote_capture_screen(self) -> dict[str, Any]:
+        """v1.16.0: 폰 리모컨 캡처 핸들러 — Skydive(짧은 타임아웃 8초) → PySide6 QScreen 폴백."""
+        shot_dir = self._resolved_screenshot_dir()
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        sk_error = ""
+        try:
+            from aki_agent.skydive import SkydiveClient, SkydiveConfig
+
+            sk_raw = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
+            sk_cfg_data = dict(sk_raw) if isinstance(sk_raw, Mapping) else {}
+            sk_cfg_data["screenshot_dir"] = str(shot_dir)
+            sk_cfg_data["timeout_sec"] = min(float(sk_cfg_data.get("timeout_sec", 8.0) or 8.0), 8.0)
+            client = SkydiveClient(SkydiveConfig(**sk_cfg_data), base_dir=self.base_dir)
+            frame = client.screenshot(monitor=1)
+            fpath = Path(frame.image_path).resolve()
+            if fpath.is_file() and fpath.stat().st_size > 0:
+                return {
+                    "ok": True,
+                    "path": str(fpath),
+                    "filename": fpath.name,
+                    "width": int(getattr(frame, "width", 0) or 0),
+                    "height": int(getattr(frame, "height", 0) or 0),
+                    "source": "skydive",
+                    "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                }
+            sk_error = "Skydive가 빈 화면 파일을 반환했어요"
+        except Exception as exc:  # noqa: BLE001
+            sk_error = f"{type(exc).__name__}: {exc}"
+        # PySide6 QScreen 폴백(가능한 환경에서만)
+        try:
+            from PySide6.QtGui import QGuiApplication  # type: ignore
+
+            app = QGuiApplication.instance()
+            screen = app.primaryScreen() if app is not None else None
+            if screen is None:
+                raise RuntimeError("Qt 화면 객체 없음")
+            pix = screen.grabWindow(0)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")[:19]
+            out_path = (shot_dir / f"remote_capture_{stamp}.png").resolve()
+            if not pix.save(str(out_path), "PNG"):
+                raise RuntimeError("QScreen 저장 실패")
+            return {
+                "ok": True,
+                "path": str(out_path),
+                "filename": out_path.name,
+                "width": int(pix.width()),
+                "height": int(pix.height()),
+                "source": "qt_qscreen",
+                "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        except Exception as exc:  # noqa: BLE001 - 실패 사유를 그대로 돌려준다
+            return {
+                "ok": False,
+                "error_code": "capture_unavailable",
+                "error": f"현재 화면을 캡처하지 못했어요 — Skydive {sk_error[:160]} / QScreen {type(exc).__name__}: {exc}"[:300],
+            }
 
     def _remote_update_restart_handler(self, message: str) -> None:
         """v0.9.1: 원격 agent.update가 임시 업데이터를 띄운 뒤 트레이 앱을 조용히 종료하도록 알린다."""
@@ -1595,6 +1702,8 @@ class TrayController:
             chat_handler=self._remote_chat,
             approval_list_provider=self.list_pending_approvals,
             approval_decider=self.decide_approval,
+            approval_audio_handler=self._approval_result_audio,
+            capture_handler=self._remote_capture_screen,
             model_provider=self.current_ollama_model,
             model_switcher=self._remote_model_switch,
             discord_status_provider=self.discord_proxy_status,
@@ -2210,8 +2319,13 @@ class TrayController:
 
     def send_chat(self, text: str, speak: bool | None = None) -> tuple[str, str]:
         brain = self._brain_factory(self.cfg)
+        # v1.16.0: PC 호출어 대화도 origin을 남겨 승인 후 같은 결과 회신을 받는다.
+        origin = {"channel": "pc_chat", "user_text": text, "want_speak": bool(speak) if speak is not None else True}
         try:
-            reply = brain.chat(text)
+            try:
+                reply = brain.chat(text, origin=origin)
+            except TypeError:
+                reply = brain.chat(text)
         except BrainError as exc:
             return f"[안내] {exc}", "응답 실패"
         except Exception as exc:

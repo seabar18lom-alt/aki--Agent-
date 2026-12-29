@@ -1,4 +1,4 @@
-"""aki-agent v1.15.4 테스트 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
+"""aki-agent v1.16.0 테스트 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
 
 검증 범위:
 1. 정적 PWA 자산(`/`, `/manifest.json`, `/manifest.webmanifest`, `/sw.js`, `/aki-avatar.png`, `/styles.css`, `/app.js`)
@@ -405,7 +405,7 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
                 r_st = requests.get(f"{base}/api/status", headers=auth, timeout=5)
                 self.assertEqual(r_st.status_code, 200)
                 st = r_st.json()
-                self.assertEqual(st["version"], "1.15.4")
+                self.assertEqual(st["version"], "1.16.0")
                 self.assertEqual(st["aki_state"]["base"], "working")
                 self.assertEqual(st["aki_state"]["label"], "작업")
                 self.assertAlmostEqual(st["stats"]["cpu_percent"], 34.5)
@@ -545,15 +545,15 @@ class TestV1150TrayHudVoiceOnlyAndContract(unittest.TestCase):
         self.assertIn("TAILSCALE_GUIDE_KO", tray_src)
 
         # 버전 · 예시 설정 · README · CHANGELOG · 스펙 계약
-        self.assertEqual(aki_agent.__version__, "1.15.4")
+        self.assertEqual(aki_agent.__version__, "1.16.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.15.4")
+        self.assertEqual(example["version"], "1.16.0")
         self.assertEqual(example["remote_api"]["host"], "127.0.0.1")
         self.assertFalse(example["remote_api"]["allow_lan"])
         self.assertEqual(example["remote_api"]["pairing_pin_env"], "AKI_REMOTE_PIN")
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.4", readme)
+        self.assertIn("# aki-agent v1.16.0", readme)
         self.assertIn("나전칠기", readme)
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.15.0.md").is_file())
 

@@ -1,4 +1,4 @@
-"""aki-agent v1.15.4 테스트 — 🧠 멀티스텝 12라운드 · 반복 루프 방지 · 실행 단계 요약 · 특수 폴더/한국어 프롬프트.
+"""aki-agent v1.16.0 테스트 — 🧠 멀티스텝 12라운드 · 반복 루프 방지 · 실행 단계 요약 · 특수 폴더/한국어 프롬프트.
 
 1. 버전/문서/예시 설정/README/PWA 계약(1.15.4)
 2. `max_tool_rounds` 기본값 12 · 클램프 1..20 · 예전 설정 4 → 12 마이그레이션
@@ -145,32 +145,32 @@ class TestV1154Contract(unittest.TestCase):
     def test_version_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.4")
+        self.assertEqual(aki_agent.__version__, "1.16.0")
         example = _example()
-        self.assertEqual(example["version"], "1.15.4")
+        self.assertEqual(example["version"], "1.16.0")
         self.assertEqual(example["brain"]["tool_loop"]["max_tool_rounds"], 12)
 
-        changelog = PKG_ROOT / "CHANGELOG_v1.15.4.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.16.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
-        for token in ("max_tool_rounds", "12", "loop_detected", "format_progress_summary_ko", "Desktop"):
+        for token in ("approval_results.json", "nonzero_exit", "remote_sessions.json", "file.mkdir", "normalize_ko_tts_text", "Desktop"):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.4", readme)
-        self.assertIn("v1.15.4 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.15.4.md", readme)
+        self.assertIn("# aki-agent v1.16.0", readme)
+        self.assertIn("v1.16.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.16.0.md", readme)
         for token in ("max_tool_rounds", "기본 12", "loop_detected", "format_progress_summary_ko"):
             self.assertIn(token, readme, token)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.15.4", index)
-        self.assertIn(">v1.15.4<", index)
+        self.assertIn("aki-agent v1.16.0", index)
+        self.assertIn(">v1.16.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.15.4", manifest["description"])
+            self.assertIn("v1.16.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("aki-remote-najeon-v1154", sw)
+        self.assertIn("aki-remote-najeon-v1160", sw)
 
     def test_default_limit_and_clamp(self) -> None:
         from aki_agent.tool_loop import (
@@ -260,7 +260,7 @@ class TestV1154ConfigMigration(unittest.TestCase):
             )
             update_remote_api_config(base_dir=root, enabled=True, host="127.0.0.1", port=8765)
             saved = json.loads((root / "config" / "agent.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["version"], "1.15.4")
+            self.assertEqual(saved["version"], "1.16.0")
             self.assertEqual(saved["brain"]["tool_loop"]["max_tool_rounds"], 12)
 
     def test_brain_default_rounds_without_config_value(self) -> None:

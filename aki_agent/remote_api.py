@@ -22,12 +22,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -52,6 +54,11 @@ DEFAULT_TOKEN_ENV = "AKI_REMOTE_TOKEN"
 DEFAULT_PAIRING_PIN_ENV = "AKI_REMOTE_PIN"
 MAX_REQUEST_BODY_BYTES = 256 * 1024
 SESSION_TOKEN_TTL_SEC = 24 * 3600
+# v1.16.0: 24시간 세션 토큰을 디스크(data/remote_sessions.json)에 sha256 해시 + 만료시각으로 영속화
+SESSION_STORE_FILENAME = "remote_sessions.json"
+SESSION_STORE_VERSION = 1
+MAX_SESSION_TOKENS = 32
+_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 PAIR_MAX_FAILURES = 5
 PAIR_WINDOW_SEC = 60.0
 #: v1.15.2: 5분 1회용 페어링 PIN
@@ -512,9 +519,11 @@ class RemoteAPIServer:
         discord_toggler: Callable[[bool], dict[str, Any]] | None = None,
         emergency_stop_handler: Callable[[str], dict[str, Any]] | None = None,
         capture_handler: Callable[[], dict[str, Any]] | None = None,
+        approval_audio_handler: Callable[[str], Any] | None = None,
         token: str | None = None,
         pairing_pin: str | None = None,
         one_time_pin_consumed_callback: Callable[[], Any] | None = None,
+        session_store_path: Path | str | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -557,8 +566,15 @@ class RemoteAPIServer:
         self._discord_toggler = discord_toggler
         self._emergency_stop_handler = emergency_stop_handler
         self._capture_handler = capture_handler
+        self._approval_audio_handler = approval_audio_handler
+        # v1.16.0: 세션 저장소 경로(테스트 격리용 `session_store_path` 인자 지원)
+        if session_store_path is not None and str(session_store_path).strip():
+            self.session_store_path = Path(session_store_path).resolve()
+        else:
+            self.session_store_path = (self.base_dir / "data" / SESSION_STORE_FILENAME).resolve()
 
         self._session_lock = threading.Lock()
+        # 메모리에는 "토큰의 sha256 해시 → monotonic 만료시각"만 둔다(평문 토큰 미보관)
         self._session_tokens: dict[str, float] = {}
         self._pair_failures: dict[str, list[float]] = {}
         # v1.15.2: 5분 1회용 PIN 슬롯 — 메모리에만 보관(디스크·로그·설정 저장 안 함)
@@ -570,6 +586,8 @@ class RemoteAPIServer:
 
         self._httpd: _ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # v1.16.0: 이전 프로세스(업데이트·재시작·remote.enable 재기동)에서 저장한 세션을 복원한다.
+        self._load_sessions()
 
     def _configured_token(self) -> str:
         """v1.15.3: `remote.enable`이 저장한 설정 토큰(`remote_api.token`) — 비어 있으면 빈 문자열."""
@@ -602,12 +620,114 @@ class RemoteAPIServer:
             return str(self._explicit_pairing_pin).strip()
         return os.environ.get(self.pairing_pin_env, "").strip()
 
+    @staticmethod
+    def _hash_session_token(token: str) -> str:
+        """세션 토큰의 sha256 hex — 평문 토큰은 메모리 저장소에도 남기지 않는다."""
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+    def _load_sessions(self) -> None:
+        """v1.16.0: 디스크 세션 저장소(해시+만료 epoch)를 읽어 만료분을 빼고 메모리로 복원한다."""
+        path = self.session_store_path
+        loaded = 0
+        changed = False
+        try:
+            if not path.is_file():
+                return
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - 손상된 저장소는 무시하고 새로 시작(메모리 동작 유지)
+            logger.warning("[RemoteAPI] 세션 저장소 읽기 실패(무시): %s", exc)
+            return
+        items = data.get("sessions") if isinstance(data, Mapping) else None
+        if not isinstance(items, list):
+            return
+        now_epoch = time.time()
+        mono_now = time.monotonic()
+        with self._session_lock:
+            for it in items:
+                if not isinstance(it, Mapping):
+                    changed = True
+                    continue
+                sid = str(it.get("id") or "").strip().lower()
+                try:
+                    exp_raw = float(it.get("expires_at"))
+                except (TypeError, ValueError):
+                    changed = True
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}", sid):
+                    changed = True
+                    continue
+                remaining = exp_raw - now_epoch
+                if remaining <= 0:
+                    changed = True
+                    continue
+                # 최대 개수 상한: 만료가 늦은 것부터 유지
+                if len(self._session_tokens) >= MAX_SESSION_TOKENS:
+                    changed = True
+                    break
+                self._session_tokens[sid] = mono_now + remaining
+                loaded += 1
+            self._prune_sessions_locked()
+            if changed:
+                self._save_sessions_locked()
+        if loaded:
+            logger.info("[RemoteAPI] 디스크에서 세션 %d건 복원", loaded)
+
+    def _save_sessions_locked(self) -> bool:
+        """호출자가 self._session_lock을 잡은 상태에서 세션 저장소를 원자적으로 저장한다(실패해도 예외 없음)."""
+        path = self.session_store_path
+        now_epoch = time.time()
+        mono_now = time.monotonic()
+        sessions: list[dict[str, Any]] = []
+        for sid, exp_mono in sorted(self._session_tokens.items(), key=lambda kv: kv[1], reverse=True):
+            remaining = exp_mono - mono_now
+            if remaining <= 0:
+                continue
+            sessions.append(
+                {
+                    "id": sid,
+                    "expires_at": round(now_epoch + remaining, 3),
+                }
+            )
+            if len(sessions) >= MAX_SESSION_TOKENS:
+                break
+        payload = {"version": SESSION_STORE_VERSION, "sessions": sessions}
+        tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{threading.get_ident()}")
+        last_err: Exception | None = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001 - 작성 실패가 메모리 세션을 막지 않는다
+            logger.warning("[RemoteAPI] 세션 저장소 폴더 생성 실패: %s", exc)
+            return False
+        for attempt in range(4):
+            try:
+                tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(str(tmp), str(path))
+                return True
+            except PermissionError as exc:  # Windows 파일 잠김 재시도
+                last_err = exc
+                time.sleep(0.05 * (attempt + 1))
+            except Exception as exc:  # noqa: BLE001 - 쓰기 실패는 로그만 남기고 메모리 동작 유지
+                last_err = exc
+                break
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning("[RemoteAPI] 세션 저장소 쓰기 실패(메모리 세션은 유지): %s", last_err)
+        return False
+
     def issue_session_token(self) -> str:
         tok = secrets.token_urlsafe(32)
-        expires = time.monotonic() + SESSION_TOKEN_TTL_SEC
+        sid = self._hash_session_token(tok)
         with self._session_lock:
-            self._prune_sessions_locked()
-            self._session_tokens[tok] = expires
+            removed = self._prune_sessions_locked()
+            # 최대 개수 상한 — 가장 먼저 만료될 세션부터 정리
+            while len(self._session_tokens) >= MAX_SESSION_TOKENS:
+                oldest = min(self._session_tokens.items(), key=lambda kv: kv[1])[0]
+                self._session_tokens.pop(oldest, None)
+            self._session_tokens[sid] = time.monotonic() + SESSION_TOKEN_TTL_SEC
+            self._save_sessions_locked()
         return tok
 
     # --- v1.15.2: 5분 1회용 6자리 PIN(메모리 전용) ---------------------------
@@ -691,11 +811,13 @@ class RemoteAPIServer:
             self._one_time_pin_expires = 0.0
             self._one_time_pin_ttl = 0.0
 
-    def _prune_sessions_locked(self) -> None:
+    def _prune_sessions_locked(self) -> bool:
+        """만료된 세션을 메모리에서 정리한다(하나라도 지우면 True). 저장소 갱신은 호출자가 한다."""
         now = time.monotonic()
         expired = [k for k, exp in self._session_tokens.items() if exp <= now]
         for k in expired:
             self._session_tokens.pop(k, None)
+        return bool(expired)
 
     def _verify_token(self, provided: str) -> bool:
         if not provided:
@@ -703,10 +825,13 @@ class RemoteAPIServer:
         for primary in self._primary_tokens():
             if primary and _constant_time_token_ok(provided, primary):
                 return True
+        provided_hash = self._hash_session_token(provided)
         with self._session_lock:
-            self._prune_sessions_locked()
-            for valid_tok in list(self._session_tokens.keys()):
-                if _constant_time_token_ok(provided, valid_tok):
+            removed = self._prune_sessions_locked()
+            if removed:
+                self._save_sessions_locked()
+            for valid_hash in list(self._session_tokens.keys()):
+                if hmac.compare_digest(provided_hash, valid_hash):
                     return True
         return False
 
@@ -788,6 +913,104 @@ class RemoteAPIServer:
                 "error": f"승인 처리 중 오류: {exc}",
             }
         return dict(res) if isinstance(res, dict) else {"ok": False, "error": "올바르지 않은 승인 응답"}
+
+    # --- v1.16.0: 승인 결과 회신 파이프라인 -----------------------------
+    def _approval_result_store(self) -> Path:
+        from aki_agent.approval_runner import approval_result_store_path
+
+        return approval_result_store_path(self.base_dir)
+
+    def _approval_audio_url(self, text: str) -> str:
+        """v1.16.0: 승인 결과 요약을 TTS로 합성(가능 시)해 재생용 `/api/audio/<name>` 경로를 돌려준다."""
+        if not callable(self._approval_audio_handler) or not str(text or "").strip():
+            return ""
+        try:
+            produced = self._approval_audio_handler(str(text))
+            if not produced:
+                return ""
+            p = Path(str(produced))
+            if p.is_file() and p.suffix.lower() in _ALLOWED_AUDIO_EXTS:
+                return f"/api/audio/{p.name}"
+        except Exception as exc:  # noqa: BLE001 - 음성 생성 실패가 승인 결과를 막지 않는다
+            logger.warning("[RemoteAPI] 승인 결과 음성 생성 실패: %s", exc)
+        return ""
+
+    def _finalize_approval_response(self, action_id: str, decision: str, res: Mapping[str, Any]) -> dict[str, Any]:
+        """v1.16.0: `/api/approvals/decide` 응답에 success·chat_message·output_excerpt·audio_url·origin을 채우고
+        결과 인박스(data/approval_results.json)에 저장한다."""
+        from aki_agent.approval_runner import (
+            format_chat_message_ko,
+            mask_sensitive_text,
+            record_approval_result,
+            update_approval_result,
+        )
+
+        out = dict(res if isinstance(res, Mapping) else {})
+        ok = bool(out.get("ok"))
+        executed = bool(out.get("executed"))
+        success = out.get("success")
+        if success is None:
+            success = ok and executed and not bool(out.get("blocked"))
+        out["ok"] = ok
+        out["success"] = bool(success)
+        out.setdefault("executed", executed)
+        out.setdefault("blocked", False)
+        out.setdefault("error_code", "")
+        origin = out.get("origin") if isinstance(out.get("origin"), Mapping) else {}
+        out["origin"] = dict(origin)
+        chat_message = str(out.get("chat_message") or "").strip() or format_chat_message_ko(out)
+        out["chat_message"] = mask_sensitive_text(chat_message, 260)
+        excerpt = str(out.get("output_excerpt") or "").strip()
+        if not excerpt:
+            pieces: list[str] = []
+            sd = str(out.get("stdout_excerpt") or "").strip()
+            se = str(out.get("stderr_excerpt") or "").strip()
+            if sd:
+                pieces.append(sd)
+            if se and se not in sd:
+                pieces.append(se)
+            excerpt = "\n".join(pieces) or str(out.get("result_text") or out.get("error") or "")
+        out["output_excerpt"] = excerpt[:1200]
+        audio_url = str(out.get("audio_url") or "").strip()
+        if not audio_url:
+            audio_url = self._approval_audio_url(out["chat_message"])
+        out["audio_url"] = audio_url
+        # 결과 인박스 저장(러너가 이미 기록했으면 같은 action_id를 업서트로 갱신)
+        try:
+            store = self._approval_result_store()
+            fields = {
+                "kind": str(out.get("kind") or ""),
+                "kind_label": str(out.get("kind_label") or ""),
+                "decision": str(out.get("decision") or decision),
+                "status": str(out.get("status") or ""),
+                "ok": ok,
+                "success": bool(success),
+                "executed": executed,
+                "blocked": bool(out.get("blocked")),
+                "error_code": str(out.get("error_code") or ""),
+                "error": str(out.get("error") or ""),
+                "result_text": str(out.get("result_text") or ""),
+                "chat_message": out["chat_message"],
+                "output_excerpt": out["output_excerpt"],
+                "stdout_excerpt": str(out.get("stdout_excerpt") or ""),
+                "stderr_excerpt": str(out.get("stderr_excerpt") or ""),
+                "origin": dict(origin),
+                "audio_url": audio_url,
+                "ts": int(time.time()),
+            }
+            if not update_approval_result(store, action_id, **fields):
+                record_approval_result(store, {"action_id": action_id, **fields})
+        except Exception as exc:  # noqa: BLE001 - 저장 실패가 응답을 막지 않는다
+            logger.warning("[RemoteAPI] 승인 결과 인박스 저장 실패: %s", exc)
+        return out
+
+    def _get_approval_result(self, action_id: str) -> dict[str, Any] | None:
+        from aki_agent.approval_runner import get_approval_result
+
+        aid = str(action_id or "").strip()
+        if not _ACTION_ID_RE.match(aid):
+            return None
+        return get_approval_result(self._approval_result_store(), aid)
 
     def _collect_stats(self, extra: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(extra.get("stats"), Mapping):
@@ -892,6 +1115,7 @@ class RemoteAPIServer:
     def _default_capture_screen(self) -> dict[str, Any]:
         """Skydive 우선 → Pillow ImageGrab 폴백으로 현재 화면 1장을 안전하게 캡처한다."""
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        sk_error = ""
         # 1) Skydive 클라이언트 시도
         try:
             from aki_agent.skydive import SkydiveClient, SkydiveConfig
@@ -911,8 +1135,10 @@ class RemoteAPIServer:
                     "source": "skydive",
                     "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 }
-        except Exception as exc:
-            logger.debug("[RemoteAPI] Skydive 캡처 폴백: %s", exc)
+            sk_error = "Skydive가 빈 화면 파일을 반환했어요"
+        except Exception as exc:  # noqa: BLE001 - 실패 사유를 아래 오류 메시지에 포함한다(삼키지 않음)
+            sk_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("[RemoteAPI] Skydive 캡처 실패 → Pillow 폴백 시도: %s", sk_error)
 
         # 2) Pillow ImageGrab 폴백 (Windows / macOS)
         try:
@@ -934,10 +1160,14 @@ class RemoteAPIServer:
                 "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
         except Exception as exc:
+            reasons: list[str] = []
+            if sk_error:
+                reasons.append(f"Skydive {sk_error[:180]}")
+            reasons.append(f"Pillow {type(exc).__name__}: {exc}"[:180])
             return {
                 "ok": False,
                 "error_code": "capture_unavailable",
-                "error": f"현재 화면을 캡처하지 못했어요(Skydive/화면 캡처 미연결): {exc}",
+                "error": "현재 화면을 캡처하지 못했어요 — " + " / ".join(reasons),
             }
 
     def _run_capture(self) -> dict[str, Any]:
@@ -1215,6 +1445,26 @@ class RemoteAPIServer:
                     self._send_json(HTTPStatus.OK, {"ok": True, "count": len(items), "items": items})
                     return
 
+                if path.startswith("/api/approvals/result/"):
+                    if not self._require_auth():
+                        return
+                    aid = unquote(path[len("/api/approvals/result/"):]).strip()
+                    if not _ACTION_ID_RE.match(aid):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error_code": "invalid_action_id", "error": "승인 번호(action_id) 형식이 올바르지 않습니다."},
+                        )
+                        return
+                    rec = api_server._get_approval_result(aid)
+                    if rec is None:
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"ok": False, "error_code": "not_found", "error": "저장된 승인 결과가 없습니다."},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, {"ok": True, **rec})
+                    return
+
                 if path == "/api/jobs":
                     if not self._require_auth():
                         return
@@ -1348,6 +1598,9 @@ class RemoteAPIServer:
                             "model": str(out.get("model") or ""),
                             "voice_status": str(out.get("voice_status") or ""),
                             "audio_url": audio_url,
+                            # v1.16.0: 승인 대기가 생긴 경우 폰이 바로 배지·안내를 갱신할 수 있게 전달
+                            "approval_required": bool(out.get("approval_required")),
+                            "approval_id": str(out.get("approval_id") or ""),
                         },
                     )
                     return
@@ -1366,6 +1619,7 @@ class RemoteAPIServer:
                         )
                         return
                     res = api_server._decide_approval(action_id, decision)
+                    res = api_server._finalize_approval_response(action_id, decision, res)
                     if bool(res.get("blocked")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, **res})
                         return
@@ -1559,6 +1813,13 @@ class RemoteAPIServer:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._thread = None
+        # v1.16.0: 종료 시 최신 세션을 디스크에 확실히 반영한다(재시작 후 24시간 세션 유지).
+        try:
+            with self._session_lock:
+                self._prune_sessions_locked()
+                self._save_sessions_locked()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[RemoteAPI] 종료 시 세션 저장 실패: %s", exc)
 
     def __enter__(self) -> RemoteAPIServer:
         self.start()

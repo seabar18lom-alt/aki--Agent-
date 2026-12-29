@@ -72,6 +72,53 @@ def _clamp_output(value: Any, default: int = DEFAULT_MAX_OUTPUT_CHARS) -> int:
     return max(256, min(HARD_MAX_OUTPUT_CHARS, num))
 
 
+# v1.16.0: Windows cmd.exe에서 통하지 않는 리눅스식 홈 경로(~/Desktop, ~\Desktop, $HOME, %USERPROFILE%)를
+# 실제 사용자 홈 절대경로로 자동 치환한다(qwen이 `dir ~/Desktop`을 보내 실패하던 문제).
+_HOME_TOKEN_RE = re.compile(
+    r"(?<![\w%~])(?:\$HOME|%USERPROFILE%|~)(?P<rest>(?:[\\/][^\s\"';&|<>]*)?)(?![\w])",
+    re.IGNORECASE,
+)
+
+
+def rewrite_home_paths(command: Any, home: str | Path | None = None) -> str:
+    r"""명령 안의 `~/`, `~\`, `$HOME`, `%USERPROFILE%` 홈 경로 표기를 실제 홈 절대경로로 바꾼다."""
+    text = str(command if command is not None else "")
+    if not text:
+        return text
+    home_text = str(home if home is not None else Path.home()).strip()
+    if not home_text:
+        return text
+    if "\\" in home_text and "/" not in home_text:
+        sep = "\\"
+    elif "/" in home_text:
+        sep = "/"
+    else:
+        sep = "\\" if os.name == "nt" else "/"
+    base = home_text.rstrip("/\\")
+
+    def _repl(m: re.Match[str]) -> str:
+        rest = (m.group("rest") or "").strip()
+        if not rest:
+            return base
+        return base + sep + rest.lstrip("/\\")
+
+    return _HOME_TOKEN_RE.sub(_repl, text)
+
+
+def powershell_encoded_command_args(command: str) -> list[str]:
+    """PowerShell -EncodedCommand(base64 UTF-16LE) 인자 목록을 만든다."""
+    encoded = base64.b64encode(str(command or "").encode("utf-16-le")).decode("ascii")
+    return [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        encoded,
+    ]
+
+
 # --------------------------------------------------------------------------- 환경변수 시크릿 제거
 
 _SECRET_ENV_NAME_RE = re.compile(
@@ -243,7 +290,7 @@ _READ_SPECS: dict[str, str] = {
     "gci": "list",
     "pwd": "noargs",
     "hostname": "noargs",
-    "ipconfig": "noargs",
+    "ipconfig": "ipconfig",
     "ifconfig": "noargs",
     "systeminfo": "noargs",
     "echo": "free",
@@ -252,6 +299,15 @@ _READ_SPECS: dict[str, str] = {
     "nvidia-smi": "free",
     "get-process": "ps_info",
     "get-service": "ps_info",
+    # v1.16.0: 안전한 읽기 전용 조회 명령 추가(파이프 금지 유지)
+    "get-psdrive": "ps_info",
+    "get-volume": "ps_info",
+    "get-netipaddress": "ps_info",
+    "get-netipconfiguration": "ps_info",
+    "get-ciminstance": "ps_info",
+    "get-date": "ps_info",
+    "fsutil": "fsutil",
+    "netsh": "netsh_wlan",
     "get-content": "read_file_ps",
     "gc": "read_file_ps",
     "type": "read_file_cmd",
@@ -264,8 +320,88 @@ _READ_SPECS: dict[str, str] = {
 }
 
 _POWERSHELL_FIRST_TOKENS: frozenset[str] = frozenset(
-    {"get-process", "get-service", "get-childitem", "gci", "get-content", "gc"}
+    {
+        "get-process",
+        "get-service",
+        "get-childitem",
+        "gci",
+        "get-content",
+        "gc",
+        "get-psdrive",
+        "get-volume",
+        "get-netipaddress",
+        "get-netipconfiguration",
+        "get-ciminstance",
+        "get-date",
+    }
 )
+
+# v1.16.0: shell.exec에서 cmd.exe가 아니라 PowerShell로 자동 실행할 cmdlet 첫 토큰
+_POWERSHELL_EXEC_FIRST_TOKENS: frozenset[str] = frozenset(
+    {
+        *_POWERSHELL_FIRST_TOKENS,
+        "new-item",
+        "ni",
+        "remove-item",
+        "ri",
+        "get-item",
+        "gi",
+        "set-content",
+        "sc",
+        "add-content",
+        "ac",
+        "out-file",
+        "copy-item",
+        "cpi",
+        "move-item",
+        "mi",
+        "rename-item",
+        "rni",
+        "test-path",
+        "resolve-path",
+        "join-path",
+        "split-path",
+        "select-object",
+        "where-object",
+        "sort-object",
+        "format-table",
+        "format-list",
+        "convertto-json",
+        "get-location",
+        "set-location",
+        "push-location",
+        "pop-location",
+        "get-filehash",
+        "get-computerinfo",
+        "get-acl",
+        "start-process",
+        "stop-process",
+        "get-wmiobject",
+        "gwmi",
+        "measure-object",
+        "group-object",
+    }
+)
+
+
+def looks_like_powershell_command(command: Any) -> bool:
+    """`shell.exec` 명령의 첫 토큰이 PowerShell cmdlet이면 True(cmd.exe 대신 PowerShell로 실행)."""
+    text = str(command or "").strip()
+    if not text:
+        return False
+    try:
+        tokens = shlex.split(text, posix=False)
+    except ValueError:
+        tokens = text.split()
+    cleaned = [str(t or "").strip().strip('"').strip("'") for t in tokens if str(t or "").strip()]
+    if not cleaned:
+        return False
+    idx = 0
+    while idx < len(cleaned) and cleaned[idx] in ("&", "."):
+        idx += 1
+    if idx >= len(cleaned):
+        return False
+    return _norm_first_token(cleaned[idx]) in _POWERSHELL_EXEC_FIRST_TOKENS
 
 _READ_FILE_PS_FLAGS: frozenset[str] = frozenset(
     {"-path", "-literalpath", "-totalcount", "-head", "-first", "-tail", "-encoding", "-raw", "-lines"}
@@ -277,7 +413,8 @@ _GIT_READ_SUBS: frozenset[str] = frozenset({"status", "log", "diff", "show", "re
 _GIT_BRANCH_FLAGS: frozenset[str] = frozenset({"-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current"})
 
 _READ_HELP = (
-    "조회 전용 허용 명령(ls·dir·Get-ChildItem·Get-Process·Get-Service·Get-Content·whoami·ipconfig·"
+    "조회 전용 허용 명령(ls·dir·Get-ChildItem·Get-Process·Get-Service·Get-Content·Get-PSDrive·Get-Volume·"
+    "Get-NetIPAddress·fsutil volume diskfree·netsh wlan show interfaces·whoami·ipconfig·ipconfig /all·"
     "systeminfo·tasklist·nvidia-smi·ollama list|ps·python --version·git status|log·echo)만 shell.read로 "
     "실행할 수 있어요"
 )
@@ -353,6 +490,8 @@ class ShellExecutor:
             raise ShellBlockedError("경로가 비어 있어요.")
         if _CTRL_RE.search(raw):
             raise ShellBlockedError("경로에 허용되지 않는 제어 문자가 있어요.")
+        # v1.16.0: ~/Desktop 같은 표기도 실제 홈 절대경로로 치환해 검증·실행한다.
+        raw = rewrite_home_paths(raw)
         raw_parts = [p for p in re.split(r"[\\/]+", raw) if p not in ("", ".")]
         if any(p == ".." for p in raw_parts):
             raise ShellBlockedError(f"상위 폴더(..)로 빠져나가는 경로는 차단됩니다: {raw}")
@@ -403,6 +542,8 @@ class ShellExecutor:
             raise ShellBlockedError(f"명령이 너무 길어요(최대 {MAX_COMMAND_CHARS}자).")
         if _CTRL_RE.search(text):
             raise ShellBlockedError("명령에 줄바꿈·제어 문자가 들어 있어 차단했습니다.")
+        # v1.16.0: `dir ~/Desktop`·`$HOME`·`%USERPROFILE%` → 실제 홈 절대경로로 자동 치환(주입 검사 전에!).
+        text = rewrite_home_paths(text)
         bad = _INJECTION_CHAR_RE.search(text)
         if bad:
             raise ShellBlockedError(
@@ -428,6 +569,26 @@ class ShellExecutor:
             if args:
                 raise ShellBlockedError(f"'{first}' 명령은 인자 없이만 허용됩니다.")
             return [tokens[0]] + args
+
+        if kind == "ipconfig":
+            low = [a.casefold() for a in args]
+            if not args or low in (["/all"], ["-all"], ["/?"]):
+                return [tokens[0]] + args
+            raise ShellBlockedError("ipconfig는 인자 없이 또는 /all 옵션만 shell.read로 허용됩니다.")
+
+        if kind == "fsutil":
+            low = [a.casefold() for a in args]
+            if len(args) == 3 and low[0] == "volume" and low[1] == "diskfree" and re.fullmatch(r"[a-z]:\\?", low[2]):
+                return [tokens[0]] + args
+            if low == ["volume", "list"]:
+                return [tokens[0]] + args
+            raise ShellBlockedError("fsutil은 'volume diskfree <드라이브:' 또는 'volume list'만 shell.read로 허용됩니다.")
+
+        if kind == "netsh_wlan":
+            low = [a.casefold() for a in args]
+            if len(low) >= 3 and low[0] == "wlan" and low[1] == "show" and low[2] == "interfaces":
+                return [tokens[0]] + args
+            raise ShellBlockedError("netsh는 'wlan show interfaces' 조회만 shell.read로 허용됩니다.")
 
         if kind == "free":
             return [tokens[0]] + args
@@ -564,7 +725,11 @@ class ShellExecutor:
         raise ShellBlockedError(f"'{first}' 명령은 허용 목록에 없어 차단했습니다.")
 
     def validate_exec_command(self, command: Any) -> str:
-        """`shell.exec` 명령의 기본 형식·재앙급 명령 여부를 검사한다(승인 후에도 재검사)."""
+        """`shell.exec` 명령의 기본 형식·재앙급 명령 여부를 검사한다(승인 후에도 재검사).
+
+        v1.16.0: `~/Desktop`·`~\\Desktop`·`$HOME`·`%USERPROFILE%` 표기는 실제 홈 절대경로로 자동 치환한
+        명령을 돌려한다(치환 전·후 모두 재앙급 명령 검사를 거친다).
+        """
         if isinstance(command, (list, tuple)):
             command = " ".join(str(c) for c in command)
         text = str(command or "").strip()
@@ -579,7 +744,12 @@ class ShellExecutor:
         bad = detect_catastrophic(text)
         if bad:
             raise ShellBlockedError(f"재앙급 명령({bad})은 승인으로도 실행할 수 없어 차단했습니다: {text[:120]}")
-        return text
+        rewritten = rewrite_home_paths(text)
+        if rewritten != text:
+            bad2 = detect_catastrophic(rewritten)
+            if bad2:
+                raise ShellBlockedError(f"재앙급 명령({bad2})은 승인으로도 실행할 수 없어 차단했습니다: {text[:120]}")
+        return rewritten
 
     # ------------------------------------------------------------------ 실행
 
@@ -592,21 +762,12 @@ class ShellExecutor:
                 cmdline = subprocess.list2cmdline(argv)
                 if first in _POWERSHELL_FIRST_TOKENS:
                     # PowerShell은 -EncodedCommand(base64 UTF-16LE)로 넘겨 따옴표 문제를 없앤다.
-                    encoded = base64.b64encode(cmdline.encode("utf-16-le")).decode("ascii")
-                    return (
-                        [
-                            "powershell.exe",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-EncodedCommand",
-                            encoded,
-                        ],
-                        flags,
-                    )
+                    return (powershell_encoded_command_args(cmdline), flags)
                 # cmd.exe /s /c "명령" — /s가 바깥따옴표 한 쌍을 벗겨 내부 명령을 그대로 실행한다.
                 return (f'"{comspec}" /d /s /c "{cmdline}"', flags)
+            # v1.16.0: shell.exec도 PowerShell cmdlet(New-Item·Get-ChildItem 등)이면 PowerShell로 실행한다.
+            if kind == "exec" and looks_like_powershell_command(raw_command):
+                return (powershell_encoded_command_args(raw_command), flags)
             return (f'"{comspec}" /d /s /c "{raw_command}"', flags)
         if kind == "read":
             return (argv, 0)
@@ -762,6 +923,8 @@ _SHELL_READ_PARAMETERS: dict[str, Any] = {
             "type": "string",
             "description": (
                 "조회 전용 허용 명령 한 줄. 예: 'ls', 'dir', 'Get-ChildItem', 'Get-Process', 'Get-Service', "
+                "'Get-PSDrive -PSProvider FileSystem', 'Get-Volume', 'fsutil volume diskfree C:', "
+                "'Get-NetIPAddress', 'ipconfig /all', 'netsh wlan show interfaces', "
                 "'whoami', 'ipconfig', 'systeminfo', 'tasklist', 'nvidia-smi', 'ollama list', "
                 "'python --version', 'git status', 'git log --oneline -10', 'echo 안녕'"
             ),
@@ -773,7 +936,7 @@ _SHELL_READ_PARAMETERS: dict[str, Any] = {
 _SHELL_EXEC_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "command": {"type": "string", "description": "실행할 CMD/PowerShell 명령 한 줄(사용자 승인 후에만 실행)"},
+        "command": {"type": "string", "description": "실행할 CMD/PowerShell 명령 한 줄(사용자 승인 후에만 실행). 절대경로를 쓰고, PowerShell cmdlet(New-Item·Get-ChildItem 등)은 자동으로 PowerShell로 실행됩니다."},
         "timeout_s": {"type": "number", "description": "실행 제한 시간(초, 기본 15, 최대 60)"},
     },
     "required": ["command"],
@@ -790,9 +953,11 @@ def register_shell_tools(
     registry.register(
         name=SHELL_READ_TOOL_NAME,
         description=(
-            "허용된 조회 전용 명령(ls·dir·Get-ChildItem·Get-Process·Get-Service·Get-Content·whoami·ipconfig·"
+            "허용된 조회 전용 명령(ls·dir·Get-ChildItem·Get-Process·Get-Service·Get-Content·Get-PSDrive·Get-Volume·"
+            "Get-NetIPAddress·fsutil volume diskfree·netsh wlan show interfaces·whoami·ipconfig(/all)·"
             "systeminfo·tasklist·nvidia-smi·ollama list·python --version·git status/log·echo)을 안전하게 "
-            "실행해 출력을 읽습니다(읽기 전용). 파이프·체이닝·리다이렉션과 허용 목록 밖 명령은 차단합니다."
+            "실행해 출력을 읽습니다(읽기 전용). 파이프·체이닝·리다이렉션과 허용 목록 밖 명령은 차단합니다. "
+            "`~/Desktop` 같은 홈 표기는 실제 홈 절대경로로 자동 치환됩니다."
         ),
         risk_level=RISK_READ_ONLY,
         handler=executor.handle_read,
@@ -805,8 +970,10 @@ def register_shell_tools(
         name=SHELL_EXEC_TOOL_NAME,
         description=(
             "일반 CMD/PowerShell 명령을 실행합니다(고위험). 반드시 사용자 승인 후에만 실행되며 자동 실행하지 않습니다. "
-            "format·diskpart·del /s·rmdir /s·Remove-Item -Recurse -Force·reg delete·cipher /w 같은 재앙급 명령은 "
-            "승인으로도 차단됩니다. 출력은 16KB 상한으로 잘립니다."
+            "PowerShell cmdlet(New-Item·Get-ChildItem·Remove-Item 등)은 자동으로 PowerShell로 실행되고, "
+            "`~/Desktop`·`$HOME` 같은 홈 표기는 실제 홈 절대경로로 치환됩니다. 호출마다 새 프로세스라 `cd`는 "
+            "지속되지 않으니 절대경로를 쓰세요. format·diskpart·del /s·rmdir /s·Remove-Item -Recurse -Force·"
+            "reg delete·cipher /w 같은 재앙급 명령은 승인으로도 차단됩니다. 출력은 16KB 상한으로 잘립니다."
         ),
         risk_level=RISK_HIGH_RISK,
         requires_approval=True,
@@ -827,6 +994,9 @@ __all__ = [
     "ShellExecutor",
     "detect_catastrophic",
     "execute_approved_shell",
+    "looks_like_powershell_command",
+    "powershell_encoded_command_args",
     "register_shell_tools",
+    "rewrite_home_paths",
     "scrubbed_env",
 ]

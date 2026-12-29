@@ -18,6 +18,7 @@ import ctypes
 import io
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -328,6 +329,284 @@ def format_stats_ko(
     if single:
         return "지금 " + parts[0]
     return "지금 PC 상태는 " + ", ".join(parts) + "예요."
+
+
+def _fmt_gb_ko(value: Any) -> str:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "?GB"
+    if abs(v - round(v)) < 0.05:
+        return f"{v:.0f}GB"
+    return f"{v:.1f}GB"
+
+
+def collect_disk_stats(*, psutil_mod: Any = _AUTO) -> list[dict[str, Any]]:
+    """v1.16.0: 디스크(드라이브)별 전체·사용·남은 저장공간을 읽기 전용으로 수집한다.
+
+    psutil.disk_partitions/disk_usage 우선, 미설치·실패 시 Windows는 ctypes `GetDiskFreeSpaceExW`로
+    고정 드라이브를 순회하고 POSIX는 `shutil.disk_usage('/')`로 폴백한다. 예외는 내지 않는다.
+    """
+    if psutil_mod is _AUTO:
+        try:
+            import psutil as psutil_mod  # type: ignore[no-redef]
+        except Exception:
+            psutil_mod = None
+    disks: list[dict[str, Any]] = []
+    gb = 1024.0 ** 3
+    if psutil_mod is not None:
+        try:
+            for part in psutil_mod.disk_partitions(all=False):
+                device = str(getattr(part, "device", "") or "").strip()
+                fstype = str(getattr(part, "fstype", "") or "").strip()
+                opts = str(getattr(part, "opts", "") or "").lower()
+                if not device or "cdrom" in opts or not fstype:
+                    continue
+                try:
+                    usage = psutil_mod.disk_usage(device)
+                except Exception:
+                    continue
+                total = float(getattr(usage, "total", 0) or 0)
+                if total <= 0:
+                    continue
+                used = float(getattr(usage, "used", 0) or 0)
+                free = float(getattr(usage, "free", 0) or 0)
+                if used <= 0 and free > 0:
+                    used = max(0.0, total - free)
+                if free <= 0 and used > 0:
+                    free = max(0.0, total - used)
+                pct = getattr(usage, "percent", None)
+                try:
+                    pct_f = float(pct) if pct is not None else round(used / total * 100.0, 1)
+                except (TypeError, ValueError):
+                    pct_f = round(used / total * 100.0, 1)
+                disks.append(
+                    {
+                        "drive": device,
+                        "fstype": fstype,
+                        "total_gb": round(total / gb, 1),
+                        "used_gb": round(used / gb, 1),
+                        "free_gb": round(free / gb, 1),
+                        "percent": round(max(0.0, min(100.0, pct_f)), 1),
+                    }
+                )
+                if len(disks) >= 16:
+                    break
+        except Exception:
+            disks = []
+    if disks:
+        return disks
+    # 2) Windows ctypes GetDiskFreeSpaceExW 폴백(C~Z 고정 드라이브만)
+    try:
+        if sys.platform == "win32":
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                kernel32 = windll.kernel32
+                for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                    root = f"{letter}:\\"
+                    try:
+                        if int(kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))) != 3:  # DRIVE_FIXED
+                            continue
+                        free_b = ctypes.c_ulonglong(0)
+                        total_b = ctypes.c_ulonglong(0)
+                        total_free = ctypes.c_ulonglong(0)
+                        ok = kernel32.GetDiskFreeSpaceExW(
+                            ctypes.c_wchar_p(root),
+                            ctypes.byref(free_b),
+                            ctypes.byref(total_b),
+                            ctypes.byref(total_free),
+                        )
+                    except Exception:
+                        continue
+                    if not ok:
+                        continue
+                    total = float(total_b.value)
+                    if total <= 0:
+                        continue
+                    avail = float(free_b.value)
+                    used = max(0.0, total - avail)
+                    disks.append(
+                        {
+                            "drive": root,
+                            "fstype": "",
+                            "total_gb": round(total / gb, 1),
+                            "used_gb": round(used / gb, 1),
+                            "free_gb": round(avail / gb, 1),
+                            "percent": round(max(0.0, min(100.0, used / total * 100.0)), 1),
+                        }
+                    )
+        else:
+            usage = shutil.disk_usage("/")
+            total = float(getattr(usage, "total", 0) or 0)
+            if total > 0:
+                used = float(getattr(usage, "used", 0) or 0)
+                free = float(getattr(usage, "free", 0) or 0)
+                disks.append(
+                    {
+                        "drive": "/",
+                        "fstype": "",
+                        "total_gb": round(total / gb, 1),
+                        "used_gb": round(used / gb, 1),
+                        "free_gb": round(free / gb, 1),
+                        "percent": round(max(0.0, min(100.0, used / total * 100.0)), 1),
+                    }
+                )
+    except Exception:
+        pass
+    return disks
+
+
+def format_disk_stats_ko(disks: Any) -> str:
+    """디스크 목록을 짧은 한국어 문장으로 만든다(예: C: 전체 476GB · 사용 252GB · 남음 224GB (53%))."""
+    items = [d for d in (disks or []) if isinstance(d, Mapping)]
+    if not items:
+        return "저장공간 정보를 읽을 수 없어요."
+    parts: list[str] = []
+    for d in items[:8]:
+        drive = str(d.get("drive") or "?").strip().rstrip("\\/")
+        if not drive:
+            drive = "?"
+        parts.append(
+            f"{drive} 전체 {_fmt_gb_ko(d.get('total_gb'))} · 사용 {_fmt_gb_ko(d.get('used_gb'))} · "
+            f"남음 {_fmt_gb_ko(d.get('free_gb'))} ({float(d.get('percent', 0) or 0):.0f}%)"
+        )
+    return "저장공간: " + " / ".join(parts) + "예요."
+
+
+def collect_network_summary(*, psutil_mod: Any = _AUTO) -> list[dict[str, Any]]:
+    """v1.16.0: 활성 네트워크 인터페이스의 IPv4/Tailscale 주소를 읽기 전용으로 수집한다."""
+    if psutil_mod is _AUTO:
+        try:
+            import psutil as psutil_mod  # type: ignore[no-redef]
+        except Exception:
+            psutil_mod = None
+    entries: list[dict[str, Any]] = []
+    if psutil_mod is not None:
+        try:
+            addrs = psutil_mod.net_if_addrs()
+            try:
+                stats = psutil_mod.net_if_stats()
+            except Exception:
+                stats = {}
+            for name, addr_list in (addrs or {}).items():
+                low = str(name or "").casefold()
+                if low in ("lo", "loopback pseudo-interface 1") or low.startswith("loopback"):
+                    continue
+                st = stats.get(name) if isinstance(stats, Mapping) else None
+                if st is not None and not bool(getattr(st, "isup", True)):
+                    continue
+                ipv4: list[str] = []
+                ts6: list[str] = []
+                for a in addr_list or []:
+                    fam = getattr(a, "family", None)
+                    addr = str(getattr(a, "address", "") or "")
+                    if not addr:
+                        continue
+                    if fam == socket.AF_INET:
+                        if not addr.startswith("127."):
+                            ipv4.append(addr)
+                    elif fam == socket.AF_INET6 and addr.lower().startswith("fd7a:115c:a1e0:"):
+                        ts6.append(addr.split("%", 1)[0])
+                if ipv4 or ts6:
+                    entries.append({"name": str(name), "ipv4": ipv4, "tailscale_ipv6": ts6})
+        except Exception:
+            entries = []
+    if entries:
+        return entries
+    try:
+        host = socket.gethostname()
+        _h, _aliases, ips = socket.gethostbyname_ex(host)
+        v4 = [ip for ip in ips if ip and not ip.startswith("127.")]
+        if v4:
+            entries.append({"name": host, "ipv4": v4, "tailscale_ipv6": []})
+    except Exception:
+        pass
+    return entries
+
+
+def format_network_info_ko(entries: Any) -> str:
+    items = [e for e in (entries or []) if isinstance(e, Mapping)]
+    if not items:
+        return "활성 네트워크 IP를 읽을 수 없어요."
+    parts: list[str] = []
+    for e in items[:8]:
+        ips = [str(ip) for ip in (e.get("ipv4") or [])]
+        ts6 = [str(ip) for ip in (e.get("tailscale_ipv6") or [])]
+        addr = ", ".join(ips + ts6)
+        if addr:
+            parts.append(f"{e.get('name') or '네트워크'}: {addr}")
+    if not parts:
+        return "활성 네트워크 IP를 읽을 수 없어요."
+    return "활성 IP는 " + " · ".join(parts) + "예요."
+
+
+def collect_top_processes(limit: int = 5, *, psutil_mod: Any = _AUTO) -> list[dict[str, Any]]:
+    """v1.16.0: 메모리를 많이 쓰는 실행 중 프로세스 상위 N개를 읽는다(psutil 없으면 빈 목록)."""
+    if psutil_mod is _AUTO:
+        try:
+            import psutil as psutil_mod  # type: ignore[no-redef]
+        except Exception:
+            psutil_mod = None
+    if psutil_mod is None:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        for p in psutil_mod.process_iter(["name", "memory_info"]):
+            try:
+                info = p.info or {}
+                mem = info.get("memory_info")
+                rss = float(getattr(mem, "rss", 0) or 0)
+                name = str(info.get("name") or "").strip()
+                if name and rss > 0:
+                    out.append({"name": name, "memory_mb": round(rss / (1024.0 * 1024.0), 1)})
+            except Exception:
+                continue
+    except Exception:
+        return []
+    out.sort(key=lambda d: d["memory_mb"], reverse=True)
+    return out[: max(1, min(20, int(limit)))]
+
+
+def format_top_processes_ko(items: Any) -> str:
+    rows = [r for r in (items or []) if isinstance(r, Mapping)]
+    if not rows:
+        return "실행 중인 프로세스 목록을 읽을 수 없어요."
+    parts = [f"{r.get('name') or '?'} {float(r.get('memory_mb', 0) or 0):.0f}MB" for r in rows]
+    return f"메모리를 많이 쓰는 프로세스 {len(parts)}개는 " + " · ".join(parts) + "예요."
+
+
+def collect_battery_status(*, psutil_mod: Any = _AUTO) -> dict[str, Any]:
+    """v1.16.0: 배터리 상태(데스크톱은 present=False). 읽기 전용."""
+    if psutil_mod is _AUTO:
+        try:
+            import psutil as psutil_mod  # type: ignore[no-redef]
+        except Exception:
+            psutil_mod = None
+    if psutil_mod is None:
+        return {"present": None}
+    try:
+        batt = psutil_mod.sensors_battery()
+    except Exception:
+        return {"present": None}
+    if batt is None:
+        return {"present": False}
+    try:
+        pct = round(float(getattr(batt, "percent", 0) or 0))
+    except (TypeError, ValueError):
+        pct = 0
+    return {"present": True, "percent": pct, "plugged": bool(getattr(batt, "power_plugged", False))}
+
+
+def format_battery_ko(status: Any) -> str:
+    s = status if isinstance(status, Mapping) else {}
+    present = s.get("present")
+    if present is False:
+        return "이 PC는 데스크톱이라 배터리가 없어요."
+    if present is None:
+        return "배터리 정보를 지금은 읽을 수 없어요."
+    pct = int(s.get("percent", 0) or 0)
+    state = "전원에 연결되어 충전 중" if bool(s.get("plugged")) else "배터리로 사용 중"
+    return f"배터리는 {pct}%이고 {state}이에요."
 
 
 class SystemStatsProvider:

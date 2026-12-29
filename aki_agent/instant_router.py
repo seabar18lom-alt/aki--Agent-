@@ -23,9 +23,21 @@ from aki_agent.ollama_models import (
     needs_vram_warning,
     vram_warning_ko,
 )
-from aki_agent.system_stats import SystemStatsProvider, format_stats_ko
+from aki_agent.system_stats import (
+    SystemStatsProvider,
+    collect_battery_status,
+    collect_disk_stats,
+    collect_network_summary,
+    collect_top_processes,
+    format_battery_ko,
+    format_disk_stats_ko,
+    format_network_info_ko,
+    format_stats_ko,
+    format_top_processes_ko,
+)
 
-MAX_INSTANT_CHARS = 64
+# v1.16.0: 64 → 96자(실기기 저장공간·네트워크 질문 같은 긴 한 문장도 즉답)
+MAX_INSTANT_CHARS = 96
 DEFAULT_MODEL_FALLBACK = "qwen2.5:7b"
 _WEEKDAY_KO = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 
@@ -51,6 +63,8 @@ _DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"오늘\s*(?:이)?\s*(?:무슨\s*요일|몇\s*요일)"),
     re.compile(r"^(?:날짜|요일)\s*(?:뭐야|뭐지|뭐|알려줘|알려)$"),
     re.compile(r"^며칠(?:이야|이지|이에요|인가요|입니까)$"),
+    # v1.16.0: '몇 월 며칠이야' 처럼 '오늘' 없이 묻는 날짜 표현
+    re.compile(r"^(?:지금\s*)?몇\s*월\s*(?:몇\s*일|며칠)(?:이야|이지|이에요|인가요|입니까)?$"),
     re.compile(
         r"(?:today'?s?\s+date|what(?:'s|\s+is)\s+(?:the\s+|today'?s?\s+)?date|what\s+day\s+is\s+(?:it|today)|today'?s?\s+day|current\s+date|what\s+date\s+is\s+it)",
         re.IGNORECASE,
@@ -127,6 +141,48 @@ _STATS_MARKERS = (
     "left",
 )
 
+# v1.16.0: 저장공간·네트워크·프로세스·배터리 즉답 패턴
+_DISK_RE = re.compile(
+    r"저장\s*공간|저장\s*용량|저장소|디스크|드라이브|하드\s*디스크|하드디스크|(?<![a-z])ssd(?![a-z])|(?<![a-z])hdd(?![a-z])|[a-z]:\\",
+    re.IGNORECASE,
+)
+_DISK_QUERY_MARKERS = (
+    "알려",
+    "보여",
+    "확인",
+    "어때",
+    "얼마",
+    "남",
+    "총",
+    "전체",
+    "공간",
+    "용량",
+    "현황",
+    "상태",
+    "쓰",
+    "크기",
+    "부족",
+    "free",
+    "total",
+    "space",
+    "used",
+)
+_NET_RE = re.compile(
+    r"아이피|(?<![a-z])ip(?![a-z])|ip\s*주소|네트워크\s*(?:주소|정보|상태|ip)|와이파이|wi-?fi|무선\s*랜|테일스케일|tailscale",
+    re.IGNORECASE,
+)
+_NET_MARKERS = ("알려", "뭐", "무엇", "주소", "확인", "상태", "어때", "보여", "몇", "있어", "쓰", "연결", "멀이")
+_PROC_RE = re.compile(
+    r"실행\s*중인?\s*(?:프로세스|프로그램)|프로세스\s*(?:목록|알려|뭐|확인|보여|현황)|끌고\s*있는\s*(?:프로세스|프로그램)|top\s*프로세스|메모리\s*많이\s*쓰는",
+    re.IGNORECASE,
+)
+_BATTERY_RE = re.compile(r"배터리|battery", re.IGNORECASE)
+# v1.16.0: GPU/CPU/RAM의 '사용량%'가 아닌 속성 질문(온도·코어 수·모델명 등)은 즉답 보류 → 상세 조회 경로
+_STATS_ATTR_RE = re.compile(
+    r"온도|코어|클럭|모델\s*명|제조사|드라이버|세대|소켓|사양|속도|타입|이름|몇\s*코어|어떤\s*(?:gpu|cpu|ram)|무슨\s*(?:gpu|cpu|ram)",
+    re.IGNORECASE,
+)
+
 _COMPLEX_KO = ("왜", "어떻게", "추천", "비교", "차이", "그리고", "그러면", "그럼 ", "또한", "설명해")
 _COMPLEX_EN_RE = re.compile(
     r"\b(?:why|how\s+(?:do|to|can|does|should)|recommend|compare|explain|and\s+also)\b", re.IGNORECASE
@@ -167,12 +223,20 @@ class InstantRouter:
         model_provider: Callable[[], str] | None = None,
         ollama_lister: Callable[[], tuple[list[Any], str]] | None = None,
         clock: Callable[[], float] | None = None,
+        disk_collector: Callable[[], list[dict[str, Any]]] | None = None,
+        network_collector: Callable[[], list[dict[str, Any]]] | None = None,
+        process_collector: Callable[[], list[dict[str, Any]]] | None = None,
+        battery_collector: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._stats = stats_provider or SystemStatsProvider()
         self._now = now_provider or (lambda: datetime.now().astimezone())
         self._model_provider = model_provider
         self._ollama_lister = ollama_lister
         self._clock = clock or time.perf_counter
+        self._disk_collector = disk_collector or collect_disk_stats
+        self._network_collector = network_collector or collect_network_summary
+        self._process_collector = process_collector or (lambda: collect_top_processes(5))
+        self._battery_collector = battery_collector or collect_battery_status
 
     def _elapsed_ms(self, started: float) -> float:
         try:
@@ -260,9 +324,32 @@ class InstantRouter:
                 text += "\n" + vram_warning_ko(name)
             return InstantAnswer(text=text, intent="model")
 
-        # 4) 시스템 상태(CPU/RAM/GPU/VRAM)
+        # 4) v1.16.0: 저장공간(디스크) 질문 — 승인(shell.exec) 없이 즉답
+        low = norm.lower()
+        if _DISK_RE.search(norm) and any(m in low for m in _DISK_QUERY_MARKERS):
+            disks = self._disk_collector()
+            return InstantAnswer(text=format_disk_stats_ko(disks), intent="disks")
+
+        # 5) v1.16.0: 활성 IP/네트워크 질문
+        if _NET_RE.search(norm) and any(m in low for m in _NET_MARKERS) and not _COMPLEX_EN_RE.search(norm):
+            entries = self._network_collector()
+            return InstantAnswer(text=format_network_info_ko(entries), intent="network")
+
+        # 6) v1.16.0: 실행 중 프로세스 Top 5
+        if _PROC_RE.search(norm):
+            items = self._process_collector()
+            return InstantAnswer(text=format_top_processes_ko(items), intent="processes")
+
+        # 7) v1.16.0: 배터리(데스크톱 안내 포함)
+        if _BATTERY_RE.search(norm) and any(m in low for m in ("알려", "상태", "얼마", "남", "있어", "어때", "확인", "%", "몇")):
+            status = self._battery_collector()
+            return InstantAnswer(text=format_battery_ko(status), intent="battery")
+
+        # 8) 시스템 상태(CPU/RAM/GPU/VRAM 사용량) — 속성 질문(온도·코어 등)은 오라우팅 방지를 위해 보류
         targets = self._detect_stats_targets(norm)
         if targets is not None:
+            if _STATS_ATTR_RE.search(norm):
+                return None
             want_cpu, want_ram, want_gpu = targets
             stats = self._stats.get(include_cpu=want_cpu, include_ram=want_ram, include_gpu=want_gpu)
             text = format_stats_ko(stats, want_cpu=want_cpu, want_ram=want_ram, want_gpu=want_gpu)

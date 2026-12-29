@@ -201,6 +201,46 @@ def _elapsed_ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000.0, 2)
 
 
+# v1.16.0: 승인 대기 항목 payload에 기록하는 요청 출처(origin) — 민감 값 마스킹·길이 제한.
+ORIGIN_USER_TEXT_MAX_CHARS = 200
+VALID_ORIGIN_CHANNELS = frozenset({"remote_chat", "pc_chat", "wake_chat", "tray", "hud", "remote_api", "discord"})
+
+
+def sanitize_origin(origin: Mapping[str, Any] | None) -> dict[str, Any]:
+    """origin 딕셔너리를 저장·회신 가능한 안전한 형태로 정리한다(channel·user_text·want_speak만)."""
+    if not isinstance(origin, Mapping):
+        return {}
+    raw_channel = str(origin.get("channel") or "").strip().lower()
+    channel = raw_channel if raw_channel in VALID_ORIGIN_CHANNELS else (raw_channel[:32] if raw_channel else "")
+    raw_text = origin.get("user_text")
+    text = str(raw_text if raw_text is not None else "")
+    if text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+        # `password=값`처럼 키 이름만 가리고 값이 남는 경우까지 값 부분을 먼저 가린다.
+        text = re.sub(
+            r"(?i)((?:password|passwd|pwd|secret|token|api[_\s-]?key|access[_\s-]?key|비밀번호|비번|토큰|시크릿)\s*(?:is|=|:|은|는|가)?\s*)[^\s,;]+",
+            r"\1[값 가림]",
+            text,
+        )
+        try:
+            from aki_agent.remote_task import redact_sensitive_text
+
+            text = redact_sensitive_text(text)
+        except Exception:  # noqa: BLE001 - 마스킹 불가 시 원문을 내보이지 않는다
+            text = "[민감정보 마스킹 불가]"
+        text = " ".join(text.split())
+        if len(text) > ORIGIN_USER_TEXT_MAX_CHARS:
+            text = text[: ORIGIN_USER_TEXT_MAX_CHARS - 1] + "…"
+    out: dict[str, Any] = {}
+    if channel:
+        out["channel"] = channel
+    if text:
+        out["user_text"] = text
+    if "want_speak" in origin:
+        out["want_speak"] = bool(origin.get("want_speak"))
+    return out
+
+
 def _call_with_timeout(handler: Callable[..., Any], kwargs: dict[str, Any], timeout_s: float) -> Any:
     """데몬 스레드로 핸들러를 실행하고 timeout_s 안에 끝나지 않으면 TimeoutError."""
     box: dict[str, Any] = {}
@@ -383,6 +423,7 @@ class ToolRegistry:
         args: Mapping[str, Any] | None = None,
         *,
         approval_queue: Any | None = None,
+        origin: Mapping[str, Any] | None = None,
     ) -> ToolCallResult:
         """정책을 평가한 뒤 안전한 도구만 실행한다. 승인 필요 시 자동 실행하지 않는다."""
         started = time.perf_counter()
@@ -422,17 +463,18 @@ class ToolRegistry:
             approval_id = ""
             if approval_queue is not None:
                 try:
-                    action = approval_queue.enqueue(
-                        "tool_call",
-                        summary,
-                        {
-                            "tool": tool_name,
-                            "args": kwargs,
-                            "risk_level": decision.risk_level,
-                            "reason": decision.reason,
-                            "matched_rule": decision.matched_rule,
-                        },
-                    )
+                    payload: dict[str, Any] = {
+                        "tool": tool_name,
+                        "args": kwargs,
+                        "risk_level": decision.risk_level,
+                        "reason": decision.reason,
+                        "matched_rule": decision.matched_rule,
+                    }
+                    # v1.16.0: 어느 채팅(폰/PC)에서 요청했는지 origin을 함께 기록 → 승인 후 결과 회신.
+                    clean_origin = sanitize_origin(origin)
+                    if clean_origin:
+                        payload["origin"] = clean_origin
+                    action = approval_queue.enqueue("tool_call", summary, payload)
                     approval_id = str(getattr(action, "action_id", "") or "")
                 except Exception as exc:  # noqa: BLE001 - 승인 큐 실패도 자동 실행으로 이어지면 안 됨
                     logger.warning("[도구] 승인 큐 등록 실패(%s): %s", tool_name, exc)
@@ -567,6 +609,20 @@ class ToolRegistry:
         )
 
 
+def _stats_with_disks(provider: Any) -> Any:
+    """v1.16.0: `system.stats` 출력에 디스크 저장공간(`disks`)을 함께 싣는다(읽기 전용)."""
+    data = provider.get() if callable(getattr(provider, "get", None)) else {}
+    out: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {"value": data}
+    if "disks" not in out:
+        try:
+            from aki_agent.system_stats import collect_disk_stats
+
+            out["disks"] = collect_disk_stats()
+        except Exception:  # noqa: BLE001 - 디스크 수집 실패는 다른 상태를 막지 않는다
+            out["disks"] = []
+    return out
+
+
 def _tool_now(**_: Any) -> dict[str, str]:
     from aki_agent.brain import format_current_datetime_ko
 
@@ -598,19 +654,29 @@ class SafeDirectoryLister:
         base_dir: str | Path,
         *,
         max_entries: int | None = None,
+        tools_cfg: Mapping[str, Any] | None = None,
     ) -> None:
         from aki_agent.file_worker import DEFAULT_ALLOWED_ROOTS, is_sensitive_name
 
         self._is_sensitive_name = is_sensitive_name
         cfg = dict(file_cfg or {}) if isinstance(file_cfg, Mapping) else {}
+        tools_data = dict(tools_cfg or {}) if isinstance(tools_cfg, Mapping) else {}
         self.base_dir = Path(base_dir).resolve()
         self.enabled = bool(cfg.get("enabled", True))
-        raw_roots = cfg.get("allowed_roots") or list(DEFAULT_ALLOWED_ROOTS)
+        # v1.16.0: tools.file_roots가 있으면 file.search/file.read/shell.read와 같은 허용 루트를 쓴다.
+        # 없으면 file_access.allowed_roots, 그것도 없으면 사용자 홈(Path.home())을 기본으로 한다.
+        raw_tools_roots = tools_data.get("file_roots")
+        if isinstance(raw_tools_roots, (str, Path)):
+            raw_tools_roots = [raw_tools_roots]
+        if isinstance(raw_tools_roots, (list, tuple)) and any(str(r or "").strip() for r in raw_tools_roots):
+            raw_roots: Any = list(raw_tools_roots)
+        else:
+            raw_roots = cfg.get("allowed_roots") or [str(Path.home())]
         if isinstance(raw_roots, str):
             raw_roots = [raw_roots]
         roots: list[Path] = []
-        for raw in raw_roots if isinstance(raw_roots, (list, tuple)) else []:
-            s = str(raw or "").strip()
+        raw_list = [str(r or "").strip() for r in raw_roots] if isinstance(raw_roots, (list, tuple)) else []
+        for s in raw_list:
             if not s:
                 continue
             p = Path(os.path.expanduser(s))
@@ -620,6 +686,15 @@ class SafeDirectoryLister:
             if resolved == Path(resolved.anchor):  # 파일시스템/드라이브 루트 전체는 허용하지 않는다
                 continue
             roots.append(resolved)
+        # v1.16.0: 구버전 기본값 ["workspace"] 하나만 설정된 경우 사용자 홈(Desktop/Downloads/Documents 포함)을
+        # 안전하게 함께 허용한다(목록 읽기 전용·민감 파일 숨김 유지). 상대경로는 roots[0]=workspace가 우선이다.
+        if len(raw_list) == 1 and raw_list[0].casefold() == "workspace":
+            try:
+                home = Path(os.path.expanduser(str(Path.home()))).resolve(strict=False)
+            except Exception:  # noqa: BLE001
+                home = None
+            if home is not None and home != Path(home.anchor) and home not in roots:
+                roots.append(home)
         if not roots:
             fallback = (self.base_dir / "workspace").resolve(strict=False)
             if fallback != Path(fallback.anchor):
@@ -763,9 +838,12 @@ def build_default_tool_registry(
     if stats_provider is not None:
         registry.register(
             name="system.stats",
-            description="CPU·RAM·GPU·VRAM 사용량을 읽습니다(읽기 전용, 시스템 변경 없음).",
+            description=(
+                "CPU·RAM·GPU·VRAM 사용량과 디스크 저장공간(disks: 드라이브별 전체·사용·남은 용량)을 "
+                "읽습니다(읽기 전용, 시스템 변경 없음)."
+            ),
             risk_level=RISK_READ_ONLY,
-            handler=lambda **_: stats_provider.get(),
+            handler=lambda **_: _stats_with_disks(stats_provider),
             timeout_s=6.0,
         )
     if ollama_lister is not None:
@@ -793,8 +871,9 @@ def build_default_tool_registry(
         registry.register(
             name="list_directory",
             description=(
-                "허용된 폴더(workspace 등) 안의 파일·폴더 이름 목록을 읽기 전용으로 보여줍니다. "
-                "민감 파일·폴더와 경로 탈출(..)은 차단하며 파일 내용은 읽지 않습니다."
+                "허용된 폴더(작업공간·사용자 홈 등) 안의 파일·폴더 이름 목록을 읽기 전용으로 보여줍니다. "
+                "민감 파일·폴더와 경로 탈출(..)은 차단하며 파일 내용은 읽지 않습니다. "
+                "바탕화면·다운로드·문서는 반드시 절대 경로(예: 사용자 홈 아래 Desktop)를 넘기세요."
             ),
             risk_level=RISK_READ_ONLY,
             handler=lambda path="", **_: directory_lister(path),
@@ -804,7 +883,7 @@ def build_default_tool_registry(
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "허용된 폴더 기준 상대 경로. 비우면 기본 폴더(workspace) 목록.",
+                        "description": "허용된 폴더 기준 상대 경로 또는 허용 폴더 안 절대 경로(예: 사용자 홈 Desktop 절대경로). 비우면 기본 폴더 목록.",
                     }
                 },
                 "required": [],
@@ -833,7 +912,7 @@ def build_default_tool_registry_from_config(
     if directory_lister is None and base_dir is not None:
         try:
             file_cfg = data.get("file_access") if isinstance(data.get("file_access"), Mapping) else {}
-            directory_lister = SafeDirectoryLister(file_cfg, base_dir).list
+            directory_lister = SafeDirectoryLister(file_cfg, base_dir, tools_cfg=tools_cfg).list
         except Exception:  # noqa: BLE001 - 목록 도구 생성 실패가 기본 도구를 막지 않는다
             directory_lister = None
     return build_default_tool_registry(

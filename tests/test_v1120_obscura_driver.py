@@ -120,9 +120,9 @@ class TestV1120Contract(unittest.TestCase):
     def test_version_example_changelog_readme_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.4")
+        self.assertEqual(aki_agent.__version__, "1.16.0")
         example = _example()
-        self.assertEqual(example["version"], "1.15.4")
+        self.assertEqual(example["version"], "1.16.0")
         tools = example["tools"]
         self.assertEqual(tools["browser_backend"], "auto")
         self.assertEqual(tools["obscura_path"], "")
@@ -151,7 +151,7 @@ class TestV1120Contract(unittest.TestCase):
             self.assertIn(token, text)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.4", readme)
+        self.assertIn("# aki-agent v1.16.0", readme)
         self.assertIn("v1.12.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.12.0.md", readme)
         for token in ("Obscura", "Apache-2.0", "install-obscura", "browser.status", "v1.2.0"):
@@ -225,7 +225,7 @@ class TestV1120Contract(unittest.TestCase):
                 root = Path(td)
                 _copy_config_tree(root, agent_json={"tools": tools})
                 cfg = load_config(base_dir=root)
-                self.assertEqual(cfg.version, "1.15.4")
+                self.assertEqual(cfg.version, "1.16.0")
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

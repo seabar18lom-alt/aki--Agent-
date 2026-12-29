@@ -1,4 +1,4 @@
-"""aki-agent v1.15.4 테스트 — 🔓 remote.enable (Tailscale IPv4 자동 감지 · 원격 우체통으로 폰 리모컨 켜기).
+"""aki-agent v1.16.0 테스트 — 🔓 remote.enable (Tailscale IPv4 자동 감지 · 원격 우체통으로 폰 리모컨 켜기).
 
 1. 버전/문서/예시 설정/README/PWA/화이트리스트 16개 계약(1.15.4)
 2. Tailscale IPv4(100.64.0.0/10) 감지 — 공인 IP·사설 LAN·IPv6 무시
@@ -46,9 +46,9 @@ class TestV1153Contract(unittest.TestCase):
         import aki_agent
         from aki_agent.job_watcher import ALLOWED_ACTIONS
 
-        self.assertEqual(aki_agent.__version__, "1.15.4")
+        self.assertEqual(aki_agent.__version__, "1.16.0")
         example = _example()
-        self.assertEqual(example["version"], "1.15.4")
+        self.assertEqual(example["version"], "1.16.0")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.15.3.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -67,20 +67,20 @@ class TestV1153Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.4", readme)
-        self.assertIn("v1.15.4 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.16.0", readme)
+        self.assertIn("v1.16.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.15.3.md", readme)
         for token in ("remote.enable", "tailscale_missing", "16개"):
             self.assertIn(token, readme, token)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.15.4", index)
-        self.assertIn(">v1.15.4<", index)
+        self.assertIn("aki-agent v1.16.0", index)
+        self.assertIn(">v1.16.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.15.4", manifest["description"])
+            self.assertIn("v1.16.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("aki-remote-najeon-v1154", sw)
+        self.assertIn("aki-remote-najeon-v1160", sw)
 
         # 원격 우체통 화이트리스트 15 → 16개
         self.assertIn("remote.enable", ALLOWED_ACTIONS)
@@ -158,7 +158,7 @@ class TestV1153ConfigUpdate(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(changes, ensure_ascii=False))
 
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], "1.15.4")
+            self.assertEqual(data["version"], "1.16.0")
             self.assertEqual(data["remote_api"]["enabled"], True)
             self.assertEqual(data["remote_api"]["host"], TS_IP)
             self.assertEqual(data["remote_api"]["port"], 8765)
@@ -511,7 +511,7 @@ class TestV1153TrayRemoteEnableFlow(unittest.TestCase):
                     timeout=5,
                 )
                 self.assertEqual(r.status_code, 200)
-                self.assertEqual(r.json()["version"], "1.15.4")
+                self.assertEqual(r.json()["version"], "1.16.0")
 
                 # 이미 떠 있으면 안전 재기동
                 out2 = ctrl.remote_enable_mailbox_handler()

@@ -24,10 +24,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from aki_agent.tool_registry import RISK_READ_ONLY, ToolRegistry
+from aki_agent.tool_registry import RISK_LOCAL_WRITE, RISK_READ_ONLY, ToolRegistry
 
 FILE_SEARCH_TOOL_NAME = "file.search"
 FILE_READ_TOOL_NAME = "file.read"
+# v1.16.0: 승인 없이 안전하게 폴더를 만드는 로컬 쓰기 도구
+FILE_MKDIR_TOOL_NAME = "file.mkdir"
 
 DEFAULT_MAX_RESULTS = 50
 HARD_MAX_RESULTS = 100
@@ -481,6 +483,77 @@ class SafeFileTools:
             "text": text,
         }
 
+    # ------------------------------------------------------------------ file.mkdir
+
+    def mkdir(self, path: Any = "", **_: Any) -> dict[str, Any]:
+        """허용 루트 안에 새 폴더를 만든다(v1.16.0 · local_write). 이미 있으면 exists=True.
+
+        - `..` 탈출·허용 루트 밖(절대경로·심볼릭 링크 포함)·민감 폴더/파일 이름은 차단한다.
+        - 파일 쓰기·덮어쓰기·삭제는 하지 않고 폴더만 만든다.
+        """
+        if not self.enabled:
+            raise FileToolError("파일 도구가 비활성화되어 있어요.")
+        raw = self._normalize_raw_path(path)
+        if not raw:
+            raise FileToolError("만들 폴더 경로(path)가 비어 있어요.")
+        self._reject_dotdot(raw)
+        p = Path(os.path.expanduser(raw))
+        if p.parts:
+            self._check_sensitive_parts(list(p.parts), check_file=True)
+        candidates = self._resolve_candidates(raw)
+        root_match: Path | None = None
+        rel_match: Path | None = None
+        target: Path | None = None
+        for cand in candidates:
+            resolved = cand.resolve(strict=False)
+            rel_info = self._relative_to_roots(resolved)
+            if rel_info is None:
+                continue
+            root, rel = rel_info
+            if rel.parts:
+                self._check_sensitive_parts(list(rel.parts), check_file=True)
+            root_match, rel_match, target = root, rel, resolved
+            break
+        if target is None or root_match is None or rel_match is None:
+            raise FileToolError(f"허용된 폴더(file_roots) 밖에는 폴더를 만들 수 없어요: {raw}")
+        if target == Path(target.anchor):
+            raise FileToolError("드라이브/파일시스템 루트는 만들 수 없어요.")
+        rel_text = rel_match.as_posix() if rel_match.parts else target.name
+        if target.exists():
+            if target.is_dir():
+                return {
+                    "path": str(target),
+                    "root": str(root_match),
+                    "rel": rel_text,
+                    "created": False,
+                    "exists": True,
+                    "message": f"폴더가 이미 있어요: {target}",
+                }
+            raise FileToolError(f"같은 이름의 파일이 이미 있어서 폴더를 만들 수 없어요: {raw}")
+        try:
+            target.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            if target.is_dir():
+                return {
+                    "path": str(target),
+                    "root": str(root_match),
+                    "rel": rel_text,
+                    "created": False,
+                    "exists": True,
+                    "message": f"폴더가 이미 있어요: {target}",
+                }
+            raise FileToolError(f"같은 이름의 파일이 이미 있어서 폴더를 만들 수 없어요: {raw}")
+        except OSError as exc:
+            raise FileToolError(f"폴더를 만들지 못했어요: {exc}") from exc
+        return {
+            "path": str(target),
+            "root": str(root_match),
+            "rel": rel_text,
+            "created": True,
+            "exists": True,
+            "message": f"폴더를 만들었어요: {target}",
+        }
+
     # ------------------------------------------------------------------ file.search
 
     def _match_content(self, resolved: Path, keyword: str) -> list[dict[str, Any]]:
@@ -697,13 +770,31 @@ _FILE_READ_PARAMETERS: dict[str, Any] = {
 }
 
 
+_FILE_MKDIR_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "description": (
+                "만들 폴더 경로(허용 루트 기준 상대경로 또는 허용 루트 안 절대경로). "
+                "예: 바탕화면에 만들면 사용자 홈 아래 Desktop 절대경로\\게임"
+            )
+        }
+    },
+    "required": ["path"],
+}
+
+
 def register_file_tools(
     registry: ToolRegistry,
     file_tools: SafeFileTools,
     *,
     replace: bool = False,
 ) -> ToolRegistry:
-    """v1.8.0: `file.search`·`file.read`(둘 다 읽기 전용)를 도구 레지스트리에 등록한다."""
+    """v1.8.0: `file.search`·`file.read`(둘 다 읽기 전용)를 도구 레지스트리에 등록한다.
+
+    v1.16.0: `file.mkdir`(local_write, 승인 불필요)도 함께 등록한다.
+    """
     registry.register(
         name=FILE_SEARCH_TOOL_NAME,
         description=(
@@ -730,11 +821,27 @@ def register_file_tools(
         parameters=_FILE_READ_PARAMETERS,
         replace=replace,
     )
+    registry.register(
+        name=FILE_MKDIR_TOOL_NAME,
+        description=(
+            "허용된 폴더(작업공간·사용자 홈) 안에 새 폴더를 만듭니다(로컬 쓰기, 승인 불필요). "
+            "이미 있으면 exists=true로 알려 주며, 기존 파일 내용은 건드리지 않습니다. "
+            "민감한 이름·상위 폴더(..) 탈출·허용 폴더 밖 경로는 차단합니다. "
+            "바탕화면에 폴더를 만들 때는 사용자 홈 아래 Desktop 절대경로(예: C:\\Users\\이름\\Desktop\\게임)를 넘기세요."
+        ),
+        risk_level=RISK_LOCAL_WRITE,
+        handler=file_tools.mkdir,
+        timeout_s=8.0,
+        tags=("file", "mkdir", "folder"),
+        parameters=_FILE_MKDIR_PARAMETERS,
+        replace=replace,
+    )
     return registry
 
 
 __all__ = [
     "BINARY_EXTENSIONS",
+    "FILE_MKDIR_TOOL_NAME",
     "FILE_READ_TOOL_NAME",
     "FILE_SEARCH_TOOL_NAME",
     "FileToolError",

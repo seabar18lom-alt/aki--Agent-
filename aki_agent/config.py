@@ -630,6 +630,51 @@ def _apply_v1154_migrations(
     return [".".join(path)]
 
 
+def _expand_legacy_allowed_roots(data: dict[str, Any]) -> bool:
+    """v1.16.0: 구버전 기본값 `["workspace"]` 하나만 있는 allowed_roots에 사용자 홈을 함께 추가한다."""
+    file_access = data.get("file_access")
+    if not isinstance(file_access, dict):
+        return False
+    roots = file_access.get("allowed_roots")
+    if not (isinstance(roots, list) and [str(r).strip() for r in roots] == ["workspace"]):
+        return False
+    try:
+        home = str(Path.home())
+    except Exception:  # noqa: BLE001
+        return False
+    if not home or home in roots:
+        return False
+    file_access["allowed_roots"] = ["workspace", home]
+    return True
+
+
+def _migrate_v1160_roots_on_save(data: dict[str, Any]) -> None:
+    """저장 직전, 구버전 기본값 allowed_roots=["workspace"]를 ["workspace", 홈]으로 함께 이전한다."""
+    if _parse_version(data.get("version", "0.0.0")) >= (1, 16, 0):
+        return
+    _expand_legacy_allowed_roots(data)
+
+
+def _apply_v1160_migrations(
+    merged: dict[str, Any],
+    user_data: dict[str, Any],
+    example_data: dict[str, Any],
+) -> list[str]:
+    """v1.16.0: `file_access.allowed_roots`가 구버전 기본값 ["workspace"]뿐이면 사용자 홈을 함께 허용한다.
+
+    `list_directory`가 Desktop·Downloads·Documents 같은 실제 홈 폴더 목록을 볼 수 있도록 하는 이동이며,
+    민감 파일·폴더 숨김/차단 규칙은 그대로 유지한다. 사용자가 직접 추가한 루트는 건드리지 않는다.
+    """
+    if _parse_version(user_data.get("version", "0.0.0")) >= (1, 16, 0):
+        return []
+    roots_user = _get_nested(user_data, ("file_access", "allowed_roots"))
+    if not (isinstance(roots_user, list) and [str(r).strip() for r in roots_user] == ["workspace"]):
+        return []
+    if _expand_legacy_allowed_roots(merged):
+        return ["file_access.allowed_roots"]
+    return []
+
+
 def load_config(
     base_dir: str | Path | None = None,
     config_path: str | Path | None = None,
@@ -658,6 +703,7 @@ def load_config(
             _apply_v03_migrations(merged, user_data, base_data)
             + _apply_v04_migrations(merged, user_data, base_data)
             + _apply_v1154_migrations(merged, user_data, base_data)
+            + _apply_v1160_migrations(merged, user_data, base_data)
         )
     else:
         merged = dict(base_data)
@@ -760,6 +806,7 @@ def update_remote_jobs_config(
         changes["skydive_url"] = clean_url
 
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -835,6 +882,7 @@ def update_remote_api_config(
             changes["token_set"] = True
 
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -918,6 +966,7 @@ def update_hud_config(
         changes["avatar_path"] = val_avatar
 
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -966,6 +1015,7 @@ def update_persona_tone(
     target, data, example_data = _edit_json_target(base_dir, config_path)
     data["persona_tone"] = clean
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1029,6 +1079,7 @@ def update_discord_proxy_config(
         dp["sample_rate"] = sr
         changes["sample_rate"] = sr
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1064,6 +1115,7 @@ def update_agent_preferences(
         tools["browser_backend"] = bb
         changes["browser_backend"] = bb
     _migrate_v1154_rounds_on_save(data, example_data)
+    _migrate_v1160_roots_on_save(data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version

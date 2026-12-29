@@ -12,6 +12,7 @@ import asyncio
 import importlib
 import logging
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -34,6 +35,67 @@ class SynthesisResult:
     used_fallback: bool = False
     played: bool = False
     detail: str = ""
+
+
+# v1.16.0: TTS 발음 정규화 — 화면 텍스트는 그대로 두고 음성 합성 입력만 한글 발음으로 바꿔 어색한 영어 읽기를 줄인다.
+_KO_DIGIT_NAMES = {"0": "공", "1": "일", "2": "이", "3": "삼", "4": "사", "5": "오", "6": "육", "7": "칠", "8": "팔", "9": "구"}
+_KO_TTS_WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![A-Za-z])NVIDIA\s+GeForce(?![A-Za-z])", re.IGNORECASE), "엔비디아 지포스"),
+    (re.compile(r"(?<![A-Za-z])NVIDIA(?![A-Za-z])", re.IGNORECASE), "엔비디아"),
+    (re.compile(r"(?<![A-Za-z])GeForce(?![A-Za-z])", re.IGNORECASE), "지포스"),
+    (re.compile(r"(?<![A-Za-z])VRAM(?![A-Za-z])", re.IGNORECASE), "브이램"),
+    (re.compile(r"(?<![A-Za-z])RAM(?![A-Za-z])", re.IGNORECASE), "램"),
+    (re.compile(r"(?<![A-Za-z])CPU(?![A-Za-z])", re.IGNORECASE), "씨피유"),
+    (re.compile(r"(?<![A-Za-z])GPU(?![A-Za-z])", re.IGNORECASE), "지피유"),
+    (re.compile(r"(?<![A-Za-z])SSD(?![A-Za-z])", re.IGNORECASE), "에스에스디"),
+    (re.compile(r"(?<![A-Za-z])HDD(?![A-Za-z])", re.IGNORECASE), "에이치디디"),
+    (re.compile(r"(?<![A-Za-z])URL(?![A-Za-z])", re.IGNORECASE), "유알엘"),
+    (re.compile(r"(?<![A-Za-z])API(?![A-Za-z])", re.IGNORECASE), "에이피아이"),
+    (re.compile(r"(?<![A-Za-z])PIN(?![A-Za-z])", re.IGNORECASE), "핀"),
+    (re.compile(r"(?<![A-Za-z])OK(?![A-Za-z])", re.IGNORECASE), "오케이"),
+    (re.compile(r"(?<![A-Za-z])IP(?![A-Za-z])", re.IGNORECASE), "아이피"),
+    (re.compile(r"(?<![A-Za-z])Wi-?Fi(?![A-Za-z])", re.IGNORECASE), "와이파이"),
+    (re.compile(r"(?<![A-Za-z])FPS(?![A-Za-z])", re.IGNORECASE), "에프피에스"),
+    (re.compile(r"(?<![A-Za-z])USB(?![A-Za-z])", re.IGNORECASE), "유에스비"),
+    (re.compile(r"(?<![A-Za-z])PC(?![A-Za-z])", re.IGNORECASE), "피씨"),
+    (re.compile(r"(?<![A-Za-z])TB(?![A-Za-z])", re.IGNORECASE), "테라바이트"),
+    (re.compile(r"(?<![A-Za-z])GB(?![A-Za-z])", re.IGNORECASE), "기가바이트"),
+    (re.compile(r"(?<![A-Za-z])MB(?![A-Za-z])", re.IGNORECASE), "메가바이트"),
+    (re.compile(r"(?<![A-Za-z])KB(?![A-Za-z])", re.IGNORECASE), "킬로바이트"),
+    (re.compile(r"(?<![A-Za-z])GHz(?![A-Za-z])", re.IGNORECASE), "기가헤르츠"),
+    (re.compile(r"(?<![A-Za-z])MHz(?![A-Za-z])", re.IGNORECASE), "메가헤르츠"),
+)
+_KO_RTX_RE = re.compile(r"(?<![A-Za-z])(RTX|GTX)\s*(\d{3,4})(?!\d)", re.IGNORECASE)
+_KO_RTX_WORD_RE = re.compile(r"(?<![A-Za-z])(RTX|GTX)(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _ko_digits_word(digits: str) -> str:
+    return "".join(_KO_DIGIT_NAMES.get(ch, ch) for ch in str(digits or ""))
+
+
+def normalize_ko_tts_text(text: str) -> str:
+    """TTS 합성 입력용 한국어 발음 정규화(화면 표시 텍스트는 변경하지 않는다).
+
+    예: `CPU 0%, RAM 14.1GB / 31.1GB (45%), GPU NVIDIA GeForce RTX 3060 · VRAM 2.7GB`
+    → `씨피유 0%, 램 14.1기가바이트 / 31.1기가바이트 (45%), 지피유 엔비디아 지포스 알티엑스 삼공육공 · 브이램 2.7기가바이트`
+    """
+    original = str(text if text is not None else "")
+    if not original.strip():
+        return original
+    out = original
+    # 1) RTX/GTX + 모델 번호는 digit-by-digit 한글 발음(3060 → 삼공육공)
+    out = _KO_RTX_RE.sub(
+        lambda m: ("알티엑스" if m.group(1).upper() == "RTX" else "지티엑스") + " " + _ko_digits_word(m.group(2)),
+        out,
+    )
+    out = _KO_RTX_WORD_RE.sub(
+        lambda m: "알티엑스" if m.group(1).upper() == "RTX" else "지티엑스",
+        out,
+    )
+    # 2) 빈도 높은 기술 용어·단위(단어 경계 기준, 과도한 변환 방지)
+    for pattern, repl in _KO_TTS_WORD_RULES:
+        out = pattern.sub(repl, out)
+    return out
 
 
 class TTSAdapter(ABC):
@@ -432,12 +494,14 @@ class VoiceEngine:
     ) -> SynthesisResult:
         target = Path(output_path) if output_path else self._default_output_path()
         should_play = bool(self.cfg.get("auto_play", False)) if play is None else play
+        # v1.16.0: 화면 텍스트는 그대로 두고 합성 입력만 한국어 발음으로 정규화한다.
+        tts_text = normalize_ko_tts_text(text)
         tracker = self.progress if self.progress is not None and getattr(self.adapter, "name", "") == "gpt_sovits" else None
         if tracker is not None:
             tracker.start("음성 합성", ["음성 생성", "재생 준비"])
 
         try:
-            result = self.adapter.synthesize(text, target)
+            result = self.adapter.synthesize(tts_text, target)
         except Exception as exc:
             if not bool(self.cfg.get("offline_fallback_enabled", True)):
                 if tracker is not None:
@@ -450,7 +514,7 @@ class VoiceEngine:
                 getattr(self.fallback_adapter, "name", "fallback"),
             )
             try:
-                result = self.fallback_adapter.synthesize(text, target)
+                result = self.fallback_adapter.synthesize(tts_text, target)
                 result.used_fallback = True
                 result.detail = f"{result.detail} (원본 어댑터 오류: {exc})"
             except Exception as exc2:
@@ -460,8 +524,13 @@ class VoiceEngine:
                     getattr(self.fallback_adapter, "name", "fallback"),
                     exc2,
                 )
-                result = offline.synthesize(text, target)
+                result = offline.synthesize(tts_text, target)
                 result.detail = f"{result.detail} (1차 오류: {exc}; 2차 오류: {exc2})"
+        # 결과의 표시 텍스트는 원문 그대로 유지한다(합성 입력만 정규화).
+        try:
+            result.text = str(text)
+        except Exception:  # noqa: BLE001
+            pass
 
         if tracker is not None:
             tracker.set_stage(2, "재생 준비")

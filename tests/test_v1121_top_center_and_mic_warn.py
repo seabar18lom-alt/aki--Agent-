@@ -48,9 +48,9 @@ class TestV1121Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.4")
+        self.assertEqual(aki_agent.__version__, "1.16.0")
         example = _example()
-        self.assertEqual(example["version"], "1.15.4")
+        self.assertEqual(example["version"], "1.16.0")
         hud = example["hud"]
         self.assertIn("화면 위 가운데", hud["note"])
         self.assertIn("position_version", hud["note"])
@@ -73,7 +73,7 @@ class TestV1121Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.4", readme)
+        self.assertIn("# aki-agent v1.16.0", readme)
         self.assertIn("v1.12.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.12.1.md", readme)
         for token in ("화면 위 가운데", "top_center", "is_virtual_mic", "mic_warning", "보이스 전용"):
@@ -286,7 +286,7 @@ class TestLegacyMigrationPure(unittest.TestCase):
             self.assertIsNone(data["hud"]["widget_x"])
             self.assertIsNone(data["hud"]["widget_y"])
             self.assertEqual(data["hud"]["position_version"], 2)
-            self.assertEqual(data["version"], "1.15.4")
+            self.assertEqual(data["version"], "1.16.0")
 
             cfg = load_config(base_dir=root)
             hud = load_hud_config(cfg.raw)

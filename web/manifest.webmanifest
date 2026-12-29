@@ -1,7 +1,7 @@
 {
   "name": "아키 나전칠기 리모컨",
   "short_name": "아키 리모컨",
-  "description": "aki-agent v1.15.4 모바일 나전칠기 홀로그램 리모컨 (Tailscale / 로컬 전용 PWA)",
+  "description": "aki-agent v1.16.0 모바일 나전칠기 홀로그램 리모컨 (Tailscale / 로컬 전용 PWA)",
   "id": "/",
   "start_url": "/",
   "scope": "/",

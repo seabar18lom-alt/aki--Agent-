@@ -207,6 +207,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
             android:layout_margin="10dp"
+            android:alpha="0.82"
             android:background="@drawable/bg_chip"
             android:orientation="horizontal"
             android:padding="2dp">
