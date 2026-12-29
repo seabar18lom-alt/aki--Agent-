@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -274,8 +274,10 @@
     "host": "127.0.0.1",
     "port": 8765,
     "token_env": "AKI_REMOTE_TOKEN",
+    "pairing_pin_env": "AKI_REMOTE_PIN",
     "allow_tailscale": true,
-    "note": "폰용 경량 PWA 리모컨 서버입니다. 기본 바인딩은 127.0.0.1이며 Tailscale IP(100.64.0.0/10)만 추가 허용합니다(0.0.0.0 거부). 공유 토큰은 설정 파일에 적지 말고 환경 변수 AKI_REMOTE_TOKEN으로만 지정하세요."
+    "allow_lan": false,
+    "note": "v1.15.0 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치) 서버입니다. 기본 바인딩은 127.0.0.1이며 Tailscale IP(100.64.0.0/10)만 추가 허용합니다(allow_lan=true 명시 시 사설 LAN 허용, 0.0.0.0·공인 IP는 절대 거부). 공유 토큰과 선택형 페어링 PIN은 설정 파일에 적지 말고 환경 변수 AKI_REMOTE_TOKEN / AKI_REMOTE_PIN으로만 지정하세요."
   },
   "skydive": {
     "enabled": true,

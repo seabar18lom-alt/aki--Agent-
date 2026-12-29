@@ -1,6 +1,6 @@
 """aki-agent v1.12.1 테스트 — 미니 위젯 화면 위 가운데(top_center) · 진행 카드 비중첩 · 가상 마이크 경고.
 
-1. 버전/문서/예시 설정 계약(당시 1.12.1 · 현재 버전 계약은 1.14.0으로 갱신) + v1.2.0 보이스 전용 회귀 없음
+1. 버전/문서/예시 설정 계약(당시 1.12.1 · 현재 버전 계약은 1.15.0으로 갱신) + v1.2.0 보이스 전용 회귀 없음
 2. `top_center` 기본 좌표 계산(2560×1080, 1920×1040, 보조 모니터·작은 화면 클램프)
 3. v1.11.x 우하단 자동 좌표 1회 마이그레이션 vs 사용자 드래그 좌표 보존 · position_version 저장
 4. 아키 미니 위젯 ↔ 진행률 토스트(진행 카드) 비중첩(기본 위 가운데 vs 우하단, 우하단 드래그 회피)
@@ -48,9 +48,9 @@ class TestV1121Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.14.0")
+        self.assertEqual(aki_agent.__version__, "1.15.0")
         example = _example()
-        self.assertEqual(example["version"], "1.14.0")
+        self.assertEqual(example["version"], "1.15.0")
         hud = example["hud"]
         self.assertIn("화면 위 가운데", hud["note"])
         self.assertIn("position_version", hud["note"])
@@ -73,7 +73,7 @@ class TestV1121Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.14.0", readme)
+        self.assertIn("# aki-agent v1.15.0", readme)
         self.assertIn("v1.12.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.12.1.md", readme)
         for token in ("화면 위 가운데", "top_center", "is_virtual_mic", "mic_warning", "보이스 전용"):
@@ -260,7 +260,7 @@ class TestLegacyMigrationPure(unittest.TestCase):
         for bad in (True, "2", -1, 1.5, {}):
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                _copy_config_tree(root, agent_json={"version": "1.14.0", "hud": {"position_version": bad}})
+                _copy_config_tree(root, agent_json={"version": "1.15.0", "hud": {"position_version": bad}})
                 with self.assertRaises(ConfigError, msg=str(bad)):
                     load_config(base_dir=root)
 
@@ -286,7 +286,7 @@ class TestLegacyMigrationPure(unittest.TestCase):
             self.assertIsNone(data["hud"]["widget_x"])
             self.assertIsNone(data["hud"]["widget_y"])
             self.assertEqual(data["hud"]["position_version"], 2)
-            self.assertEqual(data["version"], "1.14.0")
+            self.assertEqual(data["version"], "1.15.0")
 
             cfg = load_config(base_dir=root)
             hud = load_hud_config(cfg.raw)
@@ -494,7 +494,7 @@ class TestVirtualMicWarning(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            _copy_config_tree(root, agent_json={"version": "1.14.0"})
+            _copy_config_tree(root, agent_json={"version": "1.15.0"})
             cfg = load_config(base_dir=root)
             ctrl = TrayController(base_dir=root, cfg=cfg)
 
@@ -573,7 +573,7 @@ class TestVirtualMicWarning(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(
                 root,
-                agent_json={"version": "1.14.0", "wake_word": {"input_device": "마이크(Voicemod)"}},
+                agent_json={"version": "1.15.0", "wake_word": {"input_device": "마이크(Voicemod)"}},
             )
             ctrl = TrayController(base_dir=root, cfg=load_config(base_dir=root))
             devices = [AudioInputDevice("마이크(Voicemod)", is_default=True)]

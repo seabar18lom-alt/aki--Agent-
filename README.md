@@ -1,6 +1,18 @@
-# aki-agent v1.14.0
+# aki-agent v1.15.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 PWA 리모컨(Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.15.0 핵심 변경 (📱 폰 아키 나전칠기 리모컨 — Tailscale + PWA 홈화면 설치 · 보이스 전용 유지)
+- **나전칠기(자개) 반투명 홀로그램 모바일 PWA (`web/`)**: Android 폰 브라우저에서 **홈 화면에 추가(PWA)**해 바로 쓸 수 있는 모바일 우선 리모컨입니다. `manifest.json`(및 호환 `manifest.webmanifest`) + 오프라인 정적 셸 `sw.js` + 공식 아키 초상 아이콘(`/aki-avatar.png` → `assets/aki_mini_avatar.png`)을 포함합니다. 딥 네이비-청록 반투명 옻칠 유리 + 자개빛 그라데이션(`#5CE1E6 → #B692F6 → #7EE7C8 → #F4A8C7`) + 은은한 한국 전통 창살/뇌문 코너 브래킷으로 PC `v1.13.0` HUD와 통일했습니다.
+- **모바일 원터치 카드 5개**:
+  1. **아키 초상 + 상태 배지(`대기/작업/대화`) + `CPU · RAM · VRAM · GPU` 게이지 바**
+  2. **승인 요청(`approval.list`) 원터치 `허용 / 거부`** (`/api/approvals`, `/api/approvals/decide` — 재앙급 명령·비밀번호 입력은 기존 `ApprovalRunner` 3중 차단 그대로 유지)
+  3. **빠른 토글**: `7b ↔ 14b` 모델 스위치(`/api/model/switch`) · `디코 대리 모드 ON/OFF`(`/api/discord/toggle`) · `긴급 정지`(`/api/emergency-stop`)
+  4. **`현재 화면 캡처` 버튼** (`/api/capture` + 인증 스트리밍 `/api/screenshot/latest` — 최신 PC 스크린샷 1장 즉시 표시)
+  5. **음성/직접 명령 입력** (Web Speech API 마이크 입력 + 텍스트 입력 → 피클을 거치지 않고 아키 `/api/chat`으로 직결; PC 데스크톱의 `v1.2.0` 보이스 전용 UI 규칙은 일절 건드리지 않음)
+- **보안 강화 (`aki_agent/remote_api.py`, `aki_agent/config.py`)**: 기본 바인딩은 `127.0.0.1` 유지, Tailscale(`100.64.0.0/10`·`fd7a:115c:a1e0::/48`) 허용 및 선택형 사설 LAN(`allow_lan=true`) 허용, 공용 인터넷 노출(`0.0.0.0`·`::`·공인 IP) 절대 금지. 모든 `/api/*` 엔드포인트는 Bearer 토큰(`AKI_REMOTE_TOKEN`) 또는 페어링 PIN(`POST /api/pair` → 세션 Bearer 토큰, 60초당 5회 실패 제한) 인증 필수이며 무인증 요청은 즉시 `401 Unauthorized` 차단합니다. DNS 리바인딩 방지 `Host` 헤더 검증과 상태 변경 `POST` 요청의 `Origin`/`Sec-Fetch-Site` CSRF 검사를 추가했습니다.
+- **트레이·설정·HUD 연동 (`aki_agent/tray_app.py`, `aki_agent/hud_window.py`, `aki_agent/cli.py`)**: 트레이 메뉴 **`📱 폰 리모컨 주소·토큰 복사`**, 트레이 설정 창 및 HUD 설정 탭(텍스트 입력칸 없음 — `v1.2.0` 보이스 전용 유지)에 주소·페어링 토큰 복사 버튼과 **Tailscale 안내 1줄**을 추가했습니다.
+- **금지 사항 준수 · 한계(솔직히)**: 성인/NSFW 모드나 숨겨진 성인 토글은 없으며 Obscura 73MB 바이너리는 번들하지 않습니다. Android Chrome의 `홈 화면에 추가(PWA)` 자동 설치 배너 및 Web Speech API 마이크 음성 입력은 브라우저 정책상 HTTPS(예: `tailscale serve` HTTPS 또는 `localhost`) 환경에서 가장 안정적으로 동작하며, 순수 HTTP(`http://100.x.y.z:8765`)에서는 Chrome 메뉴의 수동 "홈 화면에 추가"와 텍스트 직접 입력으로 사용할 수 있습니다. 자세한 내용은 `CHANGELOG_v1.15.0.md`를 참고하세요.
 
 ## v1.14.0 핵심 변경 (🧩 Agent Factory — 5단계 에이전트 생성 마법사 · 패키지 1개 · 보이스 전용 유지)
 - **아키를 만들었던 과정을 누구나 클릭 몇 번으로 (`aki_agent/factory_window.py`, `aki_agent/factory_builder.py`, 신규)**: 나전칠기 반투명 다크 글라스 스타일(프레임리스 + 우상단 `− / ×` + 좌측 5단계 레일)의 **5단계 생성 마법사**가 자기만의 AI 에이전트(예: 경록님용 에이전트)를 **패키지 1개**로 뽑아 줍니다. ① 기본(에이전트 이름·호출어·분위기 프리셋 `기본/친근/야간`·성격 한 줄) → ② 외형(초상 이미지 선택 시 실시간 원형 홀로 링 미리보기 · HUD 테마 3종 `나전칠기 다크/미드나잇 시안/웜 한지` · 위젯 기본 위치 `화면 위 가운데/화면 우하단`) → ③ 목소리(`기본 TTS (바로 사용 · edge-tts 무료)` vs `GPT-SoVITS 내 목소리 (.pth/.ckpt/.wav)`) → ④ 기능(Ollama `7b/14b` · 브라우저 `auto/obscura/playwright` · `디코 대리 모드` 기본 OFF · `간결 답변 모드` · 파일럿) → ⑤ 생성(최종 요약 카드 + `📦 패키지 생성` → 완료 경로 + **`manifest.json` SHA-256** + `📂 폴더 열기`).

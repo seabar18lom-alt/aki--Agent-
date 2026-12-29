@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import subprocess
 import sys
 import threading
@@ -82,7 +83,11 @@ from aki_agent.progress import (
     get_progress_tracker,
     resolve_progress_enabled,
 )
-from aki_agent.remote_api import RemoteAPIServer
+from aki_agent.remote_api import (
+    TAILSCALE_GUIDE_KO,
+    RemoteAPIServer,
+    build_remote_connection_info,
+)
 from aki_agent.skydive import build_skydive_handler
 from aki_agent.updater import (
     UpdateError,
@@ -1307,6 +1312,14 @@ class TrayController:
         )
 
     def _remote_status_snapshot(self) -> dict[str, Any]:
+        try:
+            stats = self._stats_provider.get()
+        except Exception:
+            stats = {}
+        try:
+            model = self.current_ollama_model()
+        except Exception:
+            model = ""
         return {
             "version": self.app_version,
             "voice_status": self.last_voice_status,
@@ -1314,7 +1327,72 @@ class TrayController:
             "remote_status": self.last_remote_status,
             # v1.12.0: 원격 /api/status 및 원격 우체통 system.status의 extra.browser로 노출
             "browser": self.browser_status_snapshot(),
+            # v1.15.0: 모바일 나전칠기 리모컨 텔레메트리
+            "stats": stats if isinstance(stats, dict) else {},
+            "ollama_model": model,
+            "discord_proxy": self.discord_proxy_status(),
+            "pilot": self.pilot_status_snapshot(),
+            "appearance": dict(getattr(self.appearance_bridge, "last_state", {}) or {}),
         }
+
+    def remote_connection_info(self) -> dict[str, Any]:
+        """v1.15.0: 트레이/설정/HUD용 폰 리모컨 접속 주소·토큰 상태·Tailscale 안내."""
+        api_cfg = self.cfg.remote_api if isinstance(self.cfg.remote_api, dict) else {}
+        if self.remote_api is not None:
+            return self.remote_api.connection_info()
+        token_env = str(api_cfg.get("token_env") or "AKI_REMOTE_TOKEN").strip() or "AKI_REMOTE_TOKEN"
+        pin_env = str(api_cfg.get("pairing_pin_env") or "AKI_REMOTE_PIN").strip() or "AKI_REMOTE_PIN"
+        return build_remote_connection_info(
+            api_cfg,
+            token=os.environ.get(token_env, "").strip(),
+            pairing_pin=os.environ.get(pin_env, "").strip(),
+            running=False,
+        )
+
+    def remote_pairing_clipboard_text(self) -> tuple[bool, str, str]:
+        """v1.15.0: 클립보드 복사용 폰 리모컨 주소·토큰 문자열과 안내 문구를 생성한다(로그/파일 미기록)."""
+        info = self.remote_connection_info()
+        url = str(info.get("url") or info.get("bind_url") or "http://127.0.0.1:8765")
+        token = ""
+        pin = ""
+        if self.remote_api is not None:
+            token = self.remote_api.resolve_token()
+            pin = self.remote_api.resolve_pairing_pin()
+        else:
+            token = os.environ.get(str(info.get("token_env") or "AKI_REMOTE_TOKEN"), "").strip()
+            pin = os.environ.get(str(info.get("pairing_pin_env") or "AKI_REMOTE_PIN"), "").strip()
+
+        lines = [f"Aki Remote URL: {url}"]
+        if token:
+            lines.append(f"Bearer Token: {token}")
+        if pin:
+            lines.append(f"Pairing PIN: {pin}")
+        if not token and not pin:
+            lines.append(
+                f"※ 환경변수 {info.get('token_env', 'AKI_REMOTE_TOKEN')} 또는 "
+                f"{info.get('pairing_pin_env', 'AKI_REMOTE_PIN')} 설정 후 연결하세요."
+            )
+        notice = (
+            f"폰 리모컨 주소({url})와 페어링 토큰을 클립보드에 복사했어요.\n{TAILSCALE_GUIDE_KO}"
+            if (token or pin)
+            else f"폰 리모컨 주소({url})를 복사했어요. 보안상 토큰({info.get('token_env')}) 설정이 필요합니다.\n{TAILSCALE_GUIDE_KO}"
+        )
+        return True, "\n".join(lines), notice
+
+    def _remote_model_switch(self, model_name: str) -> dict[str, Any]:
+        ok, msg = self.switch_ollama_model(str(model_name or ""))
+        return {"ok": bool(ok), "model": self.current_ollama_model(), "message": msg}
+
+    def _remote_discord_toggle(self, enabled: bool) -> dict[str, Any]:
+        return self.set_discord_proxy_enabled(bool(enabled))
+
+    def _remote_emergency_stop(self, reason: str = "mobile_remote_stop") -> dict[str, Any]:
+        snap = self.emergency_stop_pilot(reason)
+        try:
+            self.playback.stop()
+        except Exception:
+            pass
+        return snap
 
     def _remote_say(self, text: str, play: bool) -> dict[str, Any]:
         if not bool(self.cfg.voice.get("enabled", True)):
@@ -1376,11 +1454,17 @@ class TrayController:
         started = {"job_watcher": False, "remote_api": False}
         jobs_cfg = self.cfg.remote_jobs if isinstance(self.cfg.remote_jobs, dict) else {}
         api_cfg = self.cfg.remote_api if isinstance(self.cfg.remote_api, dict) else {}
+        sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
+        shot_dir_raw = (sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None
+        resolved_shot_dir = (
+            (self.base_dir / shot_dir_raw).resolve()
+            if shot_dir_raw and not Path(str(shot_dir_raw)).is_absolute()
+            else (Path(str(shot_dir_raw)).resolve() if shot_dir_raw else (self.base_dir / "outputs" / "skydive").resolve())
+        )
 
         if self.job_watcher is None and (bool(jobs_cfg.get("enabled", False)) or bool(api_cfg.get("enabled", False))):
             from aki_agent.remote_task import RemoteTaskRunner
 
-            sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
             loop_cfg = self.cfg.raw.get("agent_loop") if isinstance(self.cfg.raw, dict) else None
             task_runner = RemoteTaskRunner(
                 self._brain_factory(self.cfg),
@@ -1388,7 +1472,7 @@ class TrayController:
                 max_prompt_chars=int(jobs_cfg.get("max_prompt_chars", 8000) or 8000),
                 agent_loop_cfg=loop_cfg,
                 base_dir=self.base_dir,
-                screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+                screenshot_dir=shot_dir_raw,
             )
             self.job_watcher = JobWatcher(
                 jobs_cfg,
@@ -1397,7 +1481,7 @@ class TrayController:
                 say_handler=self._remote_say,
                 task_runner=task_runner,
                 progress=self.progress,
-                screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+                screenshot_dir=shot_dir_raw,
                 updater_cfg=dict(self.cfg.updater or {}),
                 comfy_cfg=dict(self.cfg.comfyui or {}) if isinstance(getattr(self.cfg, "comfyui", None), dict) else None,
                 restart_handler=self._remote_update_restart_handler,
@@ -1419,9 +1503,18 @@ class TrayController:
                     api_cfg,
                     base_dir=self.base_dir,
                     audio_dir=self.cfg.audio_output_dir,
+                    screenshot_dir=resolved_shot_dir,
                     job_watcher=self.job_watcher,
                     status_provider=self._remote_status_snapshot,
+                    stats_provider=self._stats_provider.get,
                     chat_handler=self._remote_chat,
+                    approval_list_provider=self.list_pending_approvals,
+                    approval_decider=self.decide_approval,
+                    model_provider=self.current_ollama_model,
+                    model_switcher=self._remote_model_switch,
+                    discord_status_provider=self.discord_proxy_status,
+                    discord_toggler=self._remote_discord_toggle,
+                    emergency_stop_handler=self._remote_emergency_stop,
                 )
             except Exception as exc:
                 self.last_remote_status = f"원격 API 설정 오류: {exc}"
@@ -2301,6 +2394,7 @@ class TrayController:
             "concise_mode": bool(self.cfg.brain.get("concise_mode", False)),
             "approvals": self.list_pending_approvals(),
             "recent_logs": self.recent_activity_logs(),
+            "remote_api": self.remote_connection_info(),
             "version": self.app_version,
             "updated_at": time.strftime("%H:%M:%S"),
         }
@@ -3158,6 +3252,29 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         upd_form.addRow("업데이트 URL", ed_upd_url)
         upd_form.addRow(cb_upd_auto)
         upd_form.addRow(cb_progress)
+
+        # v1.15.0: 폰 아키 나전칠기 리모컨(Tailscale + PWA) 주소·토큰 복사 및 Tailscale 안내 1줄
+        rinfo = controller.remote_connection_info()
+        r_status = "실행 중" if rinfo.get("running") else ("활성 설정" if rinfo.get("enabled") else "꺼짐")
+        r_tok = "토큰 있음" if rinfo.get("token_present") else f"토큰 미설정({rinfo.get('token_env', 'AKI_REMOTE_TOKEN')})"
+        lbl_remote_url = QLabel(f"{rinfo.get('url', 'http://127.0.0.1:8765')}  ({r_status} · {r_tok})")
+        lbl_remote_url.setWordWrap(True)
+        btn_copy_remote_cfg = QPushButton("📱 폰 리모컨 주소·토큰 복사")
+        lbl_remote_ts = QLabel(TAILSCALE_GUIDE_KO)
+        lbl_remote_ts.setWordWrap(True)
+        lbl_remote_ts.setStyleSheet("color:#6B7280; font-size:11px;")
+
+        def _on_copy_remote_in_settings():
+            _ok, clip_text, notice = controller.remote_pairing_clipboard_text()
+            cb_obj = QApplication.clipboard()
+            if cb_obj is not None:
+                cb_obj.setText(clip_text)
+            QMessageBox.information(dlg, "폰 리모컨 복사 완료", notice)
+
+        btn_copy_remote_cfg.clicked.connect(_on_copy_remote_in_settings)
+        upd_form.addRow("폰 리모컨 주소", lbl_remote_url)
+        upd_form.addRow("", btn_copy_remote_cfg)
+        upd_form.addRow(lbl_remote_ts)
         tabs.addTab(upd_tab, "자동 업데이트")
 
         # --- 탭 4: 음성 호출 ('아키야') ---
@@ -3840,6 +3957,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             win.show_and_raise()
             return {"ok": True, "message": "에이전트 팩토리를 열었어요."}
 
+        def _copy_remote_pairing() -> dict[str, Any]:
+            """v1.15.0: 폰 리모컨 주소·페어링 토큰을 클립보드에 복사한다."""
+            _ok, clip_text, notice = controller.remote_pairing_clipboard_text()
+            cb_obj = QApplication.clipboard()
+            if cb_obj is not None:
+                cb_obj.setText(clip_text)
+            return {"ok": True, "message": notice}
+
         def _decide_approval(action_id: str, decision: str) -> dict[str, Any]:
             res = controller.decide_approval(str(action_id or ""), str(decision or ""), source="hud")
             return res if isinstance(res, dict) else {"ok": False, "message": "승인 처리 결과를 받지 못했어요."}
@@ -3861,6 +3986,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             "perform_update": _perform_update,
             "decide_approval": _decide_approval,
             "open_factory": _open_factory,
+            "copy_remote_pairing": _copy_remote_pairing,
         }
 
     # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사 (트레이 `🧩 새 에이전트 만들기 (Factory)`)
@@ -4056,6 +4182,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_hud.setCheckable(True)
     # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사
     act_factory = QAction("🧩 새 에이전트 만들기 (Factory)", menu)
+    # v1.15.0: 폰 아키 나전칠기 리모컨(Tailscale + PWA) 주소·페어링 토큰 복사
+    act_remote_copy = QAction("📱 폰 리모컨 주소·토큰 복사", menu)
     # v1.11.0: 작업표시줄 시계 위 투명 미니 위젯 표시 토글(always_on_top 설정 연동)
     act_mini_widget = QAction("🧸 미니 위젯 표시", menu)
     act_mini_widget.setCheckable(True)
@@ -4126,6 +4254,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         )
         _refresh_status_views()
 
+    def _on_copy_remote_pairing():
+        """v1.15.0: 트레이 `📱 폰 리모컨 주소·토큰 복사` — 주소/토큰을 클립보드에 복사하고 Tailscale 안내를 띄운다."""
+        _ok, clip_text, notice = controller.remote_pairing_clipboard_text()
+        cb_obj = QApplication.clipboard()
+        if cb_obj is not None:
+            cb_obj.setText(clip_text)
+        tray.showMessage("aki-agent 폰 리모컨", notice, icon, 7000)
+
     pilot_menu_rt["state_action"] = act_pilot_state
     pilot_menu_rt["stop_action"] = act_pilot_stop
     approval_menu_rt["action"] = act_approvals
@@ -4151,6 +4287,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_test.triggered.connect(_wake_call_test)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
     act_factory.triggered.connect(lambda checked=False: _open_factory())
+    act_remote_copy.triggered.connect(lambda _checked=False: _on_copy_remote_pairing())
     act_mini_widget.triggered.connect(lambda checked=False: _on_toggle_mini_widget(checked))
     act_mini_reset.triggered.connect(lambda checked=False: _on_reset_mini_position())
     act_pilot_stop.triggered.connect(_on_pilot_stop)
@@ -4165,6 +4302,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)
     menu.addAction(act_factory)
+    menu.addAction(act_remote_copy)
     menu.addAction(act_mini_widget)
     menu.addAction(act_mini_reset)
     menu.addSeparator()

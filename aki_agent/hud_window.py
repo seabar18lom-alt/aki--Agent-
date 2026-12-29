@@ -1903,6 +1903,33 @@ def create_hud_window(
             fl.addStretch(1)
             fl.addWidget(self.btn_factory)
             lay.addWidget(factory_panel)
+
+            # 5) v1.15.0: 폰 아키 나전칠기 리모컨(Tailscale + PWA) 주소·토큰 복사 및 안내(텍스트 입력칸 없음)
+            remote_panel = self._panel_frame()
+            rl = QVBoxLayout(remote_panel)
+            rl.setContentsMargins(14, 10, 14, 10)
+            rl.setSpacing(6)
+            rtop = QHBoxLayout()
+            rtop.setSpacing(8)
+            rkey = QLabel("📱 폰 리모컨 (나전칠기 PWA)")
+            rkey.setObjectName("panelTitle")
+            self.remote_url_label = QLabel("주소: http://127.0.0.1:8765 (대기)")
+            self.remote_url_label.setObjectName("panelValue")
+            self.btn_copy_remote = QPushButton("📋 주소·토큰 복사")
+            self.btn_copy_remote.setObjectName("hudButton")
+            self.btn_copy_remote.clicked.connect(self._on_copy_remote_clicked)
+            rtop.addWidget(rkey)
+            rtop.addWidget(self.remote_url_label, 1)
+            rtop.addWidget(self.btn_copy_remote)
+            rl.addLayout(rtop)
+            self.remote_tailscale_label = QLabel(
+                "Tailscale 안내: PC와 폰 모두 Tailscale을 설치·로그인한 뒤, PC의 Tailscale IP(100.x.y.z)와 페어링 토큰으로 접속해 홈 화면에 추가하세요."
+            )
+            self.remote_tailscale_label.setObjectName("hintLabel")
+            self.remote_tailscale_label.setWordWrap(True)
+            rl.addWidget(self.remote_tailscale_label)
+            lay.addWidget(remote_panel)
+
             lay.addStretch(1)
             self._sync_tone_buttons()
             return page
@@ -2148,6 +2175,14 @@ def create_hud_window(
                     self._syncing = False
             if "persona_tone" in snap:
                 self._apply_tone(safe_tone(snap.get("persona_tone")), announce=False)
+            if isinstance(snap.get("remote_api"), Mapping):
+                ri = snap["remote_api"]
+                r_url = str(ri.get("url") or ri.get("bind_url") or "http://127.0.0.1:8765")
+                r_state = "실행 중" if ri.get("running") else ("설정됨" if ri.get("enabled") else "꺼짐")
+                tok_state = "토큰 있음" if ri.get("token_present") else "토큰 미설정"
+                self.remote_url_label.setText(f"{r_url} ({r_state} · {tok_state})")
+                if ri.get("tailscale_guide"):
+                    self.remote_tailscale_label.setText(str(ri["tailscale_guide"]))
 
             # 업데이트: 현재 버전
             version = str(snap.get("version") or "").strip()
@@ -2671,6 +2706,12 @@ def create_hud_window(
             res = self._invoke("open_factory")
             if res is None:
                 self.set_status_message("에이전트 팩토리는 트레이 앱과 연결됐을 때 열 수 있어요.")
+
+        def _on_copy_remote_clicked(self) -> None:
+            """v1.15.0: HUD 설정 탭 → 폰 리모컨 주소·페어링 토큰을 클립보드에 복사한다."""
+            res = self._invoke("copy_remote_pairing")
+            if res is None:
+                self.set_status_message("폰 리모컨 복사 기능은 트레이 앱과 연결됐을 때 사용할 수 있어요.")
 
         # =====================================================================
         # 업데이트 탭

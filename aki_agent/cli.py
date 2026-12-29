@@ -522,8 +522,12 @@ def cmd_watch_jobs(args: argparse.Namespace, cfg: AgentConfig) -> int:
 def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
     import time
 
+    from aki_agent.approval import ApprovalQueue
+    from aki_agent.approval_runner import MAX_LIST_ITEMS, ApprovalRunner, approval_item_summary
     from aki_agent.job_watcher import JobWatcher
-    from aki_agent.remote_api import RemoteAPIServer
+    from aki_agent.ollama_models import save_ollama_model
+    from aki_agent.remote_api import TAILSCALE_GUIDE_KO, RemoteAPIServer
+    from aki_agent.system_stats import SystemStatsProvider
 
     api_cfg = dict(cfg.remote_api or {})
     api_cfg["enabled"] = True
@@ -536,32 +540,67 @@ def cmd_remote_api(args: argparse.Namespace, cfg: AgentConfig) -> int:
     import threading as _threading
 
     sk_cfg = cfg.raw.get("skydive") if isinstance(cfg.raw, dict) else {}
+    shot_dir = (sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None
     restart_event = _threading.Event()
+
+    stats_prov = SystemStatsProvider()
+    approval_queue = ApprovalQueue(cfg.pending_actions_file)
+    approval_runner = ApprovalRunner(approval_queue)
+
+    def _list_approvals() -> list[dict]:
+        items = approval_queue.list_actions(status="pending")
+        return [approval_item_summary(a) for a in items[:MAX_LIST_ITEMS]]
+
+    def _decide_approval(action_id: str, decision: str, *, source: str = "remote_api") -> dict:
+        return approval_runner.decide(action_id, decision, note=f"{source} 모바일 리모컨")
+
+    def _switch_model(model_name: str) -> dict:
+        try:
+            save_ollama_model(cfg.base_dir, model_name)
+            cfg.brain["ollama_model"] = model_name
+            return {"ok": True, "model": model_name, "message": f"Ollama 모델을 {model_name}(으)로 전환했습니다."}
+        except Exception as exc:
+            return {"ok": False, "model": str(cfg.brain.get("ollama_model") or ""), "message": str(exc)}
+
     watcher = JobWatcher(
         cfg.remote_jobs,
         base_dir=cfg.base_dir,
         status_provider=status_provider,
         say_handler=say_handler,
         task_runner=task_runner,
-        screenshot_dir=(sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None,
+        screenshot_dir=shot_dir,
         updater_cfg=dict(cfg.updater or {}),
         comfy_cfg=dict(cfg.comfyui or {}) if isinstance(getattr(cfg, "comfyui", None), dict) else None,
         restart_handler=lambda _msg: restart_event.set(),
+        approval_list_provider=_list_approvals,
+        approval_decider=_decide_approval,
+    )
+    resolved_shot = (
+        (cfg.base_dir / shot_dir).resolve()
+        if shot_dir and not Path(str(shot_dir)).is_absolute()
+        else (Path(str(shot_dir)).resolve() if shot_dir else (cfg.base_dir / "outputs" / "skydive").resolve())
     )
     server = RemoteAPIServer(
         api_cfg,
         base_dir=cfg.base_dir,
         audio_dir=cfg.audio_output_dir,
+        screenshot_dir=resolved_shot,
         job_watcher=watcher,
         status_provider=status_provider,
+        stats_provider=stats_prov.get,
         chat_handler=chat_handler,
+        approval_list_provider=_list_approvals,
+        approval_decider=_decide_approval,
+        model_provider=lambda: str(cfg.brain.get("ollama_model") or ""),
+        model_switcher=_switch_model,
     )
-    if not server.resolve_token():
+    if not server.resolve_token() and not server.resolve_pairing_pin():
         print(f"[경고] 환경 변수 {server.token_env}가 비어 있어 모든 /api/* 요청이 401로 차단됩니다.")
     if watcher.enabled and watcher.jobs_dir is not None:
         watcher.start()
     url = server.start()
-    print(f"[원격 PWA 리모컨 실행 중] {url} (Ctrl+C로 종료)")
+    print(f"[원격 나전칠기 PWA 리모컨 실행 중] {url} (Ctrl+C로 종료)")
+    print(f"  {TAILSCALE_GUIDE_KO}")
     try:
         while server.is_running and not restart_event.is_set():
             time.sleep(0.5)

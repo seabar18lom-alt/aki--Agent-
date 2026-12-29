@@ -67,9 +67,9 @@ class TestV1140Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.14.0")
+        self.assertEqual(aki_agent.__version__, "1.15.0")
         example = _example()
-        self.assertEqual(example["version"], "1.14.0")
+        self.assertEqual(example["version"], "1.15.0")
         self.assertEqual(example["hud"]["widget_anchor"], "top_center")
         self.assertEqual(example["hud"]["theme"], "najeon_dark")
 
@@ -101,7 +101,7 @@ class TestV1140Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.14.0", readme)
+        self.assertIn("# aki-agent v1.15.0", readme)
         self.assertIn("v1.14.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.14.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다.

@@ -228,9 +228,9 @@ class TestV190Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.14.0")
+        self.assertEqual(aki_agent.__version__, "1.15.0")
         example = _example()
-        self.assertEqual(example["version"], "1.14.0")
+        self.assertEqual(example["version"], "1.15.0")
         tools = example["tools"]
         self.assertTrue(tools["browser_enabled"])
         self.assertTrue(tools["browser_headless"])
@@ -277,7 +277,7 @@ class TestV190Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.14.0", readme)
+        self.assertIn("# aki-agent v1.15.0", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.9.0.md", readme)
         for token in (
@@ -296,7 +296,7 @@ class TestV190Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.14.0")
+            self.assertEqual(cfg.version, "1.15.0")
             self.assertEqual(cfg.tools.get("browser_enabled"), True)
             self.assertEqual(cfg.tools.get("browser_headless"), True)
             self.assertEqual(cfg.tools.get("browser_timeout_sec"), 20)

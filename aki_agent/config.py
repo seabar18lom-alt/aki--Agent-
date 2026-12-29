@@ -469,6 +469,7 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             validate_bind_host(
                 str(remote_api.get("host", "127.0.0.1") or "127.0.0.1"),
                 allow_tailscale=bool(remote_api.get("allow_tailscale", True)),
+                allow_lan=bool(remote_api.get("allow_lan", False)),
             )
         except RemoteAPIError as exc:
             errors.append(str(exc))

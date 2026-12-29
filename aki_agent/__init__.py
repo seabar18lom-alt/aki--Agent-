@@ -1,4 +1,25 @@
-"""aki-agent v1.14.0 — Agent Factory (5단계 에이전트 생성 마법사 · 패키지 빌더).
+"""aki-agent v1.15.0 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
+
+v1.15.0 (2026-12-30):
+1) 모바일 우선 나전칠기(자개) 반투명 홀로그램 PWA 리모컨 (`web/`):
+   - `manifest.json` + `manifest.webmanifest` + 오프라인 정적 셸 `sw.js` + 공식 아키 초상 아이콘(`/aki-avatar.png` → `assets/aki_mini_avatar.png`).
+   - 딥 네이비-청록 옻칠 유리 + 자개빛 그라데이션(`#5CE1E6 → #B692F6 → #7EE7C8 → #F4A8C7`) + 은은한 한국 전통 창살/뇌문 코너 브래킷.
+   - 모바일 원터치 카드 5개: ① 아키 초상·상태 배지(`대기/작업/대화`)·`CPU·RAM·VRAM·GPU` 게이지 바,
+     ② 승인 요청(`approval.list`) 원터치 `허용/거부`(재앙급 명령 기존 3중 차단 유지),
+     ③ 빠른 토글(`7b ↔ 14b` 모델 스위치 · `디코 대리 모드 ON/OFF` · `긴급 정지`),
+     ④ `현재 화면 캡처`(최신 스크린샷 1장 즉시 표시),
+     ⑤ 음성/직접 명령 입력(피클 미경유 · 아키 `/api/chat` 직결; PC 데스크톱 v1.2.0 보이스 전용 UI 규칙 유지).
+2) 보안 강화 & API 확장 (`aki_agent/remote_api.py`, `aki_agent/config.py`):
+   - 기본 바인딩 `127.0.0.1` 유지, Tailscale(`100.64.0.0/10`·`fd7a:115c:a1e0::/48`) 허용, 선택형 사설 LAN(`allow_lan=true`) 허용,
+     `0.0.0.0`·`::`·공인 IP 바인딩은 항상 거부.
+   - 모든 `/api/*` 엔드포인트 Bearer 토큰(`AKI_REMOTE_TOKEN`) 또는 페어링 PIN(`POST /api/pair` → 세션 Bearer 토큰, 실패 제한 5회/60초) 인증 필수, 무인증 401 차단,
+     DNS 리바인딩 방지 Host 헤더 검증 및 상태 변경 POST의 Origin/`Sec-Fetch-Site` CSRF 검증.
+   - 확장 엔드포인트: `/api/status`, `/api/approvals`, `/api/approvals/decide`, `/api/model/switch`,
+     `/api/discord/toggle`, `/api/emergency-stop`, `/api/capture`, `/api/screenshot/latest`, `/api/chat`, `/api/pair`.
+3) 트레이·HUD 설정·CLI 연동 (`aki_agent/tray_app.py`, `aki_agent/hud_window.py`, `aki_agent/cli.py`):
+   - 트레이 메뉴 `📱 폰 리모컨 주소·토큰 복사`, 설정 창 & HUD 설정 탭(텍스트 입력칸 없음 — v1.2.0 보이스 전용 유지)에
+     폰 리모컨 주소·토큰 복사 버튼 + Tailscale 안내 1줄 추가.
+4) 금지 사항 준수: 성인/NSFW 모드·숨은 성인 토글 없음, Obscura 73MB 바이너리 미번들 유지.
 
 v1.14.0 (2026-12-30, 하연님 확정 02:20 KST):
 1) Agent Factory 패키지 빌더 — `aki_agent/factory_builder.py`(신규, 순수 Python · Qt 독립):
@@ -304,4 +325,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
