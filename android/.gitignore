@@ -1,0 +1,8 @@
+# Android 로컬 빌드 산출물 (저장소에는 소스·래퍼·공개 서명 키스토어만 둔다)
+local.properties
+.gradle/
+build/
+app/build/
+*.iml
+.idea/
+captures/

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android network_security_config는 CIDR(100.64.0.0/10 등) 단위 지정을 지원하지 않는다.
+  따라서 cleartext(http)는 여기서 전역으로 허용하되,
+  실제 주소 허용 범위는 앱 코드(AddressPolicy.java)에서 강제한다:
+    - https://            : 모든 호스트 허용 (시스템 CA만 신뢰, 사용자 CA 신뢰 안 함)
+    - http://localhost   : 허용
+    - http://100.64.0.0/10 (Tailscale IPv4), fd7a:115c:a1e0::/48 (Tailscale IPv6), *.ts.net : 허용
+    - http://127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 (사설 LAN/링크로컬) : 허용
+    - 그 외 http:// 공인 IP·외부 도메인·0.0.0.0 : WebView 진입 자체를 차단하고, 하위 요청도 shouldInterceptRequest에서 403으로 막는다.
+  SSL 오류는 절대 무시하지 않는다(onReceivedSslError -> handler.cancel()).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

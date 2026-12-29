@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">아키 리모컨</string>
+    <string name="connect_title">아키 리모컨</string>
+    <string name="connect_subtitle">PC의 나전칠기 리모컨에 연결합니다</string>
+    <string name="label_address">PC 주소</string>
+    <string name="hint_address">http://100.x.y.z:8765</string>
+    <string name="label_secret">토큰 또는 페어링 PIN</string>
+    <string name="hint_secret">Bearer 토큰 또는 숫자 PIN</string>
+    <string name="hint_secret_saved">저장된 토큰 사용 중 (바꿀 때만 입력)</string>
+    <string name="btn_connecting">연결 확인 중…</string>
+    <string name="btn_connect">연결하기</string>
+    <string name="btn_show_secret">보기</string>
+    <string name="btn_hide_secret">숨김</string>
+    <string name="btn_retry">다시 시도</string>
+    <string name="btn_change_settings">설정 바꾸기</string>
+    <string name="btn_exit">종료</string>
+    <string name="btn_cancel">취소</string>
+    <string name="connect_hint">주소는 http://100.x.y.z:8765 (Tailscale) · http://192.168.x.x:8765 (같은 Wi-Fi) · https://… 만 허용됩니다.\n숫자만 입력하면 페어링 PIN, 그 외에는 토큰으로 연결합니다.\nPC에서 아키 리모컨 서버(remote_api)가 켜져 있어야 합니다.</string>
+    <string name="connect_checking">PC에 연결을 확인하는 중…</string>
+    <string name="error_title">연결이 끊겼어요</string>
+    <string name="exit_title">아키 리모컨을 종료할까요?</string>
+    <string name="chip_refresh">⟳</string>
+    <string name="chip_settings">⚙</string>
+    <string name="cd_refresh">새로고침</string>
+    <string name="cd_settings">연결 설정</string>
+    <string name="cd_portrait">아키 초상</string>
+</resources>

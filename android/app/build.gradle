@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application'
+}
+
+def akiVersionName = (project.findProperty('akiVersionName') ?: '1.0.0').toString().trim()
+def akiVersionCode = (project.findProperty('akiVersionCode') ?: '1').toString().toInteger()
+
+android {
+    namespace 'com.aki.remote'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.aki.remote'
+        minSdk 26
+        targetSdk 34
+        versionCode akiVersionCode
+        versionName akiVersionName
+    }
+
+    // 재현 가능한 서명: 저장소에 공개된 debug 등급 키스토어(비밀 아님)로 서명한다.
+    // 같은 키로 서명해야 다음 버전 APK를 덮어쓰기 설치(업그레이드)할 수 있다.
+    // 운영 등급 비밀 키가 필요하면 CI 시크릿으로 AKI_REMOTE_KEYSTORE_* 를 주입하면 된다.
+    signingConfigs {
+        release {
+            storeFile rootProject.file(System.getenv('AKI_REMOTE_KEYSTORE_PATH') ?: 'signing/aki-remote-debug.keystore')
+            storePassword System.getenv('AKI_REMOTE_KEYSTORE_PASS') ?: 'android'
+            keyAlias System.getenv('AKI_REMOTE_KEY_ALIAS') ?: 'akiremote'
+            keyPassword System.getenv('AKI_REMOTE_KEY_PASS') ?: 'android'
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            debuggable false
+            signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,0 +1,6 @@
+// 아키 리모컨 — Android 앱 (com.aki.remote)
+// aki-agent v1.15.1 모바일 나전칠기 리모컨 웹 UI(web/)를 감싸는 최소 의존성 WebView 앱.
+// 외부 라이브러리(AndroidX 등) 없이 Android 플랫폼 API만 사용한다.
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}
