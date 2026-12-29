@@ -1,4 +1,22 @@
-"""aki-agent v1.15.1 — 업스케일 초상 교체 + Agent Factory 폴더 열기 버튼 잘림 보정.
+"""aki-agent v1.15.2 — 📱 remote.pair_card (5분 1회용 PIN + 나전 페어링 카드 자동 캡처).
+
+v1.15.2 (2026-12-30, 하연님 승인 "그래"):
+1) 5분 1회용 페어링 PIN — `aki_agent/remote_api.py`:
+   - `RemoteAPIServer.issue_one_time_pin(ttl_sec=300)`: 6자리 숫자 PIN을 **메모리에만** 발급(디스크·설정 저장 안 함).
+   - `POST /api/pair`는 기존 설정 PIN과 1회용 PIN을 모두 허용. 1회용 PIN은 성공 시 즉시 소비(재사용 불가),
+     5분 만료, 기존 60초당 5회 실패 레이트리밋을 그대로 적용받는다. 설정 PIN 성공은 1회용 PIN을 소비하지 않는다.
+2) 나전칠기 페어링 카드 창·자동 캡처 — `aki_agent/pair_card_window.py`(신규) + `aki_agent/tray_app.py`:
+   - 프레임리스 반투명 최상단 카드(HWND_TOPMOST | SWP_NOACTIVATE): 제목 `📱 아키 리모컨 연결 (1회용)`,
+     PC 주소(감지된 Tailscale IPv4 100.x.y.z:포트 우선 → 사설 LAN → 127.0.0.1 + 안내 1줄),
+     큰 고정폭 6자리 PIN(`482 917`), 만료 카운트다운(`5분 후 자동 닫힘 · 1회 사용 후 즉시 만료`).
+   - 영구 Bearer 토큰은 카드·결과 어디에도 표시하지 않는다. 5분 타이머 만료·`닫기` 클릭·PIN 사용 완료 시 자동 소멸.
+   - 카드 단독 PNG 캡처(기본 0.4초 표시 뒤 `QWidget.grab()`, 불투명 배경 합성)를 `outputs/skydive`에 저장.
+3) 원격 우체통 화이트리스트 15번째 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14 → 15개):
+   - `remote.pair_card`: 1회용 PIN 발급 → 카드 팝업·캡처 → `results/`로 스크린샷 아티팩트 복사(기존 `copy_screenshot_artifacts`).
+   - JSON/MD 결과에는 `status`, `expires_in_sec`, `bind_host`, `port`, `tailscale_url`, `screenshot_file`만 기록
+     (**PIN 평문·영구 토큰은 텍스트 결과에 절대 남기지 않는다** — 필드 화이트리스트 + 캡처 이미지로만 전달).
+   - `remote_api`가 꺼져 있으면 친절한 상태 메시지(`remote_api_off`)로 안내한다.
+4) 버전 1.15.2 · `CHANGELOG_v1.15.2.md` · `tests/test_v1152_remote_pair_card.py` · 미리보기 `aki-v1152-pair-card.png`.
 
 v1.15.1 (2026-12-30):
 1) 업스케일 공식 아키 초상 교체 — `assets/aki_mini_avatar.png`:
@@ -178,7 +196,7 @@ v1.10.0:
      카드마다 승인 번호·종류·요약·실행 대상·위험 사유·생성 시각 + `✅ 승인 및 실행` / `❌ 거부` 버튼.
    - `TrayController.decide_approval()`은 결과를 트레이 알림 + 짧은 `AppearanceBridge` 상태
      (성공 talking/happy, 차단·실패 idle/sad)로 보여 준다.
-3) 원격 우체통 승인 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14개):
+3) 원격 우체통 승인 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14개 → v1.15.2에서 `remote.pair_card` 추가로 15개):
    - `approval.list`(읽기 전용): 대기 항목 ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각.
    - `approval.decide`: `{"action_id": "...", "decision": "approve"|"reject"}`만 허용. approve면 통합
      실행기로 실행하고 결과 요약(마스킹·출력 상한)을 반환. action_id 필수·형식·존재 확인, decision 화이트리스트,
@@ -336,4 +354,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.15.1"
+__version__ = "1.15.2"

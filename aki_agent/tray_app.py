@@ -856,6 +856,8 @@ class TrayController:
         self._discord_devices_cache: dict[str, Any] = {"inputs": [], "outputs": [], "error": ""}
         self._browser_status_cache: dict[str, Any] = {"ts": 0.0, "val": {}}
         self.last_discord_proxy_status: dict[str, Any] = {}
+        # v1.15.2: 5분 1회용 페어링 카드 창(살아 있는 동안 참조 유지 — 닫히면 None)
+        self._pair_card_window: Any | None = None
 
     # --- v1.7.0 장기 기억·리마인더 -------------------------------------
     def memory_store_instance(self) -> Any | None:
@@ -1379,6 +1381,135 @@ class TrayController:
         )
         return True, "\n".join(lines), notice
 
+    def _resolved_screenshot_dir(self) -> Path:
+        """설정 `skydive.screenshot_dir`(상대 경로면 base_dir 기준)를 절대 경로로 푼다."""
+        sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
+        shot_dir_raw = (sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None
+        if shot_dir_raw and not Path(str(shot_dir_raw)).is_absolute():
+            return (self.base_dir / str(shot_dir_raw)).resolve()
+        if shot_dir_raw:
+            return Path(str(shot_dir_raw)).resolve()
+        return (self.base_dir / "outputs" / "skydive").resolve()
+
+    # --- v1.15.2: 5분 1회용 페어링 카드(remote.pair_card) ------------------
+    def _pair_card_off_result(self) -> dict[str, Any]:
+        """remote_api가 꺼져 있을 때의 친절한 안내 결과(영구 토큰·PIN 없음)."""
+        try:
+            info = self.remote_connection_info()
+        except Exception:
+            info = {}
+        bind_host = str(info.get("bind_host") or "127.0.0.1")
+        try:
+            port = int(info.get("port") or 8765)
+        except (TypeError, ValueError):
+            port = 8765
+        msg = (
+            "PC의 폰 리모컨 서버(remote_api)가 꺼져 있어 1회용 연결 카드를 만들 수 없어요. "
+            "config/agent.json의 remote_api.enabled를 true로 켜고 host를 Tailscale IP(100.x.y.z)로 맞춘 뒤 "
+            "아키를 다시 시작해 주세요."
+        )
+        return {
+            "status": "remote_api_off",
+            "expires_in_sec": 0,
+            "bind_host": bind_host,
+            "port": port,
+            "tailscale_url": str(info.get("tailscale_url") or ""),
+            "screenshot_file": "",
+            "message": msg,
+            "error_code": "remote_api_off",
+        }
+
+    def _show_pair_card_on_main_thread(self, model: Any, shot_dir: Path) -> dict[str, Any]:
+        """(GUI 메인 스레드) 페어링 카드를 띄우고 카드 단독 PNG로 캡처한다."""
+        from aki_agent.pair_card_window import show_pair_card_and_capture
+
+        prev = self._pair_card_window
+        if prev is not None:
+            try:
+                prev.close()
+            except Exception:
+                pass
+            self._pair_card_window = None
+
+        def _clear() -> None:
+            self._pair_card_window = None
+
+        res = show_pair_card_and_capture(model, screenshot_dir=shot_dir, on_closed=_clear)
+        self._pair_card_window = res.get("window")
+        return res
+
+    def remote_pair_card_mailbox_handler(self) -> dict[str, Any]:
+        """v1.15.2: 원격 우체통 `remote.pair_card` 실행기.
+
+        5분 1회용 PIN 발급 → 나전칠기 카드 팝업·단독 캡처 → 비비밀 결과만 돌려준다(PIN·영구 토큰 절대 미포함).
+        JobWatcher 스레드에서 호출될 수 있어 카드 창은 Qt 메인 스레드로 넘겨 실행한다.
+        """
+        api = self.remote_api
+        if api is None or not api.is_running:
+            return self._pair_card_off_result()
+        from aki_agent.pair_card_window import PAIR_CARD_TTL_SEC, build_pair_card_model, run_on_qt_main_thread
+
+        issued = api.issue_one_time_pin(ttl_sec=PAIR_CARD_TTL_SEC)
+        pin = str(issued.get("pin") or "")
+        try:
+            ttl = int(round(float(issued.get("expires_in_sec") or PAIR_CARD_TTL_SEC)))
+        except (TypeError, ValueError):
+            ttl = PAIR_CARD_TTL_SEC
+        remaining = int(round(api.one_time_pin_remaining() or 0)) or ttl
+        model = build_pair_card_model(
+            pin,
+            bind_host=api.host,
+            port=api.actual_port,
+            expires_in_sec=ttl,
+        )
+        shot_dir = self._resolved_screenshot_dir()
+        try:
+            res = run_on_qt_main_thread(lambda: self._show_pair_card_on_main_thread(model, shot_dir))
+        except Exception as exc:  # noqa: BLE001
+            try:
+                api._reset_one_time_pin_for_tests()
+            except Exception:
+                pass
+            return {
+                "status": "failed",
+                "expires_in_sec": 0,
+                "bind_host": api.host,
+                "port": api.actual_port,
+                "tailscale_url": model.address if model.address_kind == "tailscale" else "",
+                "screenshot_file": "",
+                "message": f"페어링 카드 창을 띄우지 못했어요: {exc}",
+                "error_code": "pair_card_window_failed",
+            }
+        remaining = max(1, min(ttl, remaining))
+        return {
+            "status": "ok",
+            "expires_in_sec": remaining,
+            "bind_host": api.host,
+            "port": api.actual_port,
+            "tailscale_url": model.address if model.address_kind == "tailscale" else "",
+            "screenshot_file": str(res.get("screenshot_file") or ""),
+            "message": "",
+        }
+
+    def _on_one_time_pin_consumed(self) -> None:
+        """1회용 PIN이 폰에서 성공적으로 쓰이면 카드 창을 즉시 닫는다(HTTP 스레드 → GUI 메인 스레드)."""
+
+        def _close() -> None:
+            win = self._pair_card_window
+            if win is not None:
+                try:
+                    win.mark_one_time_pin_used()
+                except Exception:
+                    pass
+                self._pair_card_window = None
+
+        try:
+            from aki_agent.pair_card_window import post_to_qt_main_thread
+
+            post_to_qt_main_thread(_close)
+        except Exception:
+            pass
+
     def _remote_model_switch(self, model_name: str) -> dict[str, Any]:
         ok, msg = self.switch_ollama_model(str(model_name or ""))
         return {"ok": bool(ok), "model": self.current_ollama_model(), "message": msg}
@@ -1456,11 +1587,7 @@ class TrayController:
         api_cfg = self.cfg.remote_api if isinstance(self.cfg.remote_api, dict) else {}
         sk_cfg = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
         shot_dir_raw = (sk_cfg or {}).get("screenshot_dir") if isinstance(sk_cfg, dict) else None
-        resolved_shot_dir = (
-            (self.base_dir / shot_dir_raw).resolve()
-            if shot_dir_raw and not Path(str(shot_dir_raw)).is_absolute()
-            else (Path(str(shot_dir_raw)).resolve() if shot_dir_raw else (self.base_dir / "outputs" / "skydive").resolve())
-        )
+        resolved_shot_dir = self._resolved_screenshot_dir()
 
         if self.job_watcher is None and (bool(jobs_cfg.get("enabled", False)) or bool(api_cfg.get("enabled", False))):
             from aki_agent.remote_task import RemoteTaskRunner
@@ -1490,6 +1617,7 @@ class TrayController:
                 reminder_status_provider=self.reminder_status_snapshot,
                 approval_list_provider=self.list_pending_approvals,
                 approval_decider=self.decide_approval,
+                pair_card_provider=self.remote_pair_card_mailbox_handler,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1515,6 +1643,7 @@ class TrayController:
                     discord_status_provider=self.discord_proxy_status,
                     discord_toggler=self._remote_discord_toggle,
                     emergency_stop_handler=self._remote_emergency_stop,
+                    one_time_pin_consumed_callback=self._on_one_time_pin_consumed,
                 )
             except Exception as exc:
                 self.last_remote_status = f"원격 API 설정 오류: {exc}"
@@ -2497,6 +2626,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("aki-agent")
+    # v1.15.2: 원격 우체통 스레드 → Qt 메인 스레드로 페어링 카드 작업을 넘기는 디스패처(메인 스레드에서 1회 초기화)
+    try:
+        from aki_agent.pair_card_window import init_qt_dispatcher
+
+        init_qt_dispatcher()
+    except Exception:
+        pass
 
     controller = TrayController(base_dir=base_dir)
     icon = _create_default_icon()
@@ -2559,6 +2695,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         if mini is not None:
             try:
                 mini.dispose()
+            except Exception:
+                pass
+        # v1.15.2: 1회용 페어링 카드 창 정리
+        pair_card = getattr(controller, "_pair_card_window", None)
+        if pair_card is not None:
+            try:
+                pair_card.close()
             except Exception:
                 pass
         controller.shutdown()

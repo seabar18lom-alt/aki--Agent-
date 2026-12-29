@@ -223,9 +223,9 @@ class TestV140VersionAndDocs(unittest.TestCase):
     def test_version_example_config_spec_changelog_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.1")
+        self.assertEqual(aki_agent.__version__, "1.15.2")
         example = _example()
-        self.assertEqual(example["version"], "1.15.1")
+        self.assertEqual(example["version"], "1.15.2")
         wake = example["wake_word"]
         self.assertTrue(wake["watchdog_enabled"])
         self.assertEqual(wake["watchdog_backoff_sec"], 1.0)
@@ -263,7 +263,7 @@ class TestV140VersionAndDocs(unittest.TestCase):
         from aki_agent.wake_word import wake_config_from_agent
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.1", readme)
+        self.assertIn("# aki-agent v1.15.2", readme)
         self.assertIn("v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)", readme)
         self.assertIn("v1.2.0 핵심 변경 (보이스 전용 전환)", readme)
         self.assertIn("v1.2.0에서 `대화창 열기`도 제거", readme)
@@ -272,7 +272,7 @@ class TestV140VersionAndDocs(unittest.TestCase):
         self.assertIn("신경망", readme)  # 한계 안내
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.15.1")
+        self.assertEqual(cfg.version, "1.15.2")
         self.assertEqual(cfg.voice_id["enabled"], False)
         vcfg = VoiceIdConfig.from_agent(cfg)
         self.assertFalse(vcfg.enabled)
@@ -678,7 +678,7 @@ class TestWakeStatusAction(unittest.TestCase):
             self.assertEqual(len(out["recent_restarts"]), 5)  # 최근 5건만
             self.assertLessEqual(len(out["last_error"]), 200)  # 에러 요약 길이 제한
             self.assertTrue(out["voice_id_enabled"])
-            self.assertEqual(out["version"], "1.15.1")
+            self.assertEqual(out["version"], "1.15.2")
             self.assertIn("timestamp", out)
 
     def test_wake_status_without_provider_or_with_error_is_safe(self) -> None:

@@ -1069,6 +1069,20 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
                 parts.append(f"prefix={applied['filename_prefix']}")
             if parts:
                 lines.append(f"- **적용 파라미터**: {', '.join(parts)}")
+    # v1.15.2: 폰 리모컨 1회용 페어링 카드(remote.pair_card) 결과 표시 — 비비밀 값만, PIN은 이미지에서만
+    if doc.get("action") == "remote.pair_card":
+        if doc.get("tailscale_url"):
+            lines.append(f"- **PC 주소**: `{doc.get('tailscale_url')}`")
+        if doc.get("bind_host") or doc.get("port"):
+            lines.append(f"- **바인딩 주소**: {doc.get('bind_host') or ''}:{doc.get('port') or ''}")
+        if doc.get("expires_in_sec"):
+            lines.append(
+                f"- **유효 시간**: 약 {doc.get('expires_in_sec')}초 (5분 후 자동 닫힘 · 1회 사용 후 즉시 만료)"
+            )
+        if doc.get("screenshot_file"):
+            lines.append(f"- **카드 캡처 파일**: `{doc.get('screenshot_file')}`")
+        if doc.get("screenshot_file") or doc.get("expires_in_sec"):
+            lines.append("- **1회용 PIN**: 보안상 텍스트로 기록하지 않았어요 — 캡처 이미지에서 확인하세요")
     # v0.9.1: 원격 업데이트(agent.update) 결과 표시
     if "updated" in doc or "latest_version" in doc:
         lines.append(f"- **업데이트 적용**: updated={bool(doc.get('updated'))}, check_only={bool(doc.get('check_only'))}")

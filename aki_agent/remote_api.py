@@ -7,6 +7,9 @@
 - 모든 `/api/*` 엔드포인트는 Bearer 토큰(`Authorization: Bearer <token>` 또는 `X-Aki-Token`) 인증이 필수이며
   누락·불일치·토큰 미설정 시 `401 Unauthorized`를 반환한다.
   선택형 페어링 PIN(`POST /api/pair`)은 실패 횟수 제한(60초당 5회)과 상수시간 비교를 거쳐 세션 Bearer 토큰을 발급한다.
+- v1.15.2: `issue_one_time_pin(ttl_sec=300)`으로 **5분 1회용 6자리 PIN**을 메모리에만 발급할 수 있다.
+  `POST /api/pair`는 설정 PIN과 1회용 PIN을 모두 허용하며, 1회용 PIN은 성공 시 즉시 소비되어 재사용 불가·5분 만료·기존 실패 레이트리밋을 그대로 적용받는다.
+  디스크(`agent.json` 등)에는 저장하지 않는다.
 - 모든 요청의 `Host` 헤더를 허용된 루프백/Tailscale(/LAN) 호스트로 검증하고, 상태 변경 `POST` 요청은
   `Origin` 동일 출처 및 `Sec-Fetch-Site` CSRF 검사를 적용한다.
 - 승인 결정(`/api/approvals/decide`)은 `ApprovalRunner`의 기존 3중 재앙급 명령 차단을 그대로 경유한다.
@@ -48,6 +51,10 @@ MAX_REQUEST_BODY_BYTES = 256 * 1024
 SESSION_TOKEN_TTL_SEC = 24 * 3600
 PAIR_MAX_FAILURES = 5
 PAIR_WINDOW_SEC = 60.0
+#: v1.15.2: 5분 1회용 페어링 PIN
+ONE_TIME_PIN_TTL_SEC = 300
+ONE_TIME_PIN_MAX_TTL_SEC = 300
+ONE_TIME_PIN_DIGITS = 6
 
 MODEL_PRESET_7B = "qwen2.5:7b"
 MODEL_PRESET_14B = "qwen2.5:14b-instruct-q4_K_M"
@@ -364,6 +371,14 @@ def _constant_time_token_ok(provided: str, expected: str) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+def _normalize_one_time_pin(provided: str) -> str:
+    """`482 917`·`482-917`처럼 띄어쓰기·하이픈이 섞인 입력에서 구분자를 지운다."""
+    raw = str(provided or "").strip()
+    for ch in (" ", "\t", "\u00a0", "-"):
+        raw = raw.replace(ch, "")
+    return raw
+
+
 def _infer_model_tier(model_name: str) -> str:
     low = str(model_name or "").strip().lower()
     if "14b" in low:
@@ -475,6 +490,7 @@ class RemoteAPIServer:
         capture_handler: Callable[[], dict[str, Any]] | None = None,
         token: str | None = None,
         pairing_pin: str | None = None,
+        one_time_pin_consumed_callback: Callable[[], Any] | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -521,6 +537,10 @@ class RemoteAPIServer:
         self._session_lock = threading.Lock()
         self._session_tokens: dict[str, float] = {}
         self._pair_failures: dict[str, list[float]] = {}
+        # v1.15.2: 5분 1회용 PIN 슬롯 — 메모리에만 보관(디스크·로그·설정 저장 안 함)
+        self._one_time_pin: str = ""
+        self._one_time_pin_expires: float = 0.0
+        self._one_time_pin_consumed_callback = one_time_pin_consumed_callback
         self._last_capture_path: Path | None = None
 
         self._httpd: _ThreadingHTTPServer | None = None
@@ -543,6 +563,78 @@ class RemoteAPIServer:
             self._prune_sessions_locked()
             self._session_tokens[tok] = expires
         return tok
+
+    # --- v1.15.2: 5분 1회용 6자리 PIN(메모리 전용) ---------------------------
+    def issue_one_time_pin(self, ttl_sec: float = ONE_TIME_PIN_TTL_SEC) -> dict[str, Any]:
+        """5분(기본 300초) 1회용 6자리 숫자 PIN을 메모리에만 발급한다.
+
+        - 디스크(`agent.json` 등)에 저장하지 않는다.
+        - 새로 발급하면 이전 1회용 PIN 슬롯은 즉시 대체된다.
+        - 반환값의 `pin`은 카드 화면·캡처에만 쓰고 로그·텍스트 결과에 남기지 않는다.
+        """
+        try:
+            ttl = float(ttl_sec)
+        except (TypeError, ValueError):
+            ttl = float(ONE_TIME_PIN_TTL_SEC)
+        if ttl <= 0 or ttl != ttl:  # 0·음수·NaN 방어
+            ttl = float(ONE_TIME_PIN_TTL_SEC)
+        ttl = min(ttl, float(ONE_TIME_PIN_MAX_TTL_SEC))
+        pin = f"{secrets.randbelow(10 ** ONE_TIME_PIN_DIGITS):0{ONE_TIME_PIN_DIGITS}d}"
+        expires = time.monotonic() + ttl
+        with self._session_lock:
+            self._one_time_pin = pin
+            self._one_time_pin_expires = expires
+        return {"pin": pin, "ttl_sec": ttl, "expires_in_sec": ttl}
+
+    def one_time_pin_remaining(self) -> float:
+        """현재 1회용 PIN의 남은 유효 시간(초). 없거나 만료면 0."""
+        with self._session_lock:
+            if not self._one_time_pin:
+                return 0.0
+            remaining = self._one_time_pin_expires - time.monotonic()
+            if remaining <= 0:
+                self._one_time_pin = ""
+                self._one_time_pin_expires = 0.0
+                return 0.0
+            return float(remaining)
+
+    def has_active_one_time_pin(self) -> bool:
+        return self.one_time_pin_remaining() > 0.0
+
+    def _consume_one_time_pin(self, provided: str) -> bool:
+        """제공된 PIN이 활성 1회용 PIN과 일치하면 즉시 소비하고 True(재사용 불가)."""
+        cand = _normalize_one_time_pin(provided)
+        if not cand:
+            return False
+        now = time.monotonic()
+        with self._session_lock:
+            pin = self._one_time_pin
+            expires = self._one_time_pin_expires
+            if not pin:
+                return False
+            if now >= expires:
+                self._one_time_pin = ""
+                self._one_time_pin_expires = 0.0
+                return False
+            if _constant_time_token_ok(cand, pin):
+                self._one_time_pin = ""
+                self._one_time_pin_expires = 0.0
+                consumed = True
+            else:
+                consumed = False
+        if consumed:
+            cb = self._one_time_pin_consumed_callback
+            if callable(cb):
+                try:
+                    cb()
+                except Exception as exc:  # noqa: BLE001 - 콜백 실패가 페어링을 깨면 안 된다
+                    logger.warning("[RemoteAPI] 1회용 PIN 사용 콜백 실패: %s", exc)
+        return consumed
+
+    def _reset_one_time_pin_for_tests(self) -> None:
+        with self._session_lock:
+            self._one_time_pin = ""
+            self._one_time_pin_expires = 0.0
 
     def _prune_sessions_locked(self) -> None:
         now = time.monotonic()
@@ -1129,17 +1221,22 @@ class RemoteAPIServer:
                         return
                     expected_pin = api_server.resolve_pairing_pin()
                     provided_pin = str(body.get("pin") or "").strip()
-                    if not expected_pin:
-                        self._send_json(
-                            HTTPStatus.UNAUTHORIZED,
-                            {
-                                "ok": False,
-                                "error_code": "pairing_disabled",
-                                "error": "페어링 PIN이 설정되어 있지 않습니다. Bearer 토큰을 사용해 주세요.",
-                            },
-                        )
-                        return
-                    if not _constant_time_token_ok(provided_pin, expected_pin):
+                    configured_match = bool(expected_pin) and _constant_time_token_ok(provided_pin, expected_pin)
+                    one_time_match = False
+                    if not configured_match:
+                        # v1.15.2: 5분 1회용 PIN — 성공 시 즉시 소비(재사용 불가)
+                        one_time_match = api_server._consume_one_time_pin(provided_pin)
+                    if not configured_match and not one_time_match:
+                        if not expected_pin and not api_server.has_active_one_time_pin():
+                            self._send_json(
+                                HTTPStatus.UNAUTHORIZED,
+                                {
+                                    "ok": False,
+                                    "error_code": "pairing_disabled",
+                                    "error": "페어링 PIN이 설정되어 있지 않습니다. Bearer 토큰을 사용해 주세요.",
+                                },
+                            )
+                            return
                         api_server._record_pair_failure(client_ip)
                         self._send_json(
                             HTTPStatus.UNAUTHORIZED,

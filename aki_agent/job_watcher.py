@@ -2,7 +2,7 @@
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 14개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status` + v1.10.0 `approval.list`·`approval.decide`):
+- 화이트리스트 15개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status` + v1.10.0 `approval.list`·`approval.decide` + v1.15.2 `remote.pair_card`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
@@ -18,6 +18,9 @@
   13. `approval.list` (v1.10.0: 승인 대기 항목 ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각 — 읽기 전용)
   14. `approval.decide` (v1.10.0: `{"action_id": "...", "decision": "approve"|"reject"}` — 통합 실행기로 승인·실행/거부.
       재앙급 `shell.exec`·민감 필드 `browser.type`·이미 처리된 항목은 원격 승인으로도 무조건 차단)
+  15. `remote.pair_card` (v1.15.2: 5분 1회용 6자리 PIN 발급 → 나전칠기 페어링 카드 팝업(PC 주소 + 1회용 PIN) →
+      카드 단독 PNG 캡처를 results/로 복사. JSON/MD 결과에는 status·expires_in_sec·bind_host·port·tailscale_url·
+      screenshot_file만 기록하며 **영구 Bearer 토큰·PIN 평문은 텍스트 결과에 절대 남기지 않는다**)
 - Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
   다른 담당(제미나이 등) 파일은 건드리지 않는다.
 - 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
@@ -84,8 +87,12 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "reminder.status",
         "approval.list",
         "approval.decide",
+        "remote.pair_card",
     }
 )
+
+# v1.15.2: remote.pair_card 1회용 PIN 최대 유효 시간(초)
+PAIR_CARD_MAX_TTL_SEC = 300
 
 # v1.10.0: approval.decide의 action_id 형식(기존 uuid4 hex[:10] · 영문/숫자/._-만 허용)
 _APPROVAL_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -483,6 +490,7 @@ class JobWatcher:
         reminder_status_provider: Callable[[], dict[str, Any]] | None = None,
         approval_list_provider: Callable[[], list[dict[str, Any]]] | None = None,
         approval_decider: Callable[[str, str], dict[str, Any]] | None = None,
+        pair_card_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -550,6 +558,9 @@ class JobWatcher:
         # v1.10.0: 승인 대기 목록(approval.list) 공급자 · 승인/거부 실행기(approval.decide)
         self._approval_list_provider = approval_list_provider
         self._approval_decider = approval_decider
+
+        # v1.15.2: 5분 1회용 페어링 카드(remote.pair_card) 실행기 — TrayController가 연결
+        self._pair_card_provider = pair_card_provider
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -1320,6 +1331,177 @@ class JobWatcher:
             except Exception as exc:
                 logger.warning("[JobWatcher] 재시작 핸들러 호출 실패: %s", exc)
 
+    # --- v1.15.2 5분 1회용 페어링 카드(remote.pair_card) ---------------------
+    #: 텍스트 결과(JSON·MD)에 기록해도 되는 비비밀 필드만 허용한다(PIN·영구 토큰 차단)
+    _PAIR_CARD_RESULT_KEYS: tuple[str, ...] = (
+        "status",
+        "expires_in_sec",
+        "bind_host",
+        "port",
+        "tailscale_url",
+        "screenshot_file",
+    )
+
+    @staticmethod
+    def _sanitize_pair_card_result(raw: Any) -> dict[str, Any]:
+        """`remote.pair_card` 실행기 응답에서 허용 필드만 뽑는다 — PIN·영구 토큰 필드는 절대 통과되지 않는다."""
+        src = raw if isinstance(raw, dict) else {}
+        status = str(src.get("status") or "failed").strip().lower()
+        if status not in ("ok", "remote_api_off", "unavailable", "failed"):
+            status = "failed"
+        try:
+            expires = int(round(float(src.get("expires_in_sec") or 0)))
+        except (TypeError, ValueError):
+            expires = 0
+        try:
+            port = int(src.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        return {
+            "status": status,
+            "expires_in_sec": max(0, min(PAIR_CARD_MAX_TTL_SEC, expires)),
+            "bind_host": str(src.get("bind_host") or "")[:80],
+            "port": port,
+            "tailscale_url": str(src.get("tailscale_url") or "")[:200],
+            "screenshot_file": str(src.get("screenshot_file") or "")[:500],
+        }
+
+    def _pair_card_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        error_code: str,
+        error: str,
+        started: str | None = None,
+    ) -> dict[str, Any]:
+        msg = str(error or "")[:400]
+        return {
+            "request_id": request_id,
+            "action": "remote.pair_card",
+            "status": "failed",
+            "source": source,
+            "title": str((payload or {}).get("title") or "폰 리모컨 1회용 연결 카드"),
+            "started_at": started or _utc_now(),
+            "finished_at": _utc_now(),
+            "brain": "",
+            "provider": "",
+            "model": "",
+            "used_fallback": False,
+            "escalated": False,
+            "routing_reason": "",
+            "tool_calls": [],
+            "needs_approval": False,
+            "approval_action_id": "",
+            "expires_in_sec": 0,
+            "bind_host": "",
+            "port": 0,
+            "tailscale_url": "",
+            "screenshot_file": "",
+            "response": msg,
+            "stdout": msg,
+            "prompt": redact_sensitive_text(str((payload or {}).get("prompt") or "")),
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": error_code,
+            "error": msg,
+        }
+
+    def _handle_remote_pair_card(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
+        """v1.15.2: 5분 1회용 PIN + 페어링 카드 팝업 + 카드 단독 캡처(results/ 복사)."""
+        started = _utc_now()
+        title = str((payload or {}).get("title") or "폰 리모컨 1회용 연결 카드")
+        base: dict[str, Any] = {
+            "request_id": request_id,
+            "action": "remote.pair_card",
+            "source": source,
+            "title": title,
+            "started_at": started,
+            "brain": "",
+            "provider": "",
+            "model": "",
+            "used_fallback": False,
+            "escalated": False,
+            "routing_reason": "",
+            "tool_calls": [],
+            "needs_approval": False,
+            "approval_action_id": "",
+            "prompt": "",
+            "artifacts": [],
+            "artifact_warnings": [],
+        }
+        provider = self._pair_card_provider
+        if not callable(provider):
+            msg = "페어링 카드 실행기가 연결되어 있지 않아요. PC에서 트레이 앱(아키)을 실행한 뒤 다시 요청해 주세요."
+            base.update(
+                {
+                    "status": "unavailable",
+                    "expires_in_sec": 0,
+                    "bind_host": "",
+                    "port": 0,
+                    "tailscale_url": "",
+                    "screenshot_file": "",
+                    "response": msg,
+                    "stdout": msg,
+                    "error_code": "pair_card_unavailable",
+                    "error": msg,
+                    "finished_at": _utc_now(),
+                }
+            )
+            return base
+        try:
+            raw = provider()
+        except Exception as exc:  # noqa: BLE001 - 카드 실패도 결과 파일로 남긴다
+            msg = f"페어링 카드를 띄우다가 오류가 났어요: {exc}"
+            base.update(
+                {
+                    "status": "failed",
+                    "expires_in_sec": 0,
+                    "bind_host": "",
+                    "port": 0,
+                    "tailscale_url": "",
+                    "screenshot_file": "",
+                    "response": msg,
+                    "stdout": msg,
+                    "error_code": "pair_card_failed",
+                    "error": msg[:400],
+                    "finished_at": _utc_now(),
+                }
+            )
+            return base
+
+        clean = self._sanitize_pair_card_result(raw)
+        raw_msg = str((raw or {}).get("message") or "").strip() if isinstance(raw, dict) else ""
+        base.update(clean)
+        base["finished_at"] = _utc_now()
+        if clean["status"] == "ok":
+            if clean["tailscale_url"]:
+                url_line = f"- PC 주소: {clean['tailscale_url']}\n"
+            elif clean["bind_host"] and clean["bind_host"] not in ("127.0.0.1", "::1", "localhost"):
+                url_line = f"- PC 주소: http://{clean['bind_host']}:{clean['port']}\n"
+            else:
+                url_line = "- PC 주소: 카드 캡처 이미지의 주소를 확인하세요(Tailscale 주소 미감지)\n"
+            base["response"] = (
+                "폰 리모컨 1회용 연결 카드를 PC 화면에 띄우고 캡처했어요.\n"
+                + url_line
+                + f"- 유효 시간: 약 {clean['expires_in_sec']}초(5분 후 자동 닫힘 · 1회 사용 후 즉시 만료)\n"
+                "- 1회용 6자리 PIN은 보안상 텍스트로 남기지 않았어요 — results 폴더에 복사된 캡처 이미지에서 확인하세요."
+            )
+            base["stdout"] = base["response"]
+            # 카드 단독 캡처 PNG를 results/로 복사(artifacts·artifact_warnings 기록)
+            self._copy_result_artifacts(request_id, base)
+            artifacts = [a for a in (base.get("artifacts") or []) if isinstance(a, dict)]
+            if artifacts:
+                # 결과 JSON의 screenshot_file은 Drive results/에서 바로 찾을 수 있는 복사본 파일명으로 맞춘다.
+                base["screenshot_file"] = str(artifacts[0].get("name") or artifacts[0].get("path") or "")
+        else:
+            msg = raw_msg or "폰 리모컨 1회용 연결 카드를 만들지 못했어요."
+            base["response"] = msg
+            base["stdout"] = msg
+            base["error_code"] = str((raw or {}).get("error_code") or clean["status"] or "pair_card_failed") if isinstance(raw, dict) else "pair_card_failed"
+            base["error"] = msg[:400]
+        return base
+
     # --- v0.9.1 캡처 파일 자동 복사 -------------------------------------
     def _copy_result_artifacts(self, request_id: str, result: dict[str, Any]) -> None:
         """작업 결과가 만든 스크린샷을 results/로 복사하고 artifacts/artifact_warnings를 남긴다(실패해도 작업은 유지)."""
@@ -1614,6 +1796,16 @@ class JobWatcher:
         ):
             if key in task_result:
                 doc[key] = task_result.get(key)
+        # v1.15.2: 폰 리모컨 1회용 페어링 카드(remote.pair_card) 결과 필드 — 비비밀 값만
+        for key in (
+            "expires_in_sec",
+            "bind_host",
+            "port",
+            "tailscale_url",
+            "screenshot_file",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
         # v0.9.1: 원격 업데이트(agent.update) 결과 필드
         for key in (
             "updated",
@@ -1738,6 +1930,11 @@ class JobWatcher:
                     request_id, payload, source, "duplicate_request_id", res.error, started
                 )
                 self._write_task_result_files(res, res.result, source)
+            elif action == "remote.pair_card":
+                res.result = self._pair_card_failure_dict(
+                    request_id, payload, source, "duplicate_request_id", res.error, started
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
@@ -1764,6 +1961,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "comfy.generate":
                 res.result = self._comfy_failure_dict(request_id, payload, source, err_code, err_msg, started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "remote.pair_card":
+                res.result = self._pair_card_failure_dict(request_id, payload, source, err_code, err_msg, started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
@@ -1822,6 +2022,31 @@ class JobWatcher:
                 out = self._handle_approval_list(payload)
             elif action == "approval.decide":
                 out = self._handle_approval_decide(payload)
+            elif action == "remote.pair_card":
+                result_dict = self._handle_remote_pair_card(request_id, payload, source)
+                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                status = "done" if ok else "failed"
+                self.store.mark(request_id, status, action)
+                res = JobResult(
+                    request_id=request_id,
+                    action=action,
+                    status=status,
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    result=result_dict,
+                    error_code="" if ok else str(result_dict.get("error_code") or "pair_card_failed"),
+                    error="" if ok else str(result_dict.get("error") or "폰 리모컨 1회용 연결 카드를 만들지 못했어요."),
+                    source=source,
+                )
+                json_path, md_path = self._write_task_result_files(res, result_dict, source)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    self._progress_finish(True, "폰 리모컨 1회용 연결 카드 캡처 완료")
+                else:
+                    self._progress_finish(False, f"페어링 카드 실패: {res.error}")
+                return res
             elif action == "system.shutdown":
                 out = self._handle_system_shutdown(payload, raw_job)
             elif action == "agent.say":
@@ -1924,6 +2149,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "comfy.generate":
                 res.result = self._comfy_failure_dict(request_id, payload, source, err_code, str(exc), started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "remote.pair_card":
+                res.result = self._pair_card_failure_dict(request_id, payload, source, err_code, str(exc), started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             self._progress_finish(False, f"원격 작업 실패: {exc}")

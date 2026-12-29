@@ -1,6 +1,6 @@
 """aki-agent v1.11.1 테스트 — 아키 공식 초상 미니 위젯 리디자인(파란 눈알 오브 퇴출).
 
-1. 버전/문서/예시 설정/스펙 계약(1.11.1) + 번들 `assets/aki_mini_avatar.png`(v1.15.1부터 512×512 RGBA 업스케일) + v1.2.0 보이스 전용 회귀 없음
+1. 버전/문서/예시 설정/스펙 계약(1.11.1) + 번들 `assets/aki_mini_avatar.png`(v1.15.2부터 512×512 RGBA 업스케일) + v1.2.0 보이스 전용 회귀 없음
 2. `resolve_mini_avatar_path`(번들·외부 교체·폴백) · `HudConfig.avatar_path` · `update_hud_config` · `validate_config`
 3. PySide6 오프스크린: 실제 PNG 로드(`has_avatar_pixmap() == True`), `96×118`·초상 72×72·포트레이트 88×88,
    텍스트 입력 위젯 0개, `idle`/`working`/`talking`×감정 렌더링 예외 0건 + 상태별 픽셀 차이
@@ -68,16 +68,16 @@ class TestV1111Contract(unittest.TestCase):
     def test_version_docs_asset_and_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.1")
+        self.assertEqual(aki_agent.__version__, "1.15.2")
         example = _example()
-        self.assertEqual(example["version"], "1.15.1")
+        self.assertEqual(example["version"], "1.15.2")
         hud = example["hud"]
         self.assertEqual(hud["avatar_path"], "")
         self.assertIn("공식 아키 초상", hud["note"])
         self.assertIn("avatar_path", hud["note"])
         self.assertIn("독점 전체화면", hud["note"])
 
-        # 번들 공식 아키 초상(v1.15.1 업스케일 512×512 RGBA PNG, 투명 배경 · 가벼운 용량)
+        # 번들 공식 아키 초상(v1.15.2 업스케일 512×512 RGBA PNG, 투명 배경 · 가벼운 용량)
         self.assertTrue(ASSET_PATH.is_file(), ASSET_PATH)
         self.assertEqual(_png_size(ASSET_PATH), (512, 512))
         size = ASSET_PATH.stat().st_size
@@ -115,7 +115,7 @@ class TestV1111Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.1", readme)
+        self.assertIn("# aki-agent v1.15.2", readme)
         self.assertIn("v1.11.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.1.md", readme)
         for token in ("aki_mini_avatar.png", "avatar_path", "AKI ●", "96×118", "보이스 전용"):
@@ -430,7 +430,7 @@ def render_preview_sheet(out_path: str | Path) -> Path:
     title_font.setBold(True)
     p.setFont(title_font)
     p.drawText(QRectF(pad, 12, width - pad * 2, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-               "aki-agent v1.15.1 · 아키 공식 초상 미니 위젯 (96×118px)")
+               "aki-agent v1.15.2 · 아키 공식 초상 미니 위젯 (96×118px)")
     sub_font = QFont(kr_font, 1)
     sub_font.setPixelSize(12)
     p.setFont(sub_font)
