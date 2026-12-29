@@ -343,7 +343,7 @@ class TestProgressUiOffscreen(unittest.TestCase):
             return QRect(tl.x(), tl.y(), w.width(), w.height())
 
         r_bar = rect(popup.progress_bar)
-        r_btn = rect(popup.chat_btn)
+        r_btn = rect(popup.pin_btn)
         self.assertTrue(popup.rect().contains(r_bar))
         self.assertFalse(r_bar.intersects(r_btn))
         self.assertLessEqual(r_bar.bottom(), r_btn.top())

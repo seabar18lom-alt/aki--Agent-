@@ -1,4 +1,9 @@
-"""aki-agent v0.7.3 '아키야' 호출 시 나타나는 우측 하단 미니 팝업 오버레이 UI (PySide6).
+"""aki-agent v1.2.0 '아키야' 호출 시 나타나는 우측 하단 미니 팝업 오버레이 UI (PySide6).
+
+v1.2.0 변경 (보이스 전용):
+- 하단 '대화창 열기' 버튼(`chat_btn`)·`open_chat_clicked` 신호·`ghostBtn` QSS 제거.
+  남는 버튼은 '📌 핀 고정' 하나뿐이며, 텍스트 대화창 없이 음성으로만 대화한다.
+- 듣는 중 부제 문구를 '듣고 있어요 — 말씀해 주세요'로 바꿨다.
 
 v0.7.3 변경:
 - 하단 '🎙️ 말하기' 버튼 및 관련 레이아웃·활성/비활성 상태·QSS·`mic_clicked` 신호 제거.
@@ -40,7 +45,7 @@ POPUP_STATE_LABELS: dict[str, str] = {
 
 POPUP_SUBTITLES: dict[str, str] = {
     "idle": "'아키야'를 기다리는 중",
-    "listening": "듣고 있어요 — 말하거나 대화창에서 입력하세요",
+    "listening": "듣고 있어요 — 말씀해 주세요",
     "thinking": "아키가 생각하는 중…",
     "speaking": "아키가 말하는 중…",
     "disabled": "음성 호출이 꺼져 있어요",
@@ -154,12 +159,12 @@ def build_popup_stylesheet() -> str:
         background: transparent;
     }}
     QWidget#chatInner {{ background: transparent; }}
-    QPushButton#ghostBtn, QPushButton#pinBtn {{
+    QPushButton#pinBtn {{
         background-color: rgba(148, 163, 184, 26); color: #CBD5E1;
         border: 1px solid rgba(148, 163, 184, 75);
         border-radius: 12px; padding: 8px 12px; font-size: 12px;
     }}
-    QPushButton#ghostBtn:hover, QPushButton#pinBtn:hover {{ background-color: rgba(148, 163, 184, 60); }}
+    QPushButton#pinBtn:hover {{ background-color: rgba(148, 163, 184, 60); }}
     QPushButton#pinBtn:checked {{
         background-color: rgba(76, 201, 240, 60); color: #7DD3FC; border: 1px solid #38BDF8;
     }}
@@ -298,7 +303,6 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             painter.end()
 
     class WakePopup(QWidget):
-        open_chat_clicked = Signal()
         pin_toggled = Signal(bool)
         close_clicked = Signal()
 
@@ -432,20 +436,15 @@ def create_wake_popup(base_dir: str | Path | None = None, *, avatar_path: str | 
             self.assistant_bubble.hide()
             self.chat_scroll.hide()
 
-            # --- 하단 버튼: 대화창 열기 · 핀 고정 (v0.7.3: '말하기' 버튼 제거) ---
+            # --- 하단 버튼: 핀 고정 (v1.2.0: '대화창 열기' 버튼 제거 · 보이스 전용) ---
             btn_row = QHBoxLayout()
             btn_row.setSpacing(8)
-            self.chat_btn = QPushButton("대화창 열기")
-            self.chat_btn.setObjectName("ghostBtn")
-            self.chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.chat_btn.clicked.connect(self.open_chat_clicked.emit)
             self.pin_btn = QPushButton("📌 핀 고정")
             self.pin_btn.setObjectName("pinBtn")
             self.pin_btn.setCheckable(True)
             self.pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pin_btn.setToolTip("켜면 자동 숨김을 하지 않고 팝업을 유지합니다")
             self.pin_btn.toggled.connect(self.pin_toggled.emit)
-            btn_row.addWidget(self.chat_btn, 1)
             btn_row.addWidget(self.pin_btn, 1)
             lay.addLayout(btn_row)
 

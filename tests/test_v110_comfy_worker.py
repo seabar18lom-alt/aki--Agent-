@@ -1,4 +1,4 @@
-"""aki-agent v1.1.0 테스트 — ComfyUI 로컬 API(127.0.0.1:8188) 템플릿 실행 워커 & 원격 우체통 comfy.generate.
+"""aki-agent v1.2.0 테스트 — ComfyUI 로컬 API(127.0.0.1:8188) 템플릿 실행 워커 & 원격 우체통 comfy.generate.
 
 검증 범위:
 1. Mock ComfyUI 로컬 HTTP 서버로 종단 실행(템플릿 안전 치환, /prompt 제출, /history/{prompt_id} 다회 폴링,
@@ -8,7 +8,7 @@
 4. 선택형 auto_start 복구 및 셸 실행기(cmd.exe/powershell.exe) 차단
 5. 보안 차단: 허용 경로 밖 탈출(../, 절대 경로, 심볼릭 링크), 비-JSON 템플릿, 비-루프백 URL
 6. v0.9.1 copy_screenshot_artifacts 동일 안전 한도(허용 이미지 확장자 한정, 용량 초과 차단)
-7. 기존 config/agent.json(신규 comfyui 키 없음) 호환성 및 기존 액션 비회귀, v1.1.0 버전/예시/스펙/체인지로그 계약
+7. 기존 config/agent.json(신규 comfyui 키 없음) 호환성 및 기존 액션 비회귀, v1.2.0 버전/예시/스펙/체인지로그 계약
 """
 
 from __future__ import annotations
@@ -663,13 +663,13 @@ class TestComfyWorkerV110(unittest.TestCase):
             watcher = JobWatcher({"enabled": True, "remote_jobs_dir": str(Path(tmp) / "jobs")}, base_dir=Path(tmp))
             res = watcher.execute_job_dict({"action": "system.status", "request_id": "legacy-status-1", "payload": {}})
             self.assertEqual(res.status, "done")
-            self.assertEqual(res.result["version"], "1.1.0")
+            self.assertEqual(res.result["version"], "1.2.0")
 
     def test_v110_version_example_spec_changelog_contract(self) -> None:
-        """__version__, config/agent.example.json, AkiAgent.spec, CHANGELOG_v1.1.0.md 계약을 검증한다."""
-        self.assertEqual(aki_agent.__version__, "1.1.0")
+        """__version__, config/agent.example.json, AkiAgent.spec, CHANGELOG_v1.2.0.md 계약을 검증한다."""
+        self.assertEqual(aki_agent.__version__, "1.2.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.1.0")
+        self.assertEqual(example["version"], "1.2.0")
         self.assertIn("comfyui", example)
         self.assertEqual(example["comfyui"]["base_url"], "http://127.0.0.1:8188")
         self.assertEqual(example["comfyui"]["timeout_sec"], 300)
@@ -677,7 +677,7 @@ class TestComfyWorkerV110(unittest.TestCase):
 
         spec_text = (PKG_ROOT / "AkiAgent.spec").read_text(encoding="utf-8")
         self.assertIn("aki_agent.comfy_worker", spec_text)
-        self.assertTrue((PKG_ROOT / "CHANGELOG_v1.1.0.md").is_file())
+        self.assertTrue((PKG_ROOT / "CHANGELOG_v1.2.0.md").is_file())
 
 
 if __name__ == "__main__":

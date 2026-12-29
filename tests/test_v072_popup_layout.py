@@ -41,7 +41,7 @@ class TestWakePopupV072(unittest.TestCase):
         return QRect(tl.x(), tl.y(), widget.width(), widget.height())
 
     def _visible_sections(self):
-        names = ["pulse", "name_label", "badge", "close_btn", "sub_label", "chat_scroll", "chat_btn", "pin_btn"]
+        names = ["pulse", "name_label", "badge", "close_btn", "sub_label", "chat_scroll", "pin_btn"]
         out = []
         for name in names:
             w = getattr(self.popup, name)
@@ -66,7 +66,7 @@ class TestWakePopupV072(unittest.TestCase):
         # 순서: 헤더(파동) → 부제 → 대화 → 버튼
         y_pulse = self._rect(self.popup.pulse).bottom()
         y_sub = self._rect(self.popup.sub_label).top()
-        y_btn = self._rect(self.popup.chat_btn).top()
+        y_btn = self._rect(self.popup.pin_btn).top()
         self.assertLess(y_pulse, y_sub, f"{context}: pulse must be above subtitle")
         self.assertLess(self._rect(self.popup.sub_label).bottom(), y_btn, f"{context}: subtitle must be above buttons")
         if self.popup.chat_scroll.isVisible():
@@ -80,7 +80,7 @@ class TestWakePopupV072(unittest.TestCase):
                 self.assertLessEqual(bub_r.right(), chat_r.right())
                 self.assertEqual(bub_r.top(), chat_r.top())
             self.assertFalse(self._rect(self.popup.sub_label).intersects(chat_r), f"{context}: subtitle overlaps chat")
-            self.assertFalse(chat_r.intersects(self._rect(self.popup.chat_btn)), f"{context}: chat overlaps buttons")
+            self.assertFalse(chat_r.intersects(self._rect(self.popup.pin_btn)), f"{context}: chat overlaps buttons")
 
     # -- 구조·스타일 -------------------------------------------------------
     def test_translucent_card_and_removed_widgets(self):
@@ -94,13 +94,24 @@ class TestWakePopupV072(unittest.TestCase):
 
         self.assertTrue(self.popup.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
 
-        # 입력줄·전송 버튼·사용자 말풍선·안내문·signal 제거 확인 (v0.7.3: '말하기' 버튼도 제거)
-        for removed in ("input_edit", "send_btn", "chat_container_hint", "hint_label", "user_bubble", "text_submitted", "mic_btn", "mic_clicked"):
+        # 입력줄·전송 버튼·사용자 말풍선·안내문·signal 제거 확인
+        # (v0.7.3: '말하기' 버튼, v1.2.0: '대화창 열기' 버튼까지 제거 → 보이스 전용)
+        for removed in (
+            "input_edit",
+            "send_btn",
+            "chat_container_hint",
+            "hint_label",
+            "user_bubble",
+            "text_submitted",
+            "mic_btn",
+            "mic_clicked",
+            "chat_btn",
+            "open_chat_clicked",
+        ):
             self.assertFalse(hasattr(self.popup, removed), f"{removed} should be removed")
-        # 아키의 말 말풍선과 버튼 2개는 유지
+        # 아키의 말 말풍선과 '📌 핀 고정' 버튼 하나만 유지
         self.assertTrue(hasattr(self.popup, "assistant_bubble"))
-        for kept in ("chat_btn", "pin_btn"):
-            self.assertTrue(hasattr(self.popup, kept))
+        self.assertTrue(hasattr(self.popup, "pin_btn"))
         # set_user_text는 호환용 no-op — 아무것도 표시하지 않는다
         self.popup.set_user_text("내가 한 말")
         self.app.processEvents()
@@ -212,7 +223,7 @@ class TestWakePopupV072(unittest.TestCase):
         self.popup.set_assistant_text("")
         self.app.processEvents()
         self._assert_no_overlap("thinking-cleared")
-        self.assertLessEqual(self._rect(self.popup.chat_btn).bottom(), self.popup.height() - 18)
+        self.assertLessEqual(self._rect(self.popup.pin_btn).bottom(), self.popup.height() - 18)
 
 
 if __name__ == "__main__":

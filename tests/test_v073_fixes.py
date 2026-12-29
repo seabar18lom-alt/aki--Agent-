@@ -300,7 +300,9 @@ class TestWakePopupNoMicButtonV073(unittest.TestCase):
         try:
             self.assertFalse(hasattr(popup, "mic_btn"))
             self.assertFalse(hasattr(popup, "mic_clicked"))
-            self.assertTrue(hasattr(popup, "chat_btn"))
+            # v1.2.0: '대화창 열기' 버튼·신호도 제거(보이스 전용) → 남는 버튼은 핀 고정 하나
+            self.assertFalse(hasattr(popup, "chat_btn"))
+            self.assertFalse(hasattr(popup, "open_chat_clicked"))
             self.assertTrue(hasattr(popup, "pin_btn"))
             self.assertNotIn("micBtn", self.qss)
             self.assertNotIn("말하기", self.qss)
@@ -308,10 +310,12 @@ class TestWakePopupNoMicButtonV073(unittest.TestCase):
             popup.deleteLater()
             self.app.processEvents()
 
-    def test_listening_subtitle_mentions_chat_window_not_mic(self):
+    def test_listening_subtitle_is_voice_only(self):
         text = self.POPUP_SUBTITLES["listening"]
         self.assertIn("듣고 있어요", text)
-        self.assertIn("대화창", text)
+        self.assertIn("말씀해", text)
+        self.assertNotIn("대화창", text)
+        self.assertNotIn("입력", text)
         self.assertNotIn("말하기", text)
 
     def test_ack_does_not_appear_as_bubble_but_reply_does(self):

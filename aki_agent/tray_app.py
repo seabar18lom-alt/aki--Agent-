@@ -1,21 +1,19 @@
-"""aki-agent v0.7.1 시스템 트레이 앱 + 대화 창 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동.
+"""aki-agent v1.2.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
-v0.7.1: 설정 창 '음성 호출' 탭에 입력 장치 드롭다운·되돌림 장치 경고·실시간 입력 레벨/최근 들린 문장 진단,
-트레이 호출 테스트 알림을 추가했습니다.
+v1.2.0: 텍스트 대화창(`chat_dlg`)·트레이 `대화 창 열기` 메뉴·팝업 `대화창 열기` 버튼 연동을 제거했습니다.
+호출어 대화는 음성(호출어 → 응답 멘트 → STT 질문 → 두뇌 응답 → TTS)으로만 진행합니다.
+원격 API(`/api/chat`)와 폰 리모컨 핸들러는 UI가 아니므로 그대로 유지합니다.
 
 설계 원칙:
 - PySide6는 `run_tray_app()` 내부에서만 지연(lazy) import 한다.
 - 설정 저장(`save_tray_settings`)은 `config/agent.json`의 UI 노출 필드만 병합 갱신하고
   기존 사용자의 나머지 설정(youtube, paths, memory 등)은 절대 덮어쓰지 않는다.
-- `edge_tts` 폴백 발생 시 원인을 한국어로 요약해 트레이 상태/툴팁/배지/알림에 명확히 표시한다.
-- 대화 창은 멀티라인 입력(Enter 전송 / Shift+Enter 줄바꿈), 응답 중 상태 표시, 말풍선 자동 스크롤,
-  음성 재생 중지/다시듣기, 현재 `.pth`/`.ckpt`/`.wav` 상태 배지를 제공한다.
+- `edge_tts` 폴백 발생 시 원인을 한국어로 요약해 트레이 상태/툴팁/팝업/알림에 명확히 표시한다.
 - 트레이 메뉴 `업데이트 확인` 및 시작 시 자동 확인을 `perform_update()`에 실제 연결한다.
 """
 
 from __future__ import annotations
 
-import html
 import json
 import math
 import subprocess
@@ -156,7 +154,7 @@ def _short_name(path_str: str, fallback: str = "(기본값)") -> str:
 
 
 def format_model_badges(cfg: AgentConfig, last_voice_status: str = "") -> dict[str, str]:
-    """대화 창 상단 배지에 표시할 현재 `.pth`/`.ckpt`/`.wav` 및 보이스 상태를 반환한다."""
+    """상태 요약(툴팁·원격 상태)에 표시할 현재 `.pth`/`.ckpt`/`.wav` 및 보이스 상태를 반환한다."""
     gs = (cfg.voice or {}).get("gpt_sovits", {}) or {}
     return {
         "pth": _short_name(gs.get("sovits_weights_path", ""), "(기본값)"),
@@ -177,40 +175,6 @@ def format_status_summary(cfg: AgentConfig, last_voice_status: str = "") -> str:
     if last_voice_status:
         lines.append(f"보이스 상태: {last_voice_status}")
     return " | ".join(lines)
-
-
-def format_chat_bubble_html(role: str, text: str, meta: str = "") -> str:
-    """대화 로그용 HTML 이스케이프 말풍선 마크업을 생성한다."""
-    safe_text = html.escape(str(text or "")).replace("\n", "<br>")
-    safe_meta = html.escape(str(meta or "").strip())
-    if role == "user":
-        return (
-            "<div style='margin:6px 0 6px 40px; padding:8px 11px; "
-            "background-color:#E7F0FD; border-radius:10px; color:#1B2A4A;'>"
-            "<b>나</b><br>"
-            f"{safe_text}"
-            "</div>"
-        )
-    if role == "system":
-        return (
-            "<div style='margin:4px 0; padding:6px 10px; "
-            "background-color:#FFF7E6; border-radius:8px; color:#7A4F01; font-size:12px;'>"
-            f"{safe_text}"
-            "</div>"
-        )
-    meta_html = (
-        f"<div style='margin-top:4px; color:#667085; font-size:11px;'>[{safe_meta}]</div>"
-        if safe_meta
-        else ""
-    )
-    return (
-        "<div style='margin:6px 40px 6px 0; padding:8px 11px; "
-        "background-color:#F3F4F6; border-radius:10px; color:#1F2937;'>"
-        "<b>아키</b><br>"
-        f"{safe_text}"
-        f"{meta_html}"
-        "</div>"
-    )
 
 
 def load_tray_settings(cfg: AgentConfig) -> TraySettings:
@@ -1166,7 +1130,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     """콘솔 창 없는 PySide6 시스템 트레이 앱 실행."""
     try:
         from PySide6.QtCore import QObject, Qt, QTimer, Signal
-        from PySide6.QtGui import QAction, QTextCursor
+        from PySide6.QtGui import QAction
         from PySide6.QtWidgets import (
             QApplication,
             QCheckBox,
@@ -1184,7 +1148,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             QPushButton,
             QSystemTrayIcon,
             QTabWidget,
-            QTextEdit,
             QVBoxLayout,
             QWidget,
         )
@@ -1205,23 +1168,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     tray = QSystemTrayIcon(icon, app)
     tray.setToolTip(controller.tooltip_text())
 
-    class _ChatInputEdit(QPlainTextEdit):
-        send_requested = Signal()
-
-        def keyPressEvent(self, event):  # noqa: N802
-            key = event.key()
-            mods = event.modifiers()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (mods & Qt.KeyboardModifier.ShiftModifier):
-                event.accept()
-                self.send_requested.emit()
-                return
-            super().keyPressEvent(event)
-
     class Bridge(QObject):
         notify = Signal(str, str)
         server_ready = Signal(str)
-        chat_reply = Signal(str, str)
-        audio_status = Signal(str)
         update_found = Signal(object)
         update_done = Signal(bool, str, bool)
         voice_notice = Signal(str)
@@ -1238,7 +1187,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     bridge = Bridge()
     update_lock = threading.Lock()
     update_busy = {"active": False}
-    chat_busy = {"active": False}
 
     def _quit():
         try:
@@ -1358,145 +1306,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    # 대화 창
-    chat_dlg = QDialog()
-    chat_dlg.setWindowTitle(f"아키와 대화하기 (aki-agent v{controller.app_version})")
-    chat_dlg.resize(580, 500)
-    chat_layout = QVBoxLayout(chat_dlg)
-
-    badge_row = QHBoxLayout()
-    badge_style = (
-        "background-color:#EEF2FF; color:#1E3A8A; border:1px solid #C7D2FE; "
-        "border-radius:10px; padding:2px 8px; font-size:11px;"
-    )
-    badge_voice_style = (
-        "background-color:#ECFDF5; color:#065F46; border:1px solid #A7F3D0; "
-        "border-radius:10px; padding:2px 8px; font-size:11px;"
-    )
-    lbl_badge_pth = QLabel()
-    lbl_badge_ckpt = QLabel()
-    lbl_badge_wav = QLabel()
-    lbl_badge_voice = QLabel()
-    for lbl in (lbl_badge_pth, lbl_badge_ckpt, lbl_badge_wav):
-        lbl.setStyleSheet(badge_style)
-        badge_row.addWidget(lbl)
-    lbl_badge_voice.setStyleSheet(badge_voice_style)
-    badge_row.addWidget(lbl_badge_voice)
-    badge_row.addStretch(1)
-
-    chat_log = QTextEdit()
-    chat_log.setReadOnly(True)
-    chat_log.setPlaceholderText("아키에게 말을 걸어 보세요.")
-
-    chat_status_lbl = QLabel("준비됨")
-    chat_status_lbl.setStyleSheet("color:#4B5563; font-size:12px; padding:2px 0;")
-
-    voice_ctrl_row = QHBoxLayout()
-    speak_cb = QCheckBox("응답을 목소리로 재생")
-    speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
-    btn_stop_audio = QPushButton("재생 중지")
-    btn_replay_audio = QPushButton("다시듣기")
-    btn_replay_audio.setEnabled(False)
-    voice_ctrl_row.addWidget(speak_cb)
-    voice_ctrl_row.addStretch(1)
-    voice_ctrl_row.addWidget(btn_replay_audio)
-    voice_ctrl_row.addWidget(btn_stop_audio)
-
-    chat_input = _ChatInputEdit()
-    chat_input.setPlaceholderText("메시지를 입력하세요 (Enter 전송 / Shift+Enter 줄바꿈)...")
-    chat_input.setMinimumHeight(56)
-    chat_input.setMaximumHeight(110)
-    send_btn = QPushButton("보내기")
-    send_btn.setMinimumHeight(56)
-    input_row = QHBoxLayout()
-    input_row.addWidget(chat_input, 1)
-    input_row.addWidget(send_btn)
-
-    chat_layout.addLayout(badge_row)
-    chat_layout.addWidget(chat_log, 1)
-    chat_layout.addWidget(chat_status_lbl)
-    chat_layout.addLayout(voice_ctrl_row)
-    chat_layout.addLayout(input_row)
-
-    def _scroll_chat_bottom():
-        chat_log.moveCursor(QTextCursor.MoveOperation.End)
-        sb = chat_log.verticalScrollBar()
-        if sb is not None:
-            sb.setValue(sb.maximum())
-        chat_log.ensureCursorVisible()
-
+    # v1.2.0: 텍스트 대화창(chat_dlg)을 제거했다. 상태 표시는 트레이 툴팁만 갱신한다.
     def _refresh_status_views():
         tray.setToolTip(controller.tooltip_text())
-        badges = controller.model_badges()
-        lbl_badge_pth.setText(f".pth: {badges['pth']}")
-        lbl_badge_ckpt.setText(f".ckpt: {badges['ckpt']}")
-        lbl_badge_wav.setText(f".wav: {badges['wav']}")
-        lbl_badge_voice.setText(f"보이스: {badges['voice_status']}")
-        btn_replay_audio.setEnabled(
-            controller.last_audio_path is not None and Path(controller.last_audio_path).exists()
-        )
-
-    _refresh_status_views()
-
-    def _on_send():
-        if chat_busy["active"]:
-            return
-        msg = chat_input.toPlainText().strip()
-        if not msg:
-            return
-        chat_busy["active"] = True
-        chat_input.clear()
-        send_btn.setEnabled(False)
-        want_speak = speak_cb.isChecked()
-        chat_status_lbl.setText("아키가 생각 중이에요..." + (" (응답 후 음성 합성)" if want_speak else ""))
-        chat_log.append(format_chat_bubble_html("user", msg))
-        _scroll_chat_bottom()
-
-        def _worker():
-            try:
-                reply, vnote = controller.send_chat(msg, speak=want_speak)
-                bridge.chat_reply.emit(reply, vnote)
-            except Exception as exc:
-                bridge.chat_reply.emit(f"[안내] 대화 처리 중 오류가 발생했어요: {exc}", "오류")
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _append_reply(reply: str, vnote: str):
-        chat_busy["active"] = False
-        send_btn.setEnabled(True)
-        chat_status_lbl.setText("준비됨")
-        chat_log.append(format_chat_bubble_html("assistant", reply, vnote))
-        _scroll_chat_bottom()
-        _refresh_status_views()
-        chat_input.setFocus()
-
-    def _on_stop_audio():
-        stopped = controller.stop_audio()
-        chat_status_lbl.setText("음성 재생을 중지했어요." if stopped else "현재 재생 중인 음성이 없어요.")
-        _refresh_status_views()
-
-    def _on_replay_audio():
-        if controller.last_audio_path is None or not Path(controller.last_audio_path).exists():
-            chat_status_lbl.setText("다시 들을 최근 음성이 아직 없어요.")
-            return
-        chat_status_lbl.setText("최근 음성을 다시 재생 중이에요...")
-
-        def _worker():
-            _, msg = controller.replay_last_audio()
-            bridge.audio_status.emit(msg)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_audio_status(msg: str):
-        chat_status_lbl.setText(msg)
-        _refresh_status_views()
-
-    bridge.chat_reply.connect(_append_reply)
-    bridge.audio_status.connect(_on_audio_status)
-    send_btn.clicked.connect(_on_send)
-    chat_input.send_requested.connect(_on_send)
-    btn_stop_audio.clicked.connect(_on_stop_audio)
-    btn_replay_audio.clicked.connect(_on_replay_audio)
 
     # --- v0.7.0 '아키야' 호출어 · 미니 팝업 ---
     wake_popup = create_wake_popup(base_dir=controller.base_dir)
@@ -1649,8 +1461,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     )
     bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
 
-    # v0.7.3: 팝업의 '🎙️ 말하기' 버튼 제거에 따라 mic_clicked 연결도 삭제
-    wake_popup.open_chat_clicked.connect(lambda: (chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
+    # v1.2.0: 텍스트 대화창을 제거했다. 팝업에는 핀 고정·닫기 신호만 연결한다.
     wake_popup.pin_toggled.connect(_on_wake_pin)
     wake_popup.close_clicked.connect(lambda: _ensure_wake_conversation().hide_manual("user"))
 
@@ -2113,7 +1924,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             _, wmsg = controller.apply_settings_weights(new_st)
             act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
             _start_wake_runtime(notify_missing=True)
-            speak_cb.setChecked(bool(controller.cfg.voice.get("enabled", True)))
             _refresh_status_views()
             _refresh_server_status()
             QMessageBox.information(dlg, "저장 완료", f"설정을 저장하고 즉시 반영했습니다.\n{saved}\n\n가중치 적용: {wmsg}")
@@ -2156,7 +1966,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     bridge.update_done.connect(_on_update_done)
 
     menu = QMenu()
-    act_chat = QAction("대화 창 열기", menu)
     act_wake_toggle = QAction('🎙️ "아키야" 음성 호출', menu)
     act_wake_toggle.setCheckable(True)
     act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
@@ -2173,7 +1982,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         _start_wake_runtime(notify_missing=True)
         _refresh_status_views()
 
-    act_chat.triggered.connect(lambda: (_refresh_status_views(), chat_dlg.show(), chat_dlg.raise_(), chat_dlg.activateWindow()))
     act_wake_toggle.triggered.connect(_on_toggle_wake)
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
@@ -2183,8 +1991,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_cfg.triggered.connect(_open_settings)
     act_quit.triggered.connect(_quit)
 
-    menu.addAction(act_chat)
-    menu.addSeparator()
     menu.addAction(act_wake_toggle)
     menu.addAction(act_wake_open)
     menu.addAction(act_wake_test)
@@ -2197,8 +2003,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_quit)
 
     tray.setContextMenu(menu)
+    # v1.2.0: 트레이 더블클릭은 텍스트 대화창 대신 '아키야' 호출 팝업을 연다(메뉴 '🪟 아키 팝업 열기'와 동일).
     tray.activated.connect(
-        lambda reason: (_refresh_status_views(), chat_dlg.show(), chat_dlg.raise_())
+        lambda reason: (_refresh_status_views(), _wake_open_popup())
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick
         else None
     )

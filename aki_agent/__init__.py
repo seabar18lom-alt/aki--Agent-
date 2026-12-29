@@ -1,17 +1,16 @@
-"""aki-agent v1.1.0 — ComfyUI 로컬 API(127.0.0.1:8188) 템플릿 실행 워커 및 원격 우체통 comfy.generate 연동.
+"""aki-agent v1.2.0 — 보이스 전용 전환: 텍스트 대화창(chat_dlg)과 '대화창 열기' 버튼 제거.
 
-v1.1.0:
-1) `aki_agent/comfy_worker.py` 신규 추가:
-   - 로컬 ComfyUI HTTP API(`http://127.0.0.1:8188`, `config/agent.json` 선택형 `comfyui` 섹션으로 변경 가능)에
-     워크플로 템플릿 JSON을 로드해 지정된 안전 입력 7종(`positive`/`prompt`, `negative`, `seed`, `width`,
-     `height`, `steps`, `filename_prefix`)만 깊은 복사본에 치환한다.
-   - `/prompt` 제출 후 `/history/{prompt_id}` 폴링 완료 대기(기본 300초, 서버 미기동 시 한국어 안내 및
-     선택형 `auto_start`), 생성 이미지를 로컬 `outputs/comfyui`에 저장하고 v0.9.1 `copy_screenshot_artifacts`
-     동일 안전 한도(25MB, 허용 이미지 확장자 한정, 심볼릭 링크 탈출 차단)로 `remote_jobs_dir/results/`에 자동 복사한다.
-2) 원격 우체통(`aki_agent/job_watcher.py`, `aki_agent/remote_task.py`):
-   - `ALLOWED_ACTIONS`에 `"comfy.generate"` 화이트리스트 추가.
-   - `results/*.json`·`results/*.md`에 `prompt_id`, 소요시간(`elapsed_sec`), 적용 파라미터, `artifacts` 링크를 기록한다.
-   - 기존 `config/agent.json` 100% 보존 및 단발/멀티스텝/`agent.update` 기능 회귀 없음.
+v1.2.0:
+1) 호출 팝업(`aki_agent/wake_popup.py`):
+   - 하단 '대화창 열기' 버튼(`chat_btn`), `open_chat_clicked` 신호, `ghostBtn` QSS 제거.
+   - 남는 버튼은 '📌 핀 고정' 하나이며 닫기(×) 버튼은 그대로 유지한다.
+   - 듣는 중 부제를 "듣고 있어요 — 말씀해 주세요"로 바꿔 음성 전용으로 안내한다.
+2) 트레이 앱(`aki_agent/tray_app.py`):
+   - `chat_dlg` QDialog(대화 로그·입력칸·보내기·재생 중지/다시듣기·모델 배지)와 전용 핸들러·시그널·헬퍼 제거.
+   - 트레이 메뉴 '대화 창 열기'(act_chat) 제거, 트레이 더블클릭은 '아키야' 호출 팝업(`_wake_open_popup`)을 연다.
+   - 호출어 음성 대화(호출어 → 응답 멘트 → STT → Brain.chat → TTS)와 원격 API `/api/chat`는 그대로 유지.
+3) 버전·문서:
+   - `__version__ = "1.2.0"`, `config/agent.example.json` version 1.2.0, `CHANGELOG_v1.2.0.md`, README 갱신.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"

@@ -199,9 +199,9 @@ def _wait_until(pred, timeout: float = 3.0) -> bool:
 
 class TestV070VersionAndDefaults(unittest.TestCase):
     def test_version_example_defaults_and_packaging_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.1.0")
+        self.assertEqual(aki_agent.__version__, "1.2.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.1.0")
+        self.assertEqual(cfg.version, "1.2.0")
         wake = cfg.raw["wake_word"]
         self.assertTrue(wake["enabled"])
         self.assertEqual(wake["stt_backend"], "auto")
@@ -1012,7 +1012,6 @@ class TestWakePopupSmoke(unittest.TestCase):
 
         popup = create_wake_popup(PKG_ROOT)
         signals: list[str] = []
-        popup.open_chat_clicked.connect(lambda: signals.append("chat"))
         popup.pin_toggled.connect(lambda checked: signals.append(f"pin:{checked}"))
         popup.close_clicked.connect(lambda: signals.append("close"))
 
@@ -1030,14 +1029,15 @@ class TestWakePopupSmoke(unittest.TestCase):
         self.assertGreater(popup.assistant_bubble.height(), 20)
         self.assertFalse(popup.avatar_label.pixmap().isNull())
 
-        popup.chat_btn.click()
         popup.pin_btn.click()
         popup.close_btn.click()
-        self.assertEqual(signals, ["chat", "pin:True", "close"])
+        self.assertEqual(signals, ["pin:True", "close"])
         self.assertEqual(popup.badge.text(), "듣는 중")
-        # v0.7.3: '말하기' 버튼·신호 제거
+        # v0.7.3: '말하기' 버튼·신호 제거, v1.2.0: '대화창 열기' 버튼·신호 제거(보이스 전용)
         self.assertFalse(hasattr(popup, "mic_btn"))
         self.assertFalse(hasattr(popup, "mic_clicked"))
+        self.assertFalse(hasattr(popup, "chat_btn"))
+        self.assertFalse(hasattr(popup, "open_chat_clicked"))
         popup.set_state("thinking", "생각하는 중")
         self.assertEqual(popup.badge.text(), "생각하는 중")
         popup.set_state("speaking", "말하는 중")

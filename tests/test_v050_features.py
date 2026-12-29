@@ -29,7 +29,6 @@ from aki_agent.tray_app import (
     TrayController,
     TraySettings,
     effective_app_version,
-    format_chat_bubble_html,
     format_model_badges,
     load_tray_settings,
     save_tray_settings,
@@ -105,7 +104,7 @@ class _FakePlaybackProc:
 
 class TestV050VersionAndDefaults(unittest.TestCase):
     def test_version_and_example_defaults_match_v050_contract(self):
-        self.assertEqual(aki_agent.__version__, "1.1.0")
+        self.assertEqual(aki_agent.__version__, "1.2.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
         self.assertEqual(cfg.version, aki_agent.__version__)
         self.assertTrue(cfg.updater["enabled"])
@@ -196,14 +195,6 @@ class TestV050TraySettingsAndUX(unittest.TestCase):
             self.assertEqual(badges["ckpt"], "aki_v5.ckpt")
             self.assertEqual(badges["wav"], "18_ref_cut.wav")
             self.assertEqual(badges["voice_status"], "정상 (gpt_sovits)")
-
-    def test_chat_bubble_html_escapes_and_preserves_multiline(self):
-        user_html = format_chat_bubble_html("user", "첫 줄\n<script>alert(1)</script>")
-        self.assertIn("첫 줄<br>&lt;script&gt;alert(1)&lt;/script&gt;", user_html)
-        self.assertNotIn("<script>", user_html)
-        aki_html = format_chat_bubble_html("assistant", "반가워요!\n둘째 줄", "ollama:qwen2.5:7b")
-        self.assertIn("반가워요!<br>둘째 줄", aki_html)
-        self.assertIn("ollama:qwen2.5:7b", aki_html)
 
     def test_audio_playback_stop_and_replay_controller(self):
         with tempfile.TemporaryDirectory() as td:

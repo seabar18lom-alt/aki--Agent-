@@ -1,6 +1,12 @@
-# aki-agent v0.8.0
+# aki-agent v1.2.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어), 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.2.0 핵심 변경 (보이스 전용 전환)
+- **텍스트 대화창 제거**: 호출 팝업의 `대화창 열기` 버튼, 트레이 메뉴 `대화 창 열기`, 텍스트 대화창(`chat_dlg`)을 없앴습니다. 아키와의 호출어 대화는 **음성으로만** 진행합니다(호출어 → 응답 멘트 → STT 질문 → 두뇌 응답 → TTS).
+- **팝업 정리**: 하단 버튼은 **`📌 핀 고정` 하나**와 닫기(×) 버튼만 남았습니다. 듣는 중 안내는 `듣고 있어요 — 말씀해 주세요`로 바뀌었습니다.
+- **트레이 더블클릭**: 이제 텍스트 대화창 대신 `🪟 아키 팝업 열기`와 같은 호출 팝업을 엽니다. 원격 API `/api/chat`(폰 리모컨)과 PC 조작·자동 업데이트 등 기존 기능은 그대로입니다.
+- 자세한 변경 사항은 `CHANGELOG_v1.2.0.md`를 참고하세요.
 
 ## v0.8.0 핵심 변경
 - **Windows Skydive PC 제어 연결**: 로컬 Skydive MCP(`http://127.0.0.1:8766/mcp`)로 화면 캡처·창 목록·시스템 정보·브라우저 DOM 읽기, 마우스·키보드 조작. 토큰은 런타임에만 읽고 절대 로그·에러에 남기지 않으며, 스크린샷은 파일로 저장하고 대화·LLM에는 메타텍스트만 전달합니다. "아키야, 메모장 열어줘", "화면 보여줘", "PC에서 강아지 검색해줘", "320, 200 클릭해줘" 같은 말로 동작합니다(조작은 하연님이 승인한 직접 UI 조작 모드, 결제·삭제·로그인 등 민감 조작은 승인 큐). CLI: `run.bat skydive status|screenshot|apps|request ...`
@@ -11,7 +17,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 ## v0.7.3 핵심 변경 (버그픽스)
 - **가중치 빈 경로 거짓 경고 수정**: 설정 창 보이스 탭이 `.pth`/`.ckpt` 경로가 실제로 채워져 있는데도 "학습 가중치 경로가 비어 있어 서버 기본 가중치로 말합니다" 경고를 띄우던 문제를 고쳤습니다. 이제 대화상자의 실제 입력값으로 진단하고, 파일이 없을 때만 "파일이 없습니다" 경고를 냅니다.
 - **temperature 칸 빈칸 수정**: config의 `extra_params.temperature`가 `null`/`""`이면 설정 창에 기본값 `1`로 보이고 저장 시에도 `1`로 정리합니다. `0.6` 같은 기존 값은 유지합니다.
-- **호출 팝업 정리**: `'아키야'` 호출 시 고정 인사(ack) 문구가 말풍선에 떠 데모 화면처럼 보이던 것을 없애고 실제 응답만 말풍선에 표시합니다(인사 음성은 유지). 하단 **'🎙️ 말하기' 버튼을 제거**해 버튼은 `대화창 열기`·`📌 핀 고정` 두 개만 남았습니다.
+- **호출 팝업 정리**: `'아키야'` 호출 시 고정 인사(ack) 문구가 말풍선에 떠 데모 화면처럼 보이던 것을 없애고 실제 응답만 말풍선에 표시합니다(인사 음성은 유지). 하단 **'🎙️ 말하기' 버튼을 제거**해 버튼은 `대화창 열기`·`📌 핀 고정` 두 개만 남았습니다(v1.2.0에서 `대화창 열기`도 제거되어 지금은 `📌 핀 고정` 하나만 남습니다).
 - 자세한 변경 사항은 `CHANGELOG_v0.7.3.md`를 참고하세요.
 
 ## v0.7.2 핵심 변경
@@ -32,7 +38,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-0.8.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.2.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -42,10 +48,10 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **GitHub Releases 자동 빌드**: `v*` 태그를 푸시하면 GitHub Actions(`.github/workflows/release-windows.yml`)가 Windows에서 단위 테스트 → `dist/AkiAgent.exe` 빌드 → `aki-agent-<버전>.zip`(+`.sha256`) 패키징 → Release에 첨부까지 자동으로 진행합니다.
 - **확정 레퍼런스 음성 `assets/18_ref_cut.wav` 실제 포함**: `458,478 bytes`, 모노 `24kHz` `16-bit PCM`, `9.550초` 실파일이 기본값으로 포함되어 있습니다.
 - **트레이 `설정` 찾아보기 5종**: `GPT-SoVITS 폴더`, `tts_infer.yaml`, `SoVITS (.pth)`, `GPT (.ckpt)`, `레퍼런스 음성 (.wav/.mp3)` 선택 및 재시작 없는 가중치 교체 지원.
-- **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·대화 창에 표시합니다.
+- **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 
