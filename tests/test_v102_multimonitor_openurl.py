@@ -430,9 +430,9 @@ class TestMultiMonitorFocusSyncAndOpenUrl(unittest.TestCase):
         self.assertEqual(extract_focus_monitor({"monitor": 1, "focus": {"monitor": 2}}), 2)
         self.assertEqual(extract_focus_monitor({"monitor": 1}), 1)
         self.assertIsNone(extract_focus_monitor("no monitor here"))
-        self.assertEqual(aki_agent.__version__, "1.9.0")
+        self.assertEqual(aki_agent.__version__, "1.10.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.9.0")
+        self.assertEqual(example["version"], "1.10.0")
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.0.2.md").is_file())
 
 

@@ -1,4 +1,35 @@
-"""aki-agent v1.9.0 — Playwright 브라우저 자동화 도구(browser.*).
+"""aki-agent v1.10.0 — 트레이 승인 UI + 원격 승인/거부 + 승인 후 실행 연결.
+
+v1.10.0:
+1) 승인 대기 통합 실행기 — `aki_agent/approval_runner.py`(신규, 표준 라이브러리만):
+   - `ApprovalQueue`의 대기 항목(`tool_call` → `shell.exec`·`browser.click`·`browser.type`·`memory.forget`·
+     `reminder.cancel`, `pilot_action`, 주입된 `extra_handlers`)을 승인 후 실제 핸들러로 실행하는 디스패처
+     `ApprovalRunner.decide(action_id, decision)` · `execute_pending_action(action_id)`.
+   - `list_pending()`은 `action_id`·kind·요약·실행 대상·위험 사유·생성 시각을 돌려주며, 민감 패턴은
+     `redact_sensitive_text()`로 가리고 `browser.type` 입력값 원문은 노출하지 않는다.
+   - **이중 재검증(승인으로 우회 불가)**: `shell.exec`은 승인 전·실행 직전·`run_exec`에서
+     `detect_catastrophic()`(format·del /s·rmdir /s·Remove-Item -Recurse -Force·reg delete·cipher /w·
+     shutdown 등)와 `validate_exec_command()`를 다시 거친다. `browser.type`은 `sensitive_match()` 정적 검사 +
+     `BrowserController.execute_approved`의 민감 필드/DOM 속성 재검사를 다시 거친다.
+   - 거부(`reject`)는 상태를 `rejected`로 기록하고 실행 0건. 이미 `executed`/`rejected`/`failed`인 항목의
+     재실행은 `already_processed`로 차단하고, 잠금으로 동시 승인 요청을 직렬화한다.
+   - `ApprovalQueue`에 `block()`(안전 차단 확정 기록)·`mark_failed()` 추가.
+2) 트레이 승인 UI — `aki_agent/tray_app.py`:
+   - 트레이 메뉴 `⏳ 승인 대기 (N건)`(대기 건수 자동 반영) → 버튼 전용 다크 카드 다이얼로그
+     `create_approval_dialog(controller)`(텍스트 입력칸·대화창 없음 — v1.2.0 보이스 전용 유지).
+     카드마다 승인 번호·종류·요약·실행 대상·위험 사유·생성 시각 + `✅ 승인 및 실행` / `❌ 거부` 버튼.
+   - `TrayController.decide_approval()`은 결과를 트레이 알림 + 짧은 `AppearanceBridge` 상태
+     (성공 talking/happy, 차단·실패 idle/sad)로 보여 준다.
+3) 원격 우체통 승인 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14개):
+   - `approval.list`(읽기 전용): 대기 항목 ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각.
+   - `approval.decide`: `{"action_id": "...", "decision": "approve"|"reject"}`만 허용. approve면 통합
+     실행기로 실행하고 결과 요약(마스킹·출력 상한)을 반환. action_id 필수·형식·존재 확인, decision 화이트리스트,
+     이미 처리된 항목 재실행 차단, 재앙급 명령·민감 필드는 원격 승인으로라도 무조건 차단.
+   - `TrayController.start_remote_services()`가 `approval_list_provider`·`approval_decider`를 연결한다.
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 부활 금지. 오픈울트론 원본 코드 복사 없음.
+   무거운 패키지 추가 없음(표준 라이브러리만).
+
+v1.9.0 — Playwright 브라우저 자동화 도구(browser.*).
 
 v1.9.0:
 1) 브라우저 드라이버 추상화 — `aki_agent/browser_tools.py`:
@@ -147,4 +178,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"

@@ -130,6 +130,43 @@ class ApprovalQueue:
             decision_note=note,
         )
 
+    def block(self, action_id: str, code: str, message: str, note: str = "") -> PendingAction:
+        """v1.10.0: 안전 재검사(재앙급 명령·민감 필드 등)에서 차단된 항목을 rejected로 기록한다(실행 0건)."""
+        action = self.get(action_id)
+        if action.status not in ("pending", "approved", "retryable", "failed"):
+            raise ApprovalError(
+                f"차단 기록할 수 없는 상태입니다: {action_id} (현재: {action.status})"
+            )
+        return self._update(
+            action_id,
+            status="rejected",
+            decided_at=_utc_now_iso(),
+            decision_note=note or f"안전 차단: {code}",
+            execution_result={
+                "blocked": True,
+                "error_code": str(code or "blocked"),
+                "error": str(message or "안전 정책상 차단했습니다."),
+            },
+        )
+
+    def mark_failed(self, action_id: str, message: str, code: str = "execution_failed") -> PendingAction:
+        """v1.10.0: 실행 준비 단계에서 실패한 항목을 failed로 기록한다(중복 재실행 방지)."""
+        action = self.get(action_id)
+        if action.status in ("executed", "rejected"):
+            raise ApprovalError(f"이미 처리된 항목은 실패로 바꿀 수 없습니다: {action_id} (현재: {action.status})")
+        prev_attempts = int((action.execution_result or {}).get("attempts", 0))
+        return self._update(
+            action_id,
+            status="failed",
+            executed_at=_utc_now_iso(),
+            execution_result={
+                "error": str(message or "실행에 실패했습니다."),
+                "error_code": str(code or "execution_failed"),
+                "attempts": prev_attempts + 1,
+                "resumable": False,
+            },
+        )
+
     def execute_approved(
         self,
         action_id: str,

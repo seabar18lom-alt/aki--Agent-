@@ -34,6 +34,7 @@ hiddenimports = [
     "aki_agent.cmd_worker",
     "aki_agent.automation",
     "aki_agent.approval",
+    "aki_agent.approval_runner",
     "aki_agent.updater",
     "aki_agent.env_check",
     "aki_agent.job_watcher",

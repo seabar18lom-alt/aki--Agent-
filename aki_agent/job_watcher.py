@@ -2,7 +2,7 @@
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 12개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status`):
+- 화이트리스트 14개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status` + v1.10.0 `approval.list`·`approval.decide`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
@@ -15,6 +15,9 @@
   10. `wake.status` (v1.4.0: 호출어 리스너 가동 여부·마이크 이름·재시작 횟수·최근 에러 요약 — 읽기 전용 진단, 상태를 바꾸지 않음)
   11. `pilot.status` (v1.5.0: Pilot 안전 화면 제어 상태(대기/실행 중/승인 대기/중단됨)·스텝·마지막 중단 사유 — 읽기 전용 진단, 상태를 바꾸지 않음)
   12. `reminder.status` (v1.7.0: 리마인더 대기 건수·다음 예정 시각만 — 읽기 전용 진단, 원문·민감 내용 비노출, 상태를 바꾸지 않음)
+  13. `approval.list` (v1.10.0: 승인 대기 항목 ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각 — 읽기 전용)
+  14. `approval.decide` (v1.10.0: `{"action_id": "...", "decision": "approve"|"reject"}` — 통합 실행기로 승인·실행/거부.
+      재앙급 `shell.exec`·민감 필드 `browser.type`·이미 처리된 항목은 원격 승인으로도 무조건 차단)
 - Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
   다른 담당(제미나이 등) 파일은 건드리지 않는다.
 - 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
@@ -79,8 +82,14 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "wake.status",
         "pilot.status",
         "reminder.status",
+        "approval.list",
+        "approval.decide",
     }
 )
+
+# v1.10.0: approval.decide의 action_id 형식(기존 uuid4 hex[:10] · 영문/숫자/._-만 허용)
+_APPROVAL_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_APPROVAL_DECISIONS: frozenset[str] = frozenset({"approve", "reject"})
 
 # v0.9.1: 원격 업데이트(agent.update)는 공식 저장소의 GitHub 릴리스만 허용한다.
 OFFICIAL_UPDATE_REPO = "seabar18lom-alt/aki--Agent-"
@@ -306,6 +315,94 @@ def _flatten_strings(obj: Any) -> list[str]:
     return out
 
 
+# v1.10.0: approval.decide 결과는 필드 화이트리스트·문자열 상한·민감값 마스킹을 거쳐 돌려준다.
+_APPROVAL_OUTCOME_KEYS: tuple[str, ...] = (
+    "ok",
+    "action_id",
+    "kind",
+    "kind_label",
+    "decision",
+    "status",
+    "executed",
+    "blocked",
+    "error_code",
+    "error",
+    "summary",
+    "detail",
+    "reason",
+    "decided_at",
+    "executed_at",
+    "result_text",
+    "result",
+)
+_APPROVAL_OUTCOME_TEXT_LIMITS: dict[str, int] = {
+    "action_id": 64,
+    "kind": 80,
+    "kind_label": 60,
+    "decision": 16,
+    "status": 24,
+    "error_code": 64,
+    "error": 400,
+    "summary": 300,
+    "detail": 300,
+    "reason": 300,
+    "decided_at": 64,
+    "executed_at": 64,
+    "result_text": 500,
+}
+_APPROVAL_RESULT_MAX_CHARS = 1200
+_APPROVAL_RESULT_MAX_ITEMS = 20
+
+
+def _cap_redacted(obj: Any, *, depth: int = 0) -> Any:
+    """승인 실행 결과를 재귀적으로 마스킹·길이/개수 상한한다."""
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if isinstance(obj, str):
+        text = redact_sensitive_text(obj)
+        if len(text) > _APPROVAL_RESULT_MAX_CHARS:
+            text = text[: _APPROVAL_RESULT_MAX_CHARS - 1] + "…"
+        return text
+    if depth >= 4:
+        return redact_sensitive_text(str(obj))[:200]
+    if isinstance(obj, dict):
+        out_d: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(obj.items()):
+            if idx >= _APPROVAL_RESULT_MAX_ITEMS:
+                out_d["_truncated"] = True
+                break
+            out_d[redact_sensitive_text(str(k))[:80]] = _cap_redacted(v, depth=depth + 1)
+        return out_d
+    if isinstance(obj, (list, tuple, set)):
+        items = list(obj)
+        out_l = [_cap_redacted(v, depth=depth + 1) for v in items[:_APPROVAL_RESULT_MAX_ITEMS]]
+        if len(items) > _APPROVAL_RESULT_MAX_ITEMS:
+            out_l.append("…(이하 생략)")
+        return out_l
+    return redact_sensitive_text(obj)[:_APPROVAL_RESULT_MAX_CHARS]
+
+
+def _sanitize_approval_outcome(raw: dict[str, Any]) -> dict[str, Any]:
+    """`approval.decide` 원격 응답용 결과 정리 — 허용 필드만, 민감값 마스킹·출력 상한 적용."""
+    out: dict[str, Any] = {}
+    for key in _APPROVAL_OUTCOME_KEYS:
+        if key not in raw:
+            continue
+        val = raw.get(key)
+        if key in ("ok", "executed", "blocked"):
+            out[key] = bool(val)
+        elif key == "result":
+            out[key] = _cap_redacted(val if isinstance(val, dict) else {"value": val})
+        else:
+            limit = _APPROVAL_OUTCOME_TEXT_LIMITS.get(key, 300)
+            out[key] = redact_sensitive_text(str(val if val is not None else ""))[:limit]
+    out.setdefault("ok", False)
+    out.setdefault("executed", False)
+    out.setdefault("blocked", False)
+    out.setdefault("result", {})
+    return out
+
+
 class ProcessedRequestStore:
     """request_id 1회 실행 보장을 위한 영속 중복 방지 저장소."""
 
@@ -384,6 +481,8 @@ class JobWatcher:
         wake_status_provider: Callable[[], dict[str, Any]] | None = None,
         pilot_status_provider: Callable[[], dict[str, Any]] | None = None,
         reminder_status_provider: Callable[[], dict[str, Any]] | None = None,
+        approval_list_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        approval_decider: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -447,6 +546,10 @@ class JobWatcher:
 
         # v1.7.0: 읽기 전용 리마인더 상태(reminder.status) 공급자 — 대기 건수·다음 예정 시각만
         self._reminder_status_provider = reminder_status_provider
+
+        # v1.10.0: 승인 대기 목록(approval.list) 공급자 · 승인/거부 실행기(approval.decide)
+        self._approval_list_provider = approval_list_provider
+        self._approval_decider = approval_decider
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -513,6 +616,15 @@ class JobWatcher:
         for bad_key in ("cmd", "command", "powershell", "shell", "exec", "eval", "script", "build_cmd"):
             if bad_key in payload and payload.get(bad_key) not in (None, ""):
                 return "forbidden_shell_exec", f"페이로드에 허용되지 않는 실행 필드('{bad_key}')가 포함되어 거부했습니다."
+
+        # 3-b) v1.10.0: 승인 액션(approval.decide) 페이로드는 action_id·decision만 허용한다(임의 필드 주입 차단)
+        if action == "approval.decide":
+            extra_keys = sorted(str(k) for k in payload.keys() if k not in ("action_id", "decision"))
+            if extra_keys:
+                return (
+                    "invalid_approval_payload",
+                    f"approval.decide 페이로드에는 action_id·decision만 허용됩니다(거부된 필드: {', '.join(extra_keys)}).",
+                )
 
         # 4) 페이로드 텍스트의 금지 작업(결제/영구삭제/비밀번호 열람/임의 셸) 검사
         if action != "agent.say":
@@ -704,6 +816,90 @@ class JobWatcher:
         epoch = snap.get("next_due_at_epoch")
         out["next_due_at_epoch"] = float(epoch) if isinstance(epoch, (int, float)) and not isinstance(epoch, bool) else None
         out["next_due_ko"] = str(snap.get("next_due_ko", "") or "")[:80]
+        return out
+
+    def _handle_approval_list(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """v1.10.0: 승인 대기 목록 읽기 전용 — ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각."""
+        del payload
+        base: dict[str, Any] = {
+            "action": "approval.list",
+            "readonly": True,
+            "version": PACKAGE_VERSION,
+            "timestamp": _utc_now(),
+            "available": False,
+            "count": 0,
+            "items": [],
+            "detail": "",
+        }
+        provider = self._approval_list_provider
+        if provider is None:
+            base["detail"] = "승인 목록 공급자가 연결되어 있지 않습니다."
+            return base
+        try:
+            raw_items = provider()
+        except Exception as exc:  # noqa: BLE001 - 진단 실패가 우체통을 깨면 안 된다
+            base["detail"] = f"승인 목록 조회 실패: {exc}"
+            return base
+        if not isinstance(raw_items, (list, tuple)):
+            base["detail"] = "승인 목록 공급자가 목록을 반환하지 않았습니다."
+            return base
+        items: list[dict[str, Any]] = []
+        for raw in raw_items[:50]:
+            if not isinstance(raw, dict):
+                continue
+            items.append(
+                {
+                    "action_id": str(raw.get("action_id") or "")[:64],
+                    "kind": str(raw.get("kind") or "")[:80],
+                    "kind_label": str(raw.get("kind_label") or "")[:60],
+                    "summary": redact_sensitive_text(str(raw.get("summary") or ""))[:300],
+                    "detail": redact_sensitive_text(str(raw.get("detail") or ""))[:300],
+                    "reason": redact_sensitive_text(str(raw.get("reason") or ""))[:300],
+                    "risk_level": str(raw.get("risk_level") or "")[:32],
+                    "created_at": str(raw.get("created_at") or "")[:64],
+                }
+            )
+        out = dict(base)
+        out["available"] = True
+        out["count"] = len(items)
+        out["items"] = items
+        return out
+
+    def _handle_approval_decide(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """v1.10.0: 승인 결정(approve/reject) — 통합 실행기(ApprovalRunner.decide)로만 실행한다."""
+        decider = self._approval_decider
+        if decider is None:
+            err = JobWatcherError("승인 결정 실행기가 연결되어 있지 않습니다.")
+            err.error_code = "approval_unavailable"  # type: ignore[attr-defined]
+            raise err
+        action_id = str(payload.get("action_id") or "").strip()
+        if not action_id or not _APPROVAL_ACTION_ID_RE.match(action_id):
+            err = JobWatcherError("유효한 action_id(영문·숫자·._-, 1~64자)가 필요합니다.")
+            err.error_code = "invalid_action_id"  # type: ignore[attr-defined]
+            raise err
+        decision = str(payload.get("decision") or "").strip().lower()
+        if decision not in _APPROVAL_DECISIONS:
+            err = JobWatcherError("decision은 'approve' 또는 'reject'만 허용됩니다.")
+            err.error_code = "invalid_decision"  # type: ignore[attr-defined]
+            raise err
+        try:
+            raw = decider(action_id, decision)
+        except Exception as exc:  # noqa: BLE001 - 실행기 오류는 기록용 실패로 돌린다
+            err = JobWatcherError(f"승인 처리 중 오류가 났어요: {exc}")
+            err.error_code = str(getattr(exc, "error_code", "") or "approval_failed")  # type: ignore[attr-defined]
+            raise err from exc
+        if not isinstance(raw, dict):
+            err = JobWatcherError("승인 실행기가 올바른 결과를 반환하지 않았습니다.")
+            err.error_code = "approval_failed"  # type: ignore[attr-defined]
+            raise err
+        out = _sanitize_approval_outcome(raw)
+        if not out.get("ok"):
+            err = JobWatcherError(str(out.get("error") or "승인 처리를 완료하지 못했습니다."))
+            err.error_code = str(out.get("error_code") or "approval_failed")  # type: ignore[attr-defined]
+            err.approval_result = out  # type: ignore[attr-defined]
+            raise err
+        out["action"] = "approval.decide"
+        out["timestamp"] = _utc_now()
         return out
 
     def _default_shutdown(self, delay_sec: int) -> dict[str, Any]:
@@ -1615,6 +1811,10 @@ class JobWatcher:
                 out = self._handle_pilot_status(payload)
             elif action == "reminder.status":
                 out = self._handle_reminder_status(payload)
+            elif action == "approval.list":
+                out = self._handle_approval_list(payload)
+            elif action == "approval.decide":
+                out = self._handle_approval_decide(payload)
             elif action == "system.shutdown":
                 out = self._handle_system_shutdown(payload, raw_job)
             elif action == "agent.say":
@@ -1697,12 +1897,14 @@ class JobWatcher:
         except Exception as exc:
             self.store.mark(request_id, "failed", action)
             err_code = str(getattr(exc, "error_code", "") or "execution_failed")
+            approval_result = getattr(exc, "approval_result", None)
             res = JobResult(
                 request_id=request_id,
                 action=action,
                 status="failed",
                 started_at=started,
                 finished_at=_utc_now(),
+                result=dict(approval_result) if isinstance(approval_result, dict) else {},
                 error_code=err_code,
                 error=str(exc),
                 source=source,

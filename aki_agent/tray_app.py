@@ -231,6 +231,269 @@ def format_status_summary(cfg: AgentConfig, last_voice_status: str = "") -> str:
     return " | ".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# v1.10.0: 트레이 승인 대기 메뉴·카드 문구 (순수 함수 — Qt 없이 테스트 가능)
+# ---------------------------------------------------------------------------
+
+def format_approval_menu_label(count: Any) -> str:
+    """트레이 메뉴에 표시할 `⏳ 승인 대기 (N건)` 문구를 만든다."""
+    try:
+        n = max(0, int(count or 0))
+    except (TypeError, ValueError):
+        n = 0
+    return f"⏳ 승인 대기 ({n}건)"
+
+
+def format_approval_card(item: dict[str, Any]) -> dict[str, str]:
+    """승인 대기 항목 1건을 다이얼로그 카드 문구로 정리한다(텍스트 입력칸 없음)."""
+    data = dict(item or {})
+    aid = str(data.get("action_id") or "")
+    kind_label = str(data.get("kind_label") or data.get("kind") or "승인 작업")
+    return {
+        "action_id": aid,
+        "header": f"{kind_label} · 승인 번호 {aid}",
+        "summary": str(data.get("summary") or "(요약 없음)"),
+        "detail": f"실행 대상: {data.get('detail')}" if data.get("detail") else "",
+        "reason": f"위험 사유: {data.get('reason')}" if data.get("reason") else "",
+        "created_at": f"생성: {data.get('created_at')}" if data.get("created_at") else "",
+        "approve_text": "✅ 승인 및 실행",
+        "reject_text": "❌ 거부",
+    }
+
+
+APPROVAL_DIALOG_STYLE = """
+QDialog#approvalDialog { background-color: #0f172a; }
+QDialog#approvalDialog QLabel { color: #e2e8f0; background: transparent; }
+QLabel#approvalTitle { color: #f8fafc; }
+QLabel#approvalEmpty { color: #94a3b8; padding: 24px; }
+QFrame#approvalCard { background-color: #1e293b; border: 1px solid #334155; border-radius: 10px; }
+QFrame#approvalCard QLabel#approvalHeader { color: #93c5fd; font-weight: bold; }
+QFrame#approvalCard QLabel#approvalSummary { color: #f1f5f9; font-weight: bold; }
+QFrame#approvalCard QLabel#approvalMeta { color: #cbd5e1; }
+QPushButton#approveButton { background-color: #16a34a; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; }
+QPushButton#approveButton:disabled { background-color: #334155; color: #94a3b8; }
+QPushButton#rejectButton { background-color: #b91c1c; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; }
+QPushButton#rejectButton:disabled { background-color: #334155; color: #94a3b8; }
+QScrollArea { background: transparent; border: none; }
+QWidget#approvalList { background: transparent; }
+"""
+
+
+def create_approval_dialog(controller: Any, parent: Any = None, on_changed: Callable[[], Any] | None = None) -> Any:
+    """v1.10.0: 승인 대기 항목을 카드로 보여 주는 다크 다이얼로그(PySide6 지연 import).
+
+    각 카드에는 승인 번호·종류·요약·실행 대상·위험 사유·생성 시각과
+    `✅ 승인 및 실행` / `❌ 거부` 버튼만 있다(텍스트 입력칸 없음 — v1.2.0 보이스 전용 규칙 유지).
+    승인/거부 결정은 워커 스레드에서 `controller.decide_approval()`을 호출하고,
+    결과는 Qt Signal로 GUI 스레드에 돌아와 배너와 카드 목록을 갱신한다.
+    """
+    from PySide6.QtCore import QObject, Qt, Signal
+    from PySide6.QtWidgets import (
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QPushButton,
+        QScrollArea,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    class _DecisionBridge(QObject):
+        finished = Signal(str, object)
+
+    class ApprovalDialog(QDialog):
+        def __init__(self, parent_widget: Any = None) -> None:
+            super().__init__(parent_widget)
+            self.setObjectName("approvalDialog")
+            self.setWindowTitle("아키 승인 대기")
+            self.setModal(True)
+            self.resize(580, 540)
+            self.setMinimumWidth(460)
+            self._controller = controller
+            self._on_changed = on_changed
+            self._busy: set[str] = set()
+            self._cards: list[dict[str, Any]] = []
+            self._last_outcome: dict[str, Any] = {}
+            self._bridge = _DecisionBridge(self)
+            self._bridge.finished.connect(self._on_decision_finished)
+
+            root = QVBoxLayout(self)
+            root.setContentsMargins(18, 16, 18, 16)
+            root.setSpacing(10)
+            self.title_label = QLabel(format_approval_menu_label(0), self)
+            self.title_label.setObjectName("approvalTitle")
+            title_font = self.title_label.font()
+            title_font.setPointSize(14)
+            title_font.setBold(True)
+            self.title_label.setFont(title_font)
+            self.banner_label = QLabel("", self)
+            self.banner_label.setObjectName("approvalBanner")
+            self.banner_label.setWordWrap(True)
+            self.banner_label.setVisible(False)
+            root.addWidget(self.title_label)
+            root.addWidget(self.banner_label)
+
+            self.scroll = QScrollArea(self)
+            self.scroll.setObjectName("approvalScroll")
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.list_host = QWidget()
+            self.list_host.setObjectName("approvalList")
+            self.list_layout = QVBoxLayout(self.list_host)
+            self.list_layout.setContentsMargins(0, 0, 0, 0)
+            self.list_layout.setSpacing(10)
+            self.scroll.setWidget(self.list_host)
+            root.addWidget(self.scroll, 1)
+
+            self.empty_label = QLabel("승인 대기 중인 항목이 없어요.", self)
+            self.empty_label.setObjectName("approvalEmpty")
+            self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.empty_label.setWordWrap(True)
+            self.empty_label.setVisible(False)
+            root.addWidget(self.empty_label, 1)
+            self.setStyleSheet(APPROVAL_DIALOG_STYLE)
+            self.refresh_items()
+
+        # --- 목록 갱신 ---
+        def _fetch_items(self) -> list[dict[str, Any]]:
+            try:
+                items = self._controller.list_pending_approvals()
+            except Exception as exc:  # noqa: BLE001 - 목록 오류로 다이얼로그가 죽지 않는다
+                logger.warning("[승인] 목록 조회 실패: %s", exc)
+                items = []
+            return [dict(it) for it in (items or []) if isinstance(it, dict)]
+
+        def refresh_items(self) -> None:
+            while self.list_layout.count():
+                layout_item = self.list_layout.takeAt(0)
+                w = layout_item.widget()
+                if w is not None:
+                    w.deleteLater()
+            self._cards = []
+            items = self._fetch_items()
+            count = len(items)
+            self.title_label.setText(format_approval_menu_label(count))
+            self.empty_label.setVisible(count == 0)
+            self.scroll.setVisible(count > 0)
+            for it in items:
+                self._add_card(it)
+            self.list_layout.addStretch(1)
+            if callable(self._on_changed):
+                try:
+                    self._on_changed()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def _add_card(self, item: dict[str, Any]) -> None:
+            card_text = format_approval_card(item)
+            aid = card_text["action_id"]
+            card = QFrame(self.list_host)
+            card.setObjectName("approvalCard")
+            card.setProperty("actionId", aid)
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(14, 12, 14, 12)
+            lay.setSpacing(6)
+
+            header_lbl = QLabel(card_text["header"], card)
+            header_lbl.setObjectName("approvalHeader")
+            header_lbl.setWordWrap(True)
+            summary_lbl = QLabel(card_text["summary"], card)
+            summary_lbl.setObjectName("approvalSummary")
+            summary_lbl.setWordWrap(True)
+            summary_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            lay.addWidget(header_lbl)
+            lay.addWidget(summary_lbl)
+            for key in ("detail", "reason", "created_at"):
+                if card_text.get(key):
+                    meta_lbl = QLabel(card_text[key], card)
+                    meta_lbl.setObjectName("approvalMeta")
+                    meta_lbl.setWordWrap(True)
+                    meta_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                    lay.addWidget(meta_lbl)
+
+            row = QHBoxLayout()
+            row.addStretch(1)
+            approve_btn = QPushButton(card_text["approve_text"], card)
+            approve_btn.setObjectName("approveButton")
+            approve_btn.setProperty("actionId", aid)
+            approve_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            reject_btn = QPushButton(card_text["reject_text"], card)
+            reject_btn.setObjectName("rejectButton")
+            reject_btn.setProperty("actionId", aid)
+            reject_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            approve_btn.clicked.connect(lambda _checked=False, a=aid: self._decide(a, "approve"))
+            reject_btn.clicked.connect(lambda _checked=False, a=aid: self._decide(a, "reject"))
+            row.addWidget(approve_btn)
+            row.addWidget(reject_btn)
+            lay.addLayout(row)
+            self._cards.append(
+                {"card": card, "action_id": aid, "approve": approve_btn, "reject": reject_btn}
+            )
+            self.list_layout.addWidget(card)
+
+        # --- 결정 처리 ---
+        def _set_card_busy(self, action_id: str, busy: bool) -> None:
+            for entry in self._cards:
+                if entry["action_id"] == action_id:
+                    entry["approve"].setEnabled(not busy)
+                    entry["reject"].setEnabled(not busy)
+
+        def _show_banner(self, text: str, kind: str = "info") -> None:
+            colors = {"ok": "#4ade80", "error": "#f87171", "info": "#93c5fd"}
+            color = colors.get(kind, "#e2e8f0")
+            self.banner_label.setStyleSheet(
+                f"color: {color}; background-color: #172033; border: 1px solid #334155; "
+                "border-radius: 8px; padding: 8px 10px;"
+            )
+            self.banner_label.setText(str(text))
+            self.banner_label.setVisible(bool(str(text).strip()))
+
+        def _decide(self, action_id: str, decision: str) -> None:
+            if not action_id or action_id in self._busy:
+                return
+            self._busy.add(action_id)
+            self._set_card_busy(action_id, True)
+            self._show_banner("승인 및 실행 중…" if decision == "approve" else "거부 처리 중…", "info")
+
+            def _worker() -> None:
+                try:
+                    res = self._controller.decide_approval(action_id, decision, source="tray")
+                except Exception as exc:  # noqa: BLE001 - 스레드 예외로 UI가 멈추지 않게 결과로 전달
+                    res = {
+                        "ok": False,
+                        "action_id": action_id,
+                        "decision": decision,
+                        "executed": False,
+                        "blocked": False,
+                        "error_code": "dialog_error",
+                        "error": str(exc),
+                    }
+                self._bridge.finished.emit(action_id, res)
+
+            threading.Thread(target=_worker, name="aki-approval-ui", daemon=True).start()
+
+        def _on_decision_finished(self, action_id: str, res: Any) -> None:
+            self._busy.discard(action_id)
+            outcome = dict(res) if isinstance(res, dict) else {"ok": False, "error": "올바르지 않은 결과를 받았어요."}
+            self._last_outcome = outcome
+            ok = bool(outcome.get("ok"))
+            blocked = bool(outcome.get("blocked"))
+            executed = bool(outcome.get("executed"))
+            text = str(outcome.get("result_text") or outcome.get("error") or "")
+            if blocked:
+                self._show_banner(f"⛔ 차단됨 — {text}", "error")
+            elif ok and executed:
+                self._show_banner(f"✅ 승인 및 실행 완료 — {text}", "ok")
+            elif ok and str(outcome.get("decision") or "") == "reject":
+                self._show_banner(f"❌ 거부됨 — {text}", "info")
+            else:
+                self._show_banner(f"⚠️ 처리하지 못했어요 — {text}", "error")
+            self.refresh_items()
+
+    return ApprovalDialog(parent)
+
+
 def load_tray_settings(cfg: AgentConfig) -> TraySettings:
     voice = cfg.voice or {}
     gs = voice.get("gpt_sovits", {}) or {}
@@ -574,6 +837,11 @@ class TrayController:
         # v1.9.0: 브라우저 도구 컨트롤러(지연 생성 — tools.browser_enabled=false/생성 실패 시 None)
         self._browser_controller: Any | None = None
         self._browser_controller_ready: bool = False
+        # v1.10.0: 승인 대기 통합 실행기(지연 생성) + 승인 결과 트레이 알림 훅
+        self._approval_runner: Any | None = None
+        self._approval_runner_ready: bool = False
+        self.approval_notify_hook: Callable[[str, str], Any] | None = None
+        self.last_approval_outcome: dict[str, Any] | None = None
 
     # --- v1.7.0 장기 기억·리마인더 -------------------------------------
     def memory_store_instance(self) -> Any | None:
@@ -767,6 +1035,137 @@ class TrayController:
             ctrl.close()
         except Exception as exc:  # noqa: BLE001
             logger.warning("[브라우저] 종료 실패: %s", exc)
+
+    # --- v1.10.0 승인 대기 통합 실행기·트레이 승인 UI ----------------------
+    def _build_approval_runner(self) -> Any | None:
+        """v1.10.0: 승인 대기 항목을 실제 핸들러로 실행하는 통합 실행기를 만든다(실패 시 None)."""
+        try:
+            from aki_agent.approval import ApprovalQueue
+            from aki_agent.approval_runner import ApprovalRunner
+            from aki_agent.shell_tool import ShellExecutor
+
+            raw = self.cfg.raw if isinstance(self.cfg.raw, dict) else {}
+            tools_cfg = raw.get("tools") if isinstance(raw.get("tools"), dict) else {}
+            shell_executor = None
+            if bool(tools_cfg.get("shell_enabled", True)):
+                try:
+                    shell_executor = ShellExecutor(tools_cfg, base_dir=self.base_dir)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[승인] 셸 실행기 생성 실패: %s", exc)
+            return ApprovalRunner(
+                ApprovalQueue(self.cfg.pending_actions_file),
+                memory_store=self.memory_store_instance(),
+                reminder_scheduler=self.reminder_scheduler_instance(),
+                shell_executor=shell_executor,
+                browser_controller=self.browser_controller_instance(),
+                pilot_engine=getattr(self, "pilot_engine", None),
+                config=self.cfg,
+                base_dir=self.base_dir,
+            )
+        except Exception as exc:  # noqa: BLE001 - 실행기 생성 실패가 트레이를 막지 않는다
+            logger.warning("[승인] 통합 실행기 생성 실패: %s", exc)
+            return None
+
+    def approval_runner_instance(self) -> Any | None:
+        """v1.10.0: ApprovalRunner를 지연 생성해 캐시한다."""
+        if not self._approval_runner_ready:
+            self._approval_runner_ready = True
+            self._approval_runner = self._build_approval_runner()
+        return self._approval_runner
+
+    def pending_approval_count(self) -> int:
+        """v1.10.0: 트레이 메뉴 `⏳ 승인 대기 (N건)`용 대기 건수(읽기 전용)."""
+        try:
+            return len(ApprovalQueue(self.cfg.pending_actions_file).list_actions(status="pending"))
+        except Exception as exc:  # noqa: BLE001 - 큐 파일 손상·권한 오류는 0건으로 표시
+            logger.warning("[승인] 대기 건수 조회 실패: %s", exc)
+            return 0
+
+    def list_pending_approvals(self) -> list[dict[str, Any]]:
+        """v1.10.0: 승인 대기 항목 요약 목록(민감값 마스킹) — 트레이 다이얼로그·원격 approval.list 공용."""
+        try:
+            from aki_agent.approval_runner import MAX_LIST_ITEMS, approval_item_summary
+
+            items = ApprovalQueue(self.cfg.pending_actions_file).list_actions(status="pending")
+            return [approval_item_summary(act) for act in items[:MAX_LIST_ITEMS]]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[승인] 대기 목록 조회 실패: %s", exc)
+            return []
+
+    def approval_menu_label(self) -> str:
+        """v1.10.0: 트레이 메뉴 문구 `⏳ 승인 대기 (N건)`."""
+        return format_approval_menu_label(self.pending_approval_count())
+
+    def decide_approval(self, action_id: str, decision: str, *, source: str = "tray") -> dict[str, Any]:
+        """v1.10.0: 승인(`approve`) 및 실행 또는 거부(`reject`). 결과는 트레이 알림 + 짧은 외형 신호로 알린다."""
+        runner = self.approval_runner_instance()
+        if runner is None:
+            res = {
+                "ok": False,
+                "action_id": str(action_id or ""),
+                "decision": str(decision or ""),
+                "status": "",
+                "executed": False,
+                "blocked": False,
+                "error_code": "runner_unavailable",
+                "error": "승인 실행기를 초기화하지 못했어요.",
+                "result_text": "승인 실행기를 초기화하지 못했어요.",
+            }
+            self._notify_approval_outcome(res)
+            return res
+        try:
+            res = runner.decide(action_id, decision, note=f"{source} 승인 UI")
+        except Exception as exc:  # noqa: BLE001 - 예기치 않은 오류로 트레이가 죽지 않는다
+            res = {
+                "ok": False,
+                "action_id": str(action_id or ""),
+                "decision": str(decision or ""),
+                "status": "",
+                "executed": False,
+                "blocked": False,
+                "error_code": str(getattr(exc, "error_code", "") or "approval_error"),
+                "error": f"승인 처리 중 오류: {exc}",
+                "result_text": f"승인 처리 중 오류: {exc}",
+            }
+        if not isinstance(res, dict):
+            res = {"ok": False, "error": "올바르지 않은 승인 결과"}
+        self.last_approval_outcome = dict(res)
+        self._notify_approval_outcome(res)
+        return res
+
+    def _notify_approval_outcome(self, res: dict[str, Any]) -> None:
+        """v1.10.0: 승인 결과를 트레이 알림 훅 + 선택적 AppearanceBridge 짧은 신호로 보여 준다."""
+        ok = bool(res.get("ok"))
+        blocked = bool(res.get("blocked"))
+        executed = bool(res.get("executed"))
+        decision = str(res.get("decision") or "")
+        text = str(res.get("result_text") or res.get("error") or "")
+        kind = str(res.get("kind_label") or res.get("kind") or "").strip()
+        if blocked:
+            title = "⛔ 승인 차단"
+            body = text or "안전 정책상 차단했어요."
+        elif ok and executed:
+            title = "✅ 승인 및 실행 완료"
+            body = f"{kind}: {text}" if kind else text
+        elif ok and decision == "reject":
+            title = "❌ 승인 거부"
+            body = text or "요청을 거부했어요."
+        else:
+            title = "⚠️ 승인 처리 실패"
+            body = text or "승인 처리를 완료하지 못했어요."
+        hook = self.approval_notify_hook
+        if callable(hook):
+            try:
+                hook(title, str(body)[:300])
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[승인] 트레이 알림 실패: %s", exc)
+        try:
+            if ok and executed:
+                self.appearance_bridge.emit(base="talking", emotion="happy", duration_ms=2500)
+            elif blocked or not ok:
+                self.appearance_bridge.emit(base="idle", emotion="sad", duration_ms=2500)
+        except Exception as exc:  # noqa: BLE001 - 외형 신호 실패는 무시
+            logger.warning("[승인] 외형 신호 실패: %s", exc)
 
     def pilot_status_snapshot(self) -> dict[str, Any]:
         """v1.5.0: 트레이/HUD·원격 `pilot.status`용 읽기 전용 Pilot 상태 스냅샷."""
@@ -975,6 +1374,8 @@ class TrayController:
                 wake_status_provider=self.wake_status_snapshot,
                 pilot_status_provider=self.pilot_status_snapshot,
                 reminder_status_provider=self.reminder_status_snapshot,
+                approval_list_provider=self.list_pending_approvals,
+                approval_decider=self.decide_approval,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1795,6 +2196,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     bridge = Bridge()
     # v1.7.0: 리마인더 발화(백그라운드 스케줄러 스레드) → 트레이 알림 시그널로 전달
     controller.reminder_notify_hook = lambda title, body: bridge.notify.emit(title, body)
+    # v1.10.0: 승인·거부 결과(워커 스레드) → 트레이 알림 시그널로 전달
+    controller.approval_notify_hook = lambda title, body: bridge.notify.emit(title, body)
     update_lock = threading.Lock()
     update_busy = {"active": False}
 
@@ -1818,6 +2221,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     hud_rt: dict[str, Any] = {"window": None}
     # v1.5.0: 트레이 메뉴 Pilot 상태 문구(지연 생성) — _refresh_status_views에서 갱신
     pilot_menu_rt: dict[str, Any] = {"state_action": None, "stop_action": None}
+    # v1.10.0: 트레이 메뉴 승인 대기 건수(지연 생성) — _refresh_status_views에서 갱신
+    approval_menu_rt: dict[str, Any] = {"action": None, "dialog": None}
 
     def _apply_appearance_to_hud(msg: object):
         hud = hud_rt.get("window")
@@ -1951,6 +2356,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 label = str(snap.get("state_label") or "대기")
                 act_state.setText(f"🤖 파일럿: {label}")
                 act_state.setEnabled(False)
+            except Exception:
+                pass
+        # v1.10.0: 승인 대기 건수 자동 반영
+        act_approvals = approval_menu_rt.get("action")
+        if act_approvals is not None:
+            try:
+                act_approvals.setText(controller.approval_menu_label())
             except Exception:
                 pass
 
@@ -2881,6 +3293,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_pilot_state = QAction("🤖 파일럿: 대기", menu)
     act_pilot_state.setEnabled(False)
     act_pilot_stop = QAction("🛑 파일럿 긴급 정지", menu)
+    # v1.10.0: 승인 대기 건수 + 다크 카드 다이얼로그(버튼 전용 — 텍스트 입력칸 없음)
+    act_approvals = QAction(format_approval_menu_label(0), menu)
     act_test = QAction("목소리 테스트", menu)
     act_env = QAction("환경 점검", menu)
     act_upd = QAction("업데이트 확인", menu)
@@ -2941,6 +3355,23 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     pilot_menu_rt["state_action"] = act_pilot_state
     pilot_menu_rt["stop_action"] = act_pilot_stop
+    approval_menu_rt["action"] = act_approvals
+
+    def _open_approvals():
+        """v1.10.0: `⏳ 승인 대기 (N건)` — 승인/거부 버튼 전용 다이얼로그를 연다."""
+        dlg = create_approval_dialog(controller, on_changed=_refresh_status_views)
+        approval_menu_rt["dialog"] = dlg
+        try:
+            dlg.exec()
+        finally:
+            approval_menu_rt["dialog"] = None
+            try:
+                dlg.deleteLater()
+            except Exception:
+                pass
+            _refresh_status_views()
+
+    act_approvals.triggered.connect(_open_approvals)
 
     act_wake_toggle.triggered.connect(_on_toggle_wake)
     act_wake_open.triggered.connect(_wake_open_popup)
@@ -2960,6 +3391,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addSeparator()
     menu.addAction(act_pilot_state)
     menu.addAction(act_pilot_stop)
+    menu.addAction(act_approvals)
     menu.addSeparator()
     menu.addAction(act_test)
     menu.addAction(act_env)
