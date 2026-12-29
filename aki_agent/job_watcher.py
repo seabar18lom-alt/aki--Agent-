@@ -2,7 +2,7 @@
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 15개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status` + v1.10.0 `approval.list`·`approval.decide` + v1.15.2 `remote.pair_card`):
+- 화이트리스트 16개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status` + v1.7.0 읽기 전용 `reminder.status` + v1.10.0 `approval.list`·`approval.decide` + v1.15.2 `remote.pair_card` + v1.15.3 `remote.enable`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
@@ -21,6 +21,11 @@
   15. `remote.pair_card` (v1.15.2: 5분 1회용 6자리 PIN 발급 → 나전칠기 페어링 카드 팝업(PC 주소 + 1회용 PIN) →
       카드 단독 PNG 캡처를 results/로 복사. JSON/MD 결과에는 status·expires_in_sec·bind_host·port·tailscale_url·
       screenshot_file만 기록하며 **영구 Bearer 토큰·PIN 평문은 텍스트 결과에 절대 남기지 않는다**)
+  16. `remote.enable` (v1.15.3: 폰 리모컨 `remote_api`를 원격에서 켠다 — PC의 Tailscale IPv4(100.64.0.0/10) 자동 감지 →
+      감지 시 그 주소에, 미감지 시 `127.0.0.1`에만 안전 바인딩(0.0.0.0·::·공인 IP 절대 금지) → `config/agent.json`의
+      `remote_api.enabled/host/port`만 갱신(다른 설정 보존, 토큰이 비어 있으면 랜덤 생성 저장) → 서버 재기동/즉시 기동.
+      JSON/MD 결과에는 `status`(ok|tailscale_missing|failed)·`enabled`·`bind_host`·`port`·`tailscale_url`·
+      `tailscale_detected`·`server_running`·`restarted`만 기록하며 **토큰 값은 절대 남기지 않는다**)
 - Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
   다른 담당(제미나이 등) 파일은 건드리지 않는다.
 - 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
@@ -88,6 +93,7 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "approval.list",
         "approval.decide",
         "remote.pair_card",
+        "remote.enable",
     }
 )
 
@@ -491,6 +497,7 @@ class JobWatcher:
         approval_list_provider: Callable[[], list[dict[str, Any]]] | None = None,
         approval_decider: Callable[[str, str], dict[str, Any]] | None = None,
         pair_card_provider: Callable[[], dict[str, Any]] | None = None,
+        remote_enable_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -561,6 +568,9 @@ class JobWatcher:
 
         # v1.15.2: 5분 1회용 페어링 카드(remote.pair_card) 실행기 — TrayController가 연결
         self._pair_card_provider = pair_card_provider
+
+        # v1.15.3: 폰 리모컨 원격 켜기(remote.enable) 실행기 — TrayController가 연결
+        self._remote_enable_provider = remote_enable_provider
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -1502,6 +1512,184 @@ class JobWatcher:
             base["error"] = msg[:400]
         return base
 
+    # --- v1.15.3 폰 리모컨 원격 켜기(remote.enable) ---------------------------
+    #: 결과 JSON/MD에 기록해도 되는 비비밀 상태 필드만 허용한다(토큰·시크릿 차단)
+    _REMOTE_ENABLE_RESULT_KEYS: tuple[str, ...] = (
+        "status",
+        "enabled",
+        "bind_host",
+        "port",
+        "tailscale_url",
+        "tailscale_detected",
+        "server_running",
+        "restarted",
+    )
+    _REMOTE_ENABLE_STATUSES: frozenset[str] = frozenset({"ok", "tailscale_missing", "failed"})
+
+    @classmethod
+    def _sanitize_remote_enable_result(cls, raw: Any) -> dict[str, Any]:
+        """`remote.enable` 실행기 응답에서 허용 필드만 뽑는다 — 토큰·시크릿 필드는 절대 통과되지 않는다."""
+        src = raw if isinstance(raw, dict) else {}
+        status = str(src.get("status") or "failed").strip().lower()
+        if status not in cls._REMOTE_ENABLE_STATUSES:
+            status = "failed"
+        try:
+            port = int(src.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        return {
+            "status": status,
+            "enabled": bool(src.get("enabled", False)),
+            "bind_host": str(src.get("bind_host") or "")[:80],
+            "port": port,
+            "tailscale_url": str(src.get("tailscale_url") or "")[:200],
+            "tailscale_detected": bool(src.get("tailscale_detected", False)),
+            "server_running": bool(src.get("server_running", False)),
+            "restarted": bool(src.get("restarted", False)),
+        }
+
+    def _remote_enable_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        error_code: str,
+        error: str,
+        started: str | None = None,
+    ) -> dict[str, Any]:
+        msg = str(error or "")[:400]
+        return {
+            "request_id": request_id,
+            "action": "remote.enable",
+            "status": "failed",
+            "source": source,
+            "title": str((payload or {}).get("title") or "폰 리모컨 원격 켜기"),
+            "started_at": started or _utc_now(),
+            "finished_at": _utc_now(),
+            "brain": "",
+            "provider": "",
+            "model": "",
+            "used_fallback": False,
+            "escalated": False,
+            "routing_reason": "",
+            "tool_calls": [],
+            "needs_approval": False,
+            "approval_action_id": "",
+            "enabled": False,
+            "bind_host": "",
+            "port": 0,
+            "tailscale_url": "",
+            "tailscale_detected": False,
+            "server_running": False,
+            "restarted": False,
+            "response": msg,
+            "stdout": msg,
+            "prompt": redact_sensitive_text(str((payload or {}).get("prompt") or "")),
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": error_code,
+            "error": msg,
+        }
+
+    def _handle_remote_enable(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
+        """v1.15.3: Tailscale IPv4 자동 감지 → remote_api 설정 저장 → 서버 즉시 기동/재기동.
+
+        페이로드의 host/port/token 등은 절대 받지 않는다(공용 인터넷 노출 차단). 결과는 비비밀 필드만.
+        """
+        started = _utc_now()
+        title = str((payload or {}).get("title") or "폰 리모컨 원격 켜기")
+        base: dict[str, Any] = {
+            "request_id": request_id,
+            "action": "remote.enable",
+            "source": source,
+            "title": title,
+            "started_at": started,
+            "brain": "",
+            "provider": "",
+            "model": "",
+            "used_fallback": False,
+            "escalated": False,
+            "routing_reason": "",
+            "tool_calls": [],
+            "needs_approval": False,
+            "approval_action_id": "",
+            "prompt": "",
+            "artifacts": [],
+            "artifact_warnings": [],
+        }
+        provider = self._remote_enable_provider
+        if not callable(provider):
+            msg = "원격 리모컨 켜기 실행기가 연결되어 있지 않아요. PC에서 트레이 앱(아키)을 실행한 뒤 다시 요청해 주세요."
+            base.update(
+                {
+                    "status": "failed",
+                    "enabled": False,
+                    "bind_host": "",
+                    "port": 0,
+                    "tailscale_url": "",
+                    "tailscale_detected": False,
+                    "server_running": False,
+                    "restarted": False,
+                    "response": msg,
+                    "stdout": msg,
+                    "error_code": "remote_enable_unavailable",
+                    "error": msg,
+                    "finished_at": _utc_now(),
+                }
+            )
+            return base
+        try:
+            raw = provider()
+        except Exception as exc:  # noqa: BLE001 - 실패도 결과 파일로 남긴다
+            msg = f"폰 리모컨을 켜다가 오류가 났어요: {exc}"
+            base.update(
+                {
+                    "status": "failed",
+                    "enabled": False,
+                    "bind_host": "",
+                    "port": 0,
+                    "tailscale_url": "",
+                    "tailscale_detected": False,
+                    "server_running": False,
+                    "restarted": False,
+                    "response": msg,
+                    "stdout": msg,
+                    "error_code": "remote_enable_failed",
+                    "error": msg[:400],
+                    "finished_at": _utc_now(),
+                }
+            )
+            return base
+
+        clean = self._sanitize_remote_enable_result(raw)
+        raw_msg = str((raw or {}).get("message") or "").strip() if isinstance(raw, dict) else ""
+        base.update(clean)
+        base["finished_at"] = _utc_now()
+        if clean["status"] == "ok":
+            addr = clean["tailscale_url"] or f"http://{clean['bind_host']}:{clean['port']}"
+            base["response"] = (
+                "폰 리모컨(remote_api)을 켰어요.\n"
+                f"- PC 주소: {addr}\n"
+                f"- 바인딩: {clean['bind_host']}:{clean['port']}\n"
+                f"- 서버 실행 중: {'예' if clean['server_running'] else '아니오'}"
+                f" · 재기동: {'예' if clean['restarted'] else '아니오'}\n"
+                "- 이제 remote.pair_card를 보내면 Tailscale 주소 + 5분 1회용 PIN 카드를 바로 띄워요."
+            )
+            base["stdout"] = base["response"]
+        elif clean["status"] == "tailscale_missing":
+            base["response"] = raw_msg or (
+                "PC에 Tailscale이 꺼져 있거나 미설치라 127.0.0.1로만 열렸어요. "
+                "Tailscale을 켠 뒤 다시 remote.enable을 보내면 Tailscale 주소(100.x.y.z)로 다시 열려요."
+            )
+            base["stdout"] = base["response"]
+        else:
+            msg = raw_msg or "폰 리모컨 서버를 켜지 못했어요."
+            base["response"] = msg
+            base["stdout"] = msg
+            base["error_code"] = str((raw or {}).get("error_code") or "remote_enable_failed") if isinstance(raw, dict) else "remote_enable_failed"
+            base["error"] = msg[:400]
+        return base
+
     # --- v0.9.1 캡처 파일 자동 복사 -------------------------------------
     def _copy_result_artifacts(self, request_id: str, result: dict[str, Any]) -> None:
         """작업 결과가 만든 스크린샷을 results/로 복사하고 artifacts/artifact_warnings를 남긴다(실패해도 작업은 유지)."""
@@ -1733,6 +1921,9 @@ class JobWatcher:
         raw_status = str(task_result.get("status") or "").strip().lower()
         if raw_status == "needs_approval":
             doc_status = "needs_approval"
+        elif task_result.get("action") == "remote.enable" and raw_status in ("ok", "tailscale_missing", "failed"):
+            # v1.15.3: remote.enable은 tailscale_missing(127.0.0.1 안전 폴백으로 열림)을 결과 문서에 그대로 남긴다.
+            doc_status = raw_status
         else:
             doc_status = "ok" if ok else "failed"
         raw_response = task_result.get("response", "")
@@ -1803,6 +1994,15 @@ class JobWatcher:
             "port",
             "tailscale_url",
             "screenshot_file",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
+        # v1.15.3: 폰 리모컨 원격 켜기(remote.enable) 결과 필드 — 비비밀 상태만(토큰 절대 미포함)
+        for key in (
+            "enabled",
+            "tailscale_detected",
+            "server_running",
+            "restarted",
         ):
             if key in task_result:
                 doc[key] = task_result.get(key)
@@ -1935,6 +2135,11 @@ class JobWatcher:
                     request_id, payload, source, "duplicate_request_id", res.error, started
                 )
                 self._write_task_result_files(res, res.result, source)
+            elif action == "remote.enable":
+                res.result = self._remote_enable_failure_dict(
+                    request_id, payload, source, "duplicate_request_id", res.error, started
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
@@ -1964,6 +2169,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "remote.pair_card":
                 res.result = self._pair_card_failure_dict(request_id, payload, source, err_code, err_msg, started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "remote.enable":
+                res.result = self._remote_enable_failure_dict(request_id, payload, source, err_code, err_msg, started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
@@ -2046,6 +2254,32 @@ class JobWatcher:
                     self._progress_finish(True, "폰 리모컨 1회용 연결 카드 캡처 완료")
                 else:
                     self._progress_finish(False, f"페어링 카드 실패: {res.error}")
+                return res
+            elif action == "remote.enable":
+                result_dict = self._handle_remote_enable(request_id, payload, source)
+                status_val = str(result_dict.get("status") or "").strip().lower()
+                ok = status_val in ("ok", "tailscale_missing") and bool(result_dict.get("server_running"))
+                status = "done" if ok else "failed"
+                self.store.mark(request_id, status, action)
+                res = JobResult(
+                    request_id=request_id,
+                    action=action,
+                    status=status,
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    result=result_dict,
+                    error_code="" if ok else str(result_dict.get("error_code") or "remote_enable_failed"),
+                    error="" if ok else str(result_dict.get("error") or "폰 리모컨 원격 켜기에 실패했습니다."),
+                    source=source,
+                )
+                json_path, md_path = self._write_task_result_files(res, result_dict, source)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    self._progress_finish(True, "폰 리모컨 remote_api 켬")
+                else:
+                    self._progress_finish(False, f"폰 리모컨 원격 켜기 실패: {res.error}")
                 return res
             elif action == "system.shutdown":
                 out = self._handle_system_shutdown(payload, raw_job)
@@ -2152,6 +2386,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "remote.pair_card":
                 res.result = self._pair_card_failure_dict(request_id, payload, source, err_code, str(exc), started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == "remote.enable":
+                res.result = self._remote_enable_failure_dict(request_id, payload, source, err_code, str(exc), started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             self._progress_finish(False, f"원격 작업 실패: {exc}")

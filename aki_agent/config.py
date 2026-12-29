@@ -728,6 +728,80 @@ def update_remote_jobs_config(
     return changes
 
 
+def update_remote_api_config(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    enabled: bool | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """v1.15.3: `config/agent.json`의 `remote_api`만 안전하게 바꿔 저장한다(원격 우체통 `remote.enable`용).
+
+    - 기존 사용자 설정(`voice.*`, `brain.*`, `skydive.*`, `remote_jobs.*`, `remote_api.*`의 다른 키 등)은 100% 보존한다.
+    - `host`는 `validate_bind_host`로 검증한다 — `0.0.0.0`·`::`·공인 IP는 `ConfigError`로 거부한다.
+    - `token`은 비밀값이라 반환값(`changes`)에 값을 넣지 않고 `token_set: True`만 남긴다.
+    - `agent.json`이 없으면 `agent.example.json`을 기초로 새로 만든다.
+    """
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    example_path = root / "config" / "agent.example.json"
+    if not example_path.exists():
+        pkg_example = Path(__file__).resolve().parent.parent / "config" / "agent.example.json"
+        if pkg_example.exists():
+            example_path = pkg_example
+    example_data: dict[str, Any] = _read_json(example_path) if example_path.exists() else {}
+    target = resolve_path(config_path, root) if config_path is not None else (root / "config" / "agent.json")
+    data: dict[str, Any] = _read_json(target) if target.exists() else dict(example_data)
+
+    ra = data.get("remote_api")
+    if not isinstance(ra, dict):
+        ra = {}
+        data["remote_api"] = ra
+
+    changes: dict[str, Any] = {}
+    if enabled is not None:
+        ra["enabled"] = bool(enabled)
+        changes["enabled"] = bool(enabled)
+    if host is not None:
+        from aki_agent.remote_api import RemoteAPIError, validate_bind_host
+
+        try:
+            clean_host = validate_bind_host(
+                str(host),
+                allow_tailscale=bool(ra.get("allow_tailscale", True)),
+                allow_lan=bool(ra.get("allow_lan", False)),
+            )
+        except RemoteAPIError as exc:
+            raise ConfigError(str(exc)) from exc
+        ra["host"] = clean_host
+        changes["host"] = clean_host
+    if port is not None:
+        try:
+            p_val = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("remote_api.port는 정수여야 합니다.") from exc
+        if not (0 <= p_val <= 65535):
+            raise ConfigError("remote_api.port는 0~65535 사이 정수여야 합니다.")
+        ra["port"] = p_val
+        changes["port"] = p_val
+    if token is not None:
+        clean_tok = str(token).strip()
+        if clean_tok:
+            ra["token"] = clean_tok
+            changes["token_set"] = True
+
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(target))
+    return changes
+
+
 def update_hud_config(
     base_dir: str | Path | None = None,
     *,

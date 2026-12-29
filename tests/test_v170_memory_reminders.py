@@ -176,9 +176,9 @@ class TestV170Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.2")
+        self.assertEqual(aki_agent.__version__, "1.15.3")
         example = _example()
-        self.assertEqual(example["version"], "1.15.2")
+        self.assertEqual(example["version"], "1.15.3")
         mem = example["memory"]
         self.assertIs(mem["enabled"], True)
         self.assertTrue(str(mem["db_path"]).endswith("aki_memory.db"))
@@ -238,7 +238,7 @@ class TestV170Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.2", readme)
+        self.assertIn("# aki-agent v1.15.3", readme)
         self.assertIn("v1.7.0 핵심 변경 (기억 · 리마인더 · 스케줄러", readme)
         self.assertIn("v1.6.0 핵심 변경 (LLM tool-call 루프", readme)
         self.assertIn("v1.5.0 핵심 변경 (Pilot 1", readme)
@@ -262,7 +262,7 @@ class TestV170Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.15.2")
+        self.assertEqual(cfg.version, "1.15.3")
         self.assertIs(cfg.memory["enabled"], True)
         self.assertIs(cfg.reminders["enabled"], True)
         self.assertEqual(cfg.reminders["poll_interval_sec"], 20)
@@ -1293,7 +1293,7 @@ class TestMailboxReminderStatus(unittest.TestCase):
         import aki_agent
 
         self.assertIn("reminder.status", ALLOWED_ACTIONS)
-        self.assertEqual(len(ALLOWED_ACTIONS), 15)
+        self.assertEqual(len(ALLOWED_ACTIONS), 16)
         sneaky = {
             "enabled": True,
             "running": True,

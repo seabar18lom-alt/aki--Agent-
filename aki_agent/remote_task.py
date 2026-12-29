@@ -1018,6 +1018,8 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
         status_label = "ok (성공)"
     elif status == "needs_approval":
         status_label = "needs_approval (승인 필요 — 안전 중단)"
+    elif status == "tailscale_missing":
+        status_label = "tailscale_missing (Tailscale 미감지 — 127.0.0.1로만 열림)"
     else:
         status_label = "failed (실패)"
     lines: list[str] = [
@@ -1083,6 +1085,20 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- **카드 캡처 파일**: `{doc.get('screenshot_file')}`")
         if doc.get("screenshot_file") or doc.get("expires_in_sec"):
             lines.append("- **1회용 PIN**: 보안상 텍스트로 기록하지 않았어요 — 캡처 이미지에서 확인하세요")
+    # v1.15.3: 폰 리모컨 원격 켜기(remote.enable) 결과 표시 — 비밀 아닌 상태 필드만
+    if doc.get("action") == "remote.enable":
+        lines.append(
+            f"- **리모컨 상태**: enabled={bool(doc.get('enabled'))}, "
+            f"서버 실행 중={bool(doc.get('server_running'))}, 재기동={bool(doc.get('restarted'))}"
+        )
+        if doc.get("bind_host") or doc.get("port"):
+            lines.append(f"- **바인딩 주소**: {doc.get('bind_host') or ''}:{doc.get('port') or ''}")
+        if doc.get("tailscale_url"):
+            lines.append(f"- **PC 주소**: `{doc.get('tailscale_url')}`")
+        lines.append(
+            "- **Tailscale 감지**: "
+            + ("예 (100.64.0.0/10)" if doc.get("tailscale_detected") else "아니오 (127.0.0.1 안전 폴백)")
+        )
     # v0.9.1: 원격 업데이트(agent.update) 결과 표시
     if "updated" in doc or "latest_version" in doc:
         lines.append(f"- **업데이트 적용**: updated={bool(doc.get('updated'))}, check_only={bool(doc.get('check_only'))}")
@@ -1102,7 +1118,7 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- **업데이터 핸드오버**: spawned={bool(handover.get('spawned'))}")
             if handover.get("error"):
                 lines.append(f"  - 오류: {handover.get('error')}")
-    if status not in ("ok", "needs_approval"):
+    if status not in ("ok", "needs_approval", "tailscale_missing"):
         lines.append(f"- **오류 코드**: {doc.get('error_code') or '(없음)'}")
         lines.append(f"- **오류**: {doc.get('error') or '(없음)'}")
 

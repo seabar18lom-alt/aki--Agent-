@@ -1,4 +1,23 @@
-"""aki-agent v1.15.2 — 📱 remote.pair_card (5분 1회용 PIN + 나전 페어링 카드 자동 캡처).
+"""aki-agent v1.15.3 — 🔓 remote.enable (Tailscale IPv4 자동 감지 · 원격 우체통으로 폰 리모컨 켜기).
+
+v1.15.3 (2026-12-30):
+1) 원격 우체통 화이트리스트 16번째 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 15개 → 16개):
+   - `remote.enable`: PC가 꺼져 있는 것처럼 remote_api가 꺼져 있어도(`remote_api_off`) 원격 우체통으로
+     폰 리모컨 서버(`RemoteAPIServer`)를 켠다. 이어서 `remote.pair_card`를 바로 보내면 5분 1회용 PIN 카드가 뜬다.
+   - ① 실제 PC 네트워크에서 **Tailscale IPv4(`100.64.0.0/10`) 자동 감지**(`detect_tailscale_ipv4` — 인터페이스 조회 +
+     `tailscale ip -4` 폴백) ② 감지 시 `host = <tailscale_ipv4>`, 미감지 시 `host = "127.0.0.1"` +
+     `tailscale_detected: false` + 안내(`PC에 Tailscale이 꺼져 있거나 미설치라 127.0.0.1로만 열렸어요`)
+     ③ `port`는 기존 설정값 유지(기본 8765) ④ `config/agent.json`의 다른 설정은 100% 보존하면서
+     `remote_api.enabled=true`·`host`·`port`만 저장(`update_remote_api_config`). `remote_api.token`이 비어 있으면
+     `generate_remote_token()`(32바이트 CSPRNG)으로 랜덤 토큰을 생성해 저장하고, 서버는 명시 토큰 → 환경 변수 →
+     설정 `remote_api.token` 순으로 Bearer 토큰을 허용한다.
+   - ⑤ 이미 떠 있는 `RemoteAPIServer`는 안전 재기동(`restarted: true`), 꺼져 있으면 즉시 기동 → 재시작 없이
+     `remote.pair_card`가 바로 동작한다(TrayController `remote_enable_provider` 콜백 배선).
+   - **안전 범위 제한**: 공용 인터넷 노출(`0.0.0.0`·`::`·공인 IP)은 페이로드로도 설정으로도 절대 금지 —
+     `validate_bind_host`(127.0.0.1 또는 100.64.0.0/10만) · `remote.enable`은 페이로드의 host/port/token을 무시한다.
+   - JSON/MD 결과에는 비비밀 상태 필드만 기록: `status`(`ok`|`tailscale_missing`|`failed`)·`enabled`·`bind_host`·
+     `port`·`tailscale_url`·`tailscale_detected`·`server_running`·`restarted` (**토큰·PIN·시크릿 값은 절대 미포함**).
+2) 버전 1.15.3 · `CHANGELOG_v1.15.3.md` · `tests/test_v1153_remote_enable.py`.
 
 v1.15.2 (2026-12-30, 하연님 승인 "그래"):
 1) 5분 1회용 페어링 PIN — `aki_agent/remote_api.py`:
@@ -196,7 +215,7 @@ v1.10.0:
      카드마다 승인 번호·종류·요약·실행 대상·위험 사유·생성 시각 + `✅ 승인 및 실행` / `❌ 거부` 버튼.
    - `TrayController.decide_approval()`은 결과를 트레이 알림 + 짧은 `AppearanceBridge` 상태
      (성공 talking/happy, 차단·실패 idle/sad)로 보여 준다.
-3) 원격 우체통 승인 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14개 → v1.15.2에서 `remote.pair_card` 추가로 15개):
+3) 원격 우체통 승인 액션 — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 14개 → v1.15.2에서 `remote.pair_card` 추가로 15개 → v1.15.3에서 `remote.enable` 추가로 16개):
    - `approval.list`(읽기 전용): 대기 항목 ID·종류·요약(민감값 마스킹)·위험 사유·생성 시각.
    - `approval.decide`: `{"action_id": "...", "decision": "approve"|"reject"}`만 허용. approve면 통합
      실행기로 실행하고 결과 요약(마스킹·출력 상한)을 반환. action_id 필수·형식·존재 확인, decision 화이트리스트,
@@ -354,4 +373,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.15.2"
+__version__ = "1.15.3"

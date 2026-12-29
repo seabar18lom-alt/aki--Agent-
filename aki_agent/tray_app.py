@@ -1581,6 +1581,198 @@ class TrayController:
             except Exception:
                 pass
 
+    # --- v1.15.3: 폰 리모컨 원격 켜기(remote.enable) -------------------------
+    def _create_remote_api_server(self, api_cfg: dict[str, Any]) -> Any:
+        """v1.15.3: 현재 TrayController 콜백 배선으로 RemoteAPIServer를 만든다(기동은 호출자가 start())."""
+        return RemoteAPIServer(
+            dict(api_cfg or {}),
+            base_dir=self.base_dir,
+            audio_dir=self.cfg.audio_output_dir,
+            screenshot_dir=self._resolved_screenshot_dir(),
+            job_watcher=self.job_watcher,
+            status_provider=self._remote_status_snapshot,
+            stats_provider=self._stats_provider.get,
+            chat_handler=self._remote_chat,
+            approval_list_provider=self.list_pending_approvals,
+            approval_decider=self.decide_approval,
+            model_provider=self.current_ollama_model,
+            model_switcher=self._remote_model_switch,
+            discord_status_provider=self.discord_proxy_status,
+            discord_toggler=self._remote_discord_toggle,
+            emergency_stop_handler=self._remote_emergency_stop,
+            one_time_pin_consumed_callback=self._on_one_time_pin_consumed,
+        )
+
+    def _remote_enable_state_result(
+        self,
+        *,
+        status: str,
+        enabled: bool,
+        bind_host: str,
+        port: int,
+        tailscale_url: str,
+        tailscale_detected: bool,
+        server_running: bool,
+        restarted: bool,
+        message: str = "",
+        error_code: str = "",
+    ) -> dict[str, Any]:
+        """remote.enable 결과 딕셔너리(비비밀 필드만 — 토큰·PIN·시크릿 절대 미포함)."""
+        out: dict[str, Any] = {
+            "status": status,
+            "enabled": bool(enabled),
+            "bind_host": bind_host,
+            "port": int(port),
+            "tailscale_url": tailscale_url,
+            "tailscale_detected": bool(tailscale_detected),
+            "server_running": bool(server_running),
+            "restarted": bool(restarted),
+            "message": message,
+        }
+        if error_code:
+            out["error_code"] = error_code
+        return out
+
+    def remote_enable_mailbox_handler(self) -> dict[str, Any]:
+        """v1.15.3: 원격 우체통 `remote.enable` 실행기.
+
+        ① 실제 PC 네트워크에서 Tailscale IPv4(100.64.0.0/10) 자동 감지
+        ② 감지 시 그 주소에, 미감지 시 127.0.0.1에만 안전 바인딩(0.0.0.0·::·공인 IP 절대 금지)
+        ③ config/agent.json의 remote_api.enabled/host/port만 갱신(다른 설정 보존, 토큰이 비어 있으면 랜덤 생성 저장)
+        ④ 이미 떠 있으면 안전 재기동, 꺼져 있으면 즉시 기동 → remote.pair_card가 바로 동작
+        반환은 비비밀 상태 필드만(토큰 값은 절대 포함하지 않는다).
+        """
+        from aki_agent.config import ConfigError, update_remote_api_config
+        from aki_agent.remote_api import detect_tailscale_ipv4, generate_remote_token, validate_bind_host
+
+        api_cfg = dict(self.cfg.remote_api or {}) if isinstance(self.cfg.remote_api, dict) else {}
+
+        # 1) Tailscale IPv4 자동 감지 — 100.64.0.0/10만 허용(공인 IP·LAN 주소는 절대 쓰지 않는다)
+        tailscale_ip = ""
+        try:
+            tailscale_ip = detect_tailscale_ipv4()
+        except Exception:
+            tailscale_ip = ""
+        host = "127.0.0.1"
+        tailscale_detected = False
+        if tailscale_ip:
+            try:
+                host = validate_bind_host(tailscale_ip, allow_tailscale=True, allow_lan=False)
+                tailscale_detected = host != "127.0.0.1"
+            except Exception:
+                host = "127.0.0.1"
+                tailscale_detected = False
+
+        # 2) 포트는 기존 설정값 유지(기본 8765)
+        try:
+            raw_port = api_cfg.get("port")
+            port = int(8765 if raw_port is None else raw_port)
+        except (TypeError, ValueError):
+            port = 8765
+        if not (0 <= port <= 65535):
+            port = 8765
+
+        # 3) 토큰: 설정 remote_api.token이 비어 있으면 랜덤 생성해 저장(값은 결과·로그에 절대 안 남긴다)
+        existing_token = str(api_cfg.get("token") or "").strip()
+        new_token = generate_remote_token() if not existing_token else ""
+
+        # 4) config/agent.json 저장 — 다른 설정은 100% 보존
+        try:
+            update_remote_api_config(
+                base_dir=self.base_dir,
+                enabled=True,
+                host=host,
+                port=port,
+                token=new_token or None,
+            )
+        except Exception as exc:  # noqa: BLE001 - 설정 저장 실패도 결과로 안내
+            running = bool(self.remote_api is not None and getattr(self.remote_api, "is_running", False))
+            return self._remote_enable_state_result(
+                status="failed",
+                enabled=bool(api_cfg.get("enabled", False)),
+                bind_host=host,
+                port=port,
+                tailscale_url="",
+                tailscale_detected=tailscale_detected,
+                server_running=running,
+                restarted=False,
+                message=f"remote_api 설정을 저장하지 못했어요: {exc}",
+                error_code="remote_enable_config_failed" if not isinstance(exc, ConfigError) else "remote_enable_config_rejected",
+            )
+
+        ra = self.cfg.raw.get("remote_api")
+        if not isinstance(ra, dict):
+            ra = {}
+            self.cfg.raw["remote_api"] = ra
+        ra["enabled"] = True
+        ra["host"] = host
+        ra["port"] = port
+        if new_token:
+            ra["token"] = new_token
+
+        # 5) 서버 즉시 기동 / 이미 떠 있으면 안전 재기동
+        prev_api = self.remote_api
+        was_running = bool(prev_api is not None and getattr(prev_api, "is_running", False))
+        prev_cfg = dict(getattr(prev_api, "cfg", {}) or {}) if prev_api is not None else {}
+        restarted = False
+        if was_running and prev_api is not None:
+            try:
+                prev_api.stop()
+            except Exception:
+                pass
+            restarted = True
+        try:
+            api = self._create_remote_api_server(ra)
+            url = api.start()
+            self.remote_api = api
+            self.last_remote_status = f"리모컨 실행 중 ({url})"
+        except Exception as exc:  # noqa: BLE001 - 기동 실패 시 이전 서버 복구 시도
+            if was_running and prev_cfg:
+                try:
+                    fallback = self._create_remote_api_server(prev_cfg)
+                    fallback.start()
+                    self.remote_api = fallback
+                except Exception:
+                    self.remote_api = None
+            running_now = bool(self.remote_api is not None and getattr(self.remote_api, "is_running", False))
+            return self._remote_enable_state_result(
+                status="failed",
+                enabled=True,
+                bind_host=host,
+                port=port,
+                tailscale_url="",
+                tailscale_detected=tailscale_detected,
+                server_running=running_now,
+                restarted=restarted,
+                message=f"폰 리모컨 서버를 켜지 못했어요: {exc}",
+                error_code="remote_enable_failed",
+            )
+
+        api = self.remote_api
+        server_running = bool(api is not None and getattr(api, "is_running", False))
+        actual_port = int(getattr(api, "actual_port", port) or port) if api is not None else port
+        ts_url = f"http://{host}:{actual_port}" if (tailscale_detected and host != "127.0.0.1") else ""
+        if tailscale_detected:
+            status = "ok" if server_running else "failed"
+            message = ""
+        else:
+            status = "tailscale_missing" if server_running else "failed"
+            message = (
+                "PC에 Tailscale이 꺼져 있거나 미설치라 127.0.0.1로만 열렸어요. "
+                "Tailscale을 켠 뒤 다시 remote.enable을 보내면 Tailscale 주소(100.x.y.z)로 다시 열려요."
+            )
+        return self._remote_enable_state_result(
+            status=status,
+            enabled=True,
+            bind_host=host,
+            port=actual_port,
+            tailscale_url=ts_url,
+            tailscale_detected=tailscale_detected,
+            server_running=server_running,
+            restarted=restarted,
+            message=message,
+        )
+
     def start_remote_services(self) -> dict[str, bool]:
         started = {"job_watcher": False, "remote_api": False}
         jobs_cfg = self.cfg.remote_jobs if isinstance(self.cfg.remote_jobs, dict) else {}
@@ -1618,6 +1810,7 @@ class TrayController:
                 approval_list_provider=self.list_pending_approvals,
                 approval_decider=self.decide_approval,
                 pair_card_provider=self.remote_pair_card_mailbox_handler,
+                remote_enable_provider=self.remote_enable_mailbox_handler,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1627,24 +1820,7 @@ class TrayController:
 
         if self.remote_api is None and bool(api_cfg.get("enabled", False)):
             try:
-                self.remote_api = RemoteAPIServer(
-                    api_cfg,
-                    base_dir=self.base_dir,
-                    audio_dir=self.cfg.audio_output_dir,
-                    screenshot_dir=resolved_shot_dir,
-                    job_watcher=self.job_watcher,
-                    status_provider=self._remote_status_snapshot,
-                    stats_provider=self._stats_provider.get,
-                    chat_handler=self._remote_chat,
-                    approval_list_provider=self.list_pending_approvals,
-                    approval_decider=self.decide_approval,
-                    model_provider=self.current_ollama_model,
-                    model_switcher=self._remote_model_switch,
-                    discord_status_provider=self.discord_proxy_status,
-                    discord_toggler=self._remote_discord_toggle,
-                    emergency_stop_handler=self._remote_emergency_stop,
-                    one_time_pin_consumed_callback=self._on_one_time_pin_consumed,
-                )
+                self.remote_api = self._create_remote_api_server(api_cfg)
             except Exception as exc:
                 self.last_remote_status = f"원격 API 설정 오류: {exc}"
         if self.remote_api is not None and bool(api_cfg.get("enabled", False)):

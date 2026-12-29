@@ -7,14 +7,17 @@
 - 모든 `/api/*` 엔드포인트는 Bearer 토큰(`Authorization: Bearer <token>` 또는 `X-Aki-Token`) 인증이 필수이며
   누락·불일치·토큰 미설정 시 `401 Unauthorized`를 반환한다.
   선택형 페어링 PIN(`POST /api/pair`)은 실패 횟수 제한(60초당 5회)과 상수시간 비교를 거쳐 세션 Bearer 토큰을 발급한다.
+  v1.15.3: 원격 우체통 `remote.enable`이 `remote_api.token`이 비어 있을 때만 랜덤 토큰(`generate_remote_token`)을
+  `config/agent.json`에 저장하며, 서버는 **명시 토큰 → 환경 변수(`AKI_REMOTE_TOKEN`) → 설정 `remote_api.token`** 순서로
+  Bearer 토큰을 허용한다. 토큰 값은 응답·결과·로그 어디에도 남기지 않는다.
 - v1.15.2: `issue_one_time_pin(ttl_sec=300)`으로 **5분 1회용 6자리 PIN**을 메모리에만 발급할 수 있다.
   `POST /api/pair`는 설정 PIN과 1회용 PIN을 모두 허용하며, 1회용 PIN은 성공 시 즉시 소비되어 재사용 불가·5분 만료·기존 실패 레이트리밋을 그대로 적용받는다.
   디스크(`agent.json` 등)에는 저장하지 않는다.
 - 모든 요청의 `Host` 헤더를 허용된 루프백/Tailscale(/LAN) 호스트로 검증하고, 상태 변경 `POST` 요청은
   `Origin` 동일 출처 및 `Sec-Fetch-Site` CSRF 검사를 적용한다.
 - 승인 결정(`/api/approvals/decide`)은 `ApprovalRunner`의 기존 3중 재앙급 명령 차단을 그대로 경유한다.
-- 토큰·PIN 값은 코드나 설정 파일에 저장하지 않고 환경 변수(`AKI_REMOTE_TOKEN` / `AKI_REMOTE_PIN`) 또는
-  런타임 메모리로만 주입한다.
+- 토큰·PIN 값은 코드에 저장하지 않고 환경 변수(`AKI_REMOTE_TOKEN` / `AKI_REMOTE_PIN`) 또는 런타임 메모리로 주입한다.
+  (v1.15.3: `remote.enable`이 토큰이 비어 있을 때만 `config/agent.json`의 `remote_api.token`에 랜덤 토큰을 저장한다.)
 """
 
 from __future__ import annotations
@@ -262,6 +265,27 @@ def detect_tailscale_ips() -> list[str]:
         except Exception:
             pass
     return found
+
+
+def generate_remote_token() -> str:
+    """v1.15.3: `remote.enable`이 설정에 저장할 안전한 랜덤 Bearer 토큰(URL-safe 43자)을 만든다.
+
+    세션 토큰(`issue_session_token`)과 같은 32바이트 CSPRNG(`secrets.token_urlsafe(32)`)를 쓴다.
+    이 함수의 반환값은 결과 JSON·MD·로그에 절대 남기지 않는다.
+    """
+    return secrets.token_urlsafe(32)
+
+
+def detect_tailscale_ipv4() -> str:
+    """v1.15.3: 현재 PC에 할당된 Tailscale IPv4(100.64.0.0/10) 첫 주소를 돌려준다(없으면 빈 문자열)."""
+    for cand in detect_tailscale_ips():
+        try:
+            ip = ipaddress.ip_address(str(cand).strip())
+        except ValueError:
+            continue
+        if isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_IPV4_NET:
+            return str(ip)
+    return ""
 
 
 def build_remote_connection_info(
@@ -546,10 +570,31 @@ class RemoteAPIServer:
         self._httpd: _ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
+    def _configured_token(self) -> str:
+        """v1.15.3: `remote.enable`이 저장한 설정 토큰(`remote_api.token`) — 비어 있으면 빈 문자열."""
+        return str(self.cfg.get("token") or "").strip()
+
     def resolve_token(self) -> str:
+        """우선순위: 명시 토큰 → 환경 변수 → v1.15.3 설정 `remote_api.token`."""
         if self._explicit_token is not None:
             return str(self._explicit_token).strip()
-        return os.environ.get(self.token_env, "").strip()
+        env_token = os.environ.get(self.token_env, "").strip()
+        if env_token:
+            return env_token
+        return self._configured_token()
+
+    def _primary_tokens(self) -> list[str]:
+        """v1.15.3: 상시 유효한 1차 Bearer 토큰 목록(명시 토큰이 있으면 그것만, 없으면 환경 변수 + 설정 토큰 모두)."""
+        if self._explicit_token is not None:
+            return [str(self._explicit_token).strip()]
+        tokens: list[str] = []
+        env_token = os.environ.get(self.token_env, "").strip()
+        if env_token:
+            tokens.append(env_token)
+        cfg_token = self._configured_token()
+        if cfg_token and cfg_token not in tokens:
+            tokens.append(cfg_token)
+        return tokens
 
     def resolve_pairing_pin(self) -> str:
         if self._explicit_pairing_pin is not None:
@@ -645,9 +690,9 @@ class RemoteAPIServer:
     def _verify_token(self, provided: str) -> bool:
         if not provided:
             return False
-        primary = self.resolve_token()
-        if primary and _constant_time_token_ok(provided, primary):
-            return True
+        for primary in self._primary_tokens():
+            if primary and _constant_time_token_ok(provided, primary):
+                return True
         with self._session_lock:
             self._prune_sessions_locked()
             for valid_tok in list(self._session_tokens.keys()):
