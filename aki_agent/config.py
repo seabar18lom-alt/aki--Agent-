@@ -372,6 +372,11 @@ def validate_config(cfg: AgentConfig) -> list[str]:
         # v1.11.1: 미니 위젯 초상 교체 경로(선택, 기본 ""=번들 공식 아키)
         if "avatar_path" in hud_cfg and not isinstance(hud_cfg.get("avatar_path"), str):
             errors.append("hud.avatar_path는 문자열이어야 합니다.")
+        # v1.12.1: 미니 위젯 위치 규칙 버전(0/1=v1.11.x 레거시, 2=화면 위 가운데 기본)
+        if "position_version" in hud_cfg:
+            raw_pv = hud_cfg.get("position_version")
+            if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
+                errors.append("hud.position_version은 0 이상의 정수여야 합니다.")
 
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
@@ -671,6 +676,8 @@ def update_hud_config(
     widget_y: int | None = None,
     topmost_refresh_ms: int | None = None,
     avatar_path: str | None = None,
+    position_version: int | None = None,
+    clear_widget_position: bool = False,
 ) -> dict[str, Any]:
     """v1.11.0: `config/agent.json`의 `hud` 섹션만 안전하게 바꿔 저장한다.
 
@@ -709,6 +716,17 @@ def update_hud_config(
     if widget_y is not None:
         hud["widget_y"] = int(widget_y)
         changes["widget_y"] = int(widget_y)
+    # v1.12.1: 저장 위치 비우기(위젯 위치 초기화·레거시 우하단 자동 좌표 이전) — null로 저장
+    if clear_widget_position:
+        hud["widget_x"] = None
+        hud["widget_y"] = None
+        changes["widget_x"] = None
+        changes["widget_y"] = None
+    # v1.12.1: 위치 규칙 버전(v1.11.x 레거시 우하단 자동 좌표 1회 이전 판별)
+    if position_version is not None:
+        val_pv = max(0, int(position_version))
+        hud["position_version"] = val_pv
+        changes["position_version"] = val_pv
     if topmost_refresh_ms is not None:
         val_ms = int(max(100, min(10000, int(topmost_refresh_ms))))
         hud["topmost_refresh_ms"] = val_ms

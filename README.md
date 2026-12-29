@@ -1,6 +1,12 @@
-# aki-agent v1.12.0
+# aki-agent v1.12.1
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.12.1 핵심 변경 (미니 위젯 화면 위 가운데 · 진행 카드 비중첩 · 가상 마이크 경고 · 보이스 전용 유지)
+- **아키 미니 위젯 기본 위치 → 화면 위 가운데 (`top_center`)**: 하연님 확정 `"화면 위 가운데가 좋을거같아"`(2026-12-30 01:01 KST)에 따라 `aki_agent/mini_widget.py`의 기본 좌표를 주 모니터 `availableGeometry` 기준 **가로 중앙 · 상단 12px**으로 옮겼습니다(2560×1080 → `(1232, 12)`, 1920×1040 → `(912, 12)`). v1.11.x의 **우하단 자동 좌표**로 저장돼 있던 설정은 `position_version`(2)으로 업데이트 후 **처음 한 번만** 위 가운데로 이전하고 저장 좌표를 비우며, 사용자가 드래그한 좌표는 그대로 보존합니다. 트레이 메뉴·미니 위젯 우클릭 메뉴에 **`📍 위젯 위치 초기화 (화면 위 가운데)`** 추가.
+- **진행 카드(토스트) 비중첩 (`aki_agent/progress.py`)**: 우하단 `PC 확인: 화면 캡처 · 진행 중` 진행 카드가 아키 위젯과 겹치던 문제를 해소합니다. `compute_progress_card_position()`이 보이는 미니 위젯 사각형(`avoid_rect_provider`)을 피해 카드를 위젯 바로 위 → 왼쪽 → 화면 위쪽 순으로 최소 이동합니다. 기본 위 가운데 위젯과 우하단 카드는 2560×1080·1920×1080 모두 불겹침, 위젯을 우하단으로 드래그해도 비켜 뜹니다.
+- **가상 마이크 경고 (`aki_agent/wake_word.py`, `tray_app.py`, `job_watcher.py`)**: `Voicemod`·`VB-Cable`·`VB-Audio Virtual Cable`·`Virtual Audio`·`Stereo Mix`·`Loopback` 등 **가상 마이크**가 입력 장치로 잡히면 `wake.status`에 **`is_virtual_mic`**(bool)·**`mic_warning`**(한국어 안내)을 싣고, 설정 창 `음성 호출` 탭 경고 줄·장치 라벨·입력 진단 문구에 1줄 표시합니다. `마이크(Realtek Audio)`·`USB Condenser Mic` 같은 실제 마이크는 경고하지 않습니다. **리스너/입력 장치를 임의로 바꾸지 않고 안내만 합니다.**
+- **보이스 전용·미번들 유지**: `v1.2.0` 보이스 전용 규칙 그대로 — 텍스트 입력칸·대화창·`대화창 열기` 버튼 없음. Obscura 바이너리 미번들 유지. 자세한 내용은 `CHANGELOG_v1.12.1.md`를 참고하세요.
 
 ## v1.12.0 핵심 변경 (Obscura v0.3.0 초경량 브라우저 백엔드 — 읽기 전용 CLI 어댑터 · 보이스 전용 유지)
 - **Obscura 드라이버 (`aki_agent/obscura_driver.py`, 신규 · 표준 라이브러리만)**: [Obscura](https://github.com/h4ckf0r0day/obscura) **v0.3.0**(`h4ckf0r0day/obscura`, **Apache-2.0**, 무료 오픈소스) CLI를 서브프로세스로 실행하는 초경량 읽기 전용 브라우저 백엔드입니다. 실제 v0.3.0에서 확인한 플래그만 사용합니다 — `obscura fetch <URL> --dump html --quiet --timeout <초>`(open: 제목·본문 8000자·링크 50개), `--eval`의 `document.querySelector`(선택자 추출), `--screenshot <FILE>`(렌더 포함 기본 빌드에서 PNG 저장). `obscura --version`은 `obscura 0.3.0`을 출력합니다.
@@ -116,7 +122,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.12.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.12.1.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -129,7 +135,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.12.0.md`, `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.12.1.md`, `CHANGELOG_v1.12.0.md`, `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

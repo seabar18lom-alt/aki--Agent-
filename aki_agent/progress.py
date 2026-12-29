@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 LONG_RUNNING_SEC = 180.0  # 3분 이상이면 "오래 걸리고 있어요..." 문구
 STATE_IDLE = "idle"
@@ -438,12 +438,145 @@ def card_percent_text(snap: ProgressSnapshot) -> str:
     return ""
 
 
-def create_progress_card(parent: Any = None) -> Any:
+# ---------------------------------------------------------------------------
+# v1.12.1: 진행 카드(토스트) ↔ 미니 위젯 비중첩 위치 계산 (순수 함수)
+# ---------------------------------------------------------------------------
+
+PROGRESS_CARD_MARGIN = 12
+PROGRESS_CARD_GAP = 8
+
+
+def _rect4(rect: Any) -> tuple[int, int, int, int] | None:
+    """QRect·dict·(x, y, w, h)를 정수 4쌍으로 바꾼다. 잘못된 값은 None."""
+    if rect is None:
+        return None
+    if isinstance(rect, Mapping):
+        try:
+            return (
+                int(rect.get("x", 0)),
+                int(rect.get("y", 0)),
+                int(rect.get("width", rect.get("w", 0))),
+                int(rect.get("height", rect.get("h", 0))),
+            )
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if all(hasattr(rect, attr) for attr in ("x", "y", "width", "height")):
+        try:
+            x = rect.x() if callable(rect.x) else rect.x
+            y = rect.y() if callable(rect.y) else rect.y
+            w = rect.width() if callable(rect.width) else rect.width
+            h = rect.height() if callable(rect.height) else rect.height
+            return (int(x), int(y), int(w), int(h))
+        except Exception:  # noqa: BLE001
+            return None
+    try:
+        x, y, w, h = rect
+        return (int(x), int(y), int(w), int(h))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def rects_overlap(a: Any, b: Any, gap: int = 0) -> bool:
+    """두 사각형이 겹치거나(간격 gap 이내로 붙으면) True. 빈 사각형은 False."""
+    ra, rb = _rect4(a), _rect4(b)
+    if ra is None or rb is None:
+        return False
+    ax, ay, aw, ah = ra
+    bx, by, bw, bh = rb
+    if aw <= 0 or ah <= 0 or bw <= 0 or bh <= 0:
+        return False
+    g = max(0, int(gap))
+    return not (
+        ax + aw + g <= bx
+        or bx + bw + g <= ax
+        or ay + ah + g <= by
+        or by + bh + g <= ay
+    )
+
+
+def _geo4(geo: Any) -> tuple[int, int, int, int]:
+    if geo is None:
+        return (0, 0, 0, 0)
+    if isinstance(geo, Mapping):
+        return (
+            int(geo.get("x", 0)),
+            int(geo.get("y", 0)),
+            int(geo.get("width", geo.get("w", 0))),
+            int(geo.get("height", geo.get("h", 0))),
+        )
+    if all(hasattr(geo, attr) for attr in ("x", "y", "width", "height")):
+        x = geo.x() if callable(geo.x) else geo.x
+        y = geo.y() if callable(geo.y) else geo.y
+        w = geo.width() if callable(geo.width) else geo.width
+        h = geo.height() if callable(geo.height) else geo.height
+        return (int(x), int(y), int(w), int(h))
+    try:
+        x, y, w, h = geo
+        return (int(x), int(y), int(w), int(h))
+    except Exception:  # noqa: BLE001
+        return (0, 0, 0, 0)
+
+
+def compute_progress_card_position(
+    geo: Any,
+    card_w: int,
+    card_h: int,
+    avoid_rect: Any = None,
+    margin: int = PROGRESS_CARD_MARGIN,
+    gap: int = PROGRESS_CARD_GAP,
+) -> tuple[int, int]:
+    """v1.12.1: 진행 카드(토스트)의 우하단 기본 좌표.
+
+    아키 미니 위젯이 우하단으로 드래그돼 기본 자리와 겹치면(또는 gap 이내로 붙으면)
+    카드를 위젯 바로 위 → 위젯 왼쪽 → 화면 위쪽 순으로 최소 이동해 겹침을 피한다.
+    """
+    gx, gy, gw, gh = _geo4(geo)
+    cw, ch = max(0, int(card_w)), max(0, int(card_h))
+    m = max(0, int(margin))
+    gg = max(0, int(gap))
+
+    def _clamp(px: int, py: int) -> tuple[int, int]:
+        max_x = gx + max(0, gw - cw)
+        max_y = gy + max(0, gh - ch)
+        return max(gx, min(px, max_x)), max(gy, min(py, max_y))
+
+    base_x, base_y = _clamp(gx + gw - cw - m, gy + gh - ch - m)
+    avoid = _rect4(avoid_rect)
+    if avoid is None or not rects_overlap((base_x, base_y, cw, ch), avoid, gg):
+        return base_x, base_y
+
+    ax, ay, _aw, _ah = avoid
+    # 1) 위젯 바로 위
+    cand_y = ay - ch - gg
+    if cand_y >= gy:
+        cx, cy = _clamp(base_x, cand_y)
+        if not rects_overlap((cx, cy, cw, ch), avoid, gg):
+            return cx, cy
+    # 2) 위젯 왼쪽
+    cand_x = ax - cw - gg
+    if cand_x >= gx:
+        cx, cy = _clamp(cand_x, base_y)
+        if not rects_overlap((cx, cy, cw, ch), avoid, gg):
+            return cx, cy
+    # 3) 기본 x 유지 + 화면 위쪽 끝
+    cx, cy = _clamp(base_x, gy + m)
+    if not rects_overlap((cx, cy, cw, ch), avoid, gg):
+        return cx, cy
+    # 4) 위쪽 끝도 겹치면 왼쪽 끝으로 시도, 그래도 없으면 기본 위치
+    cx, cy = _clamp(gx + m, gy + m)
+    if not rects_overlap((cx, cy, cw, ch), avoid, gg):
+        return cx, cy
+    return base_x, base_y
+
+
+def create_progress_card(parent: Any = None, avoid_rect_provider: Callable[[], Any] | None = None) -> Any:
     """호출 팝업과 같은 모양의 작은 진행 카드 창을 만든다(PySide6 지연 import).
 
     - `apply_snapshot(snapshot)`으로 갱신한다. 유휴면 숨긴다.
     - busy: 퍼센트를 알면 확정 막대(0~100), 모르면 측정 불가 표시("진행 중", 불확정 막대).
     - done/failed: 3초 보여 주고 자동으로 숨긴다.
+    - v1.12.1: `avoid_rect_provider()`가 (x, y, w, h)를 돌려주면(아키 미니 위젯) 그 사각형과
+      겹치지 않게 카드 위치를 최소 이동한다(기본 위 가운데 위젯과는 겹치지 않음).
     """
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import (
@@ -563,9 +696,19 @@ def create_progress_card(parent: Any = None) -> Any:
             if screen is None:
                 return
             geo = screen.availableGeometry()
-            x = geo.x() + geo.width() - self.width() - 12
-            y = geo.y() + geo.height() - self.height() - 12
-            self.move(max(geo.x(), x), max(geo.y(), y))
+            avoid_rect = None
+            if callable(avoid_rect_provider):
+                try:
+                    avoid_rect = avoid_rect_provider()
+                except Exception:  # noqa: BLE001
+                    avoid_rect = None
+            x, y = compute_progress_card_position(
+                (int(geo.x()), int(geo.y()), int(geo.width()), int(geo.height())),
+                self.width(),
+                self.height(),
+                avoid_rect,
+            )
+            self.move(x, y)
 
     return ProgressCard()
 

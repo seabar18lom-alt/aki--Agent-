@@ -62,6 +62,34 @@ LOOPBACK_DEVICE_KEYWORDS: tuple[str, ...] = (
     "루프백",
 )
 LOOPBACK_DEVICE_WARNING = "지금 마이크가 아니라 PC 소리를 다시 받는 장치예요. 실제 '마이크' 장치를 골라 주세요"
+# v1.12.1: 가상 마이크(Voicemod·VB-Cable·Virtual Audio Cable 등) 감지 — 호출어가 조용히 0건이 되는 원인 안내
+# (리스너/장치를 임의로 바꾸지 않고 경고만 남긴다)
+VIRTUAL_MIC_KEYWORDS: tuple[str, ...] = (
+    "voicemod",
+    "voicemeeter",
+    "vb-audio",
+    "vb audio",
+    "vb-cable",
+    "vb cable",
+    "virtual cable",
+    "virtual audio",
+    "virtual mic",
+    "virtual microphone",
+    "cable output",
+    "cable input",
+    "stereo mix",
+    "loopback",
+    "what u hear",
+    "playback mix",
+    "스테레오 믹스",
+    "루프백",
+    "가상 오디오",
+    "가상 마이크",
+)
+VIRTUAL_MIC_WARNING = (
+    "가상 마이크(Voicemod·VB-Cable 등)가 입력 장치로 잡혀 있어요. "
+    "호출어 '아키야'가 잘 안 들리면 설정 창의 음성 호출 탭에서 실제 마이크를 골라 주세요."
+)
 EMPTY_TRANSCRIPT_PLACEHOLDER = "(무음 — 레벨이 너무 낮아요 / 인식 결과 없음)"
 MAX_RECENT_TRANSCRIPTS = 3
 LEVEL_MIN_DB = -60.0
@@ -527,6 +555,11 @@ class AudioInputDevice:
     def is_loopback(self) -> bool:
         return is_loopback_device_name(self.name)
 
+    @property
+    def is_virtual(self) -> bool:
+        """v1.12.1: Voicemod·VB-Cable·Virtual Audio 등 가상 마이크인지."""
+        return is_virtual_mic_name(self.name)
+
 
 def is_loopback_device_name(name: Any) -> bool:
     """장치 이름이 실제 마이크가 아니라 PC 소리를 되돌려 받는 가상 장치인지 판별한다."""
@@ -539,6 +572,21 @@ def is_loopback_device_name(name: Any) -> bool:
 def loopback_device_warning(name: Any) -> str:
     """되돌림 장치면 경고 문구를, 아니면 빈 문자열을 돌려준다."""
     return LOOPBACK_DEVICE_WARNING if is_loopback_device_name(name) else ""
+
+
+def is_virtual_mic_name(name: Any) -> bool:
+    """v1.12.1: 장치 이름이 Voicemod·VB-Cable·Virtual Audio 등 가상 마이크인지 판별한다."""
+    text = str(name or "").strip().casefold()
+    if not text:
+        return False
+    if is_loopback_device_name(text):
+        return True
+    return any(keyword in text for keyword in VIRTUAL_MIC_KEYWORDS)
+
+
+def virtual_mic_warning(name: Any) -> str:
+    """v1.12.1: 가상 마이크면 한국어 경고 1줄, 아니면 빈 문자열."""
+    return VIRTUAL_MIC_WARNING if is_virtual_mic_name(name) else ""
 
 
 def _raw_device_description(dev: Any) -> str:
@@ -644,6 +692,8 @@ def format_device_display_label(device: AudioInputDevice) -> str:
         tags.append("시스템 기본")
     if device.is_loopback:
         tags.append("⚠ PC 소리 되돌림")
+    elif device.is_virtual:
+        tags.append("⚠ 가상 마이크")
     return f"{device.name}  [{', '.join(tags)}]" if tags else device.name
 
 
@@ -890,8 +940,12 @@ def format_input_diagnostics(
             f"최근 들린 문장: {EMPTY_TRANSCRIPT_PLACEHOLDER}"
         )
     lines = [level_percent_to_text(level_percent)]
-    if str(active_device or "").strip():
-        lines.append(f"사용 중인 입력 장치: {str(active_device).strip()}")
+    dev_text = str(active_device or "").strip()
+    if dev_text:
+        lines.append(f"사용 중인 입력 장치: {dev_text}")
+        mic_warn = virtual_mic_warning(dev_text)
+        if mic_warn:
+            lines.append(f"⚠ {mic_warn}")
     lines.append("최근 들린 문장:")
     lines.append(format_recent_transcripts(list(recent or [])))
     if str(stt_name or "").strip():
@@ -1098,10 +1152,15 @@ class WakeWordListener:
         """설정 창 레벨 미터·최근 들린 문장 표시용 스냅샷(v0.7.1 + v1.4.0 워치독·Voice ID)."""
         with self._lock:
             recent = list(self.recent_transcripts)
+        active_dev = str(self.active_device_name or "")
+        requested_dev = str(self.requested_device_name or "")
+        mic_name = active_dev or requested_dev
         return {
             "level": int(self.last_level_percent),
-            "active_device": str(self.active_device_name or ""),
-            "requested_device": str(self.requested_device_name or ""),
+            "active_device": active_dev,
+            "requested_device": requested_dev,
+            "is_virtual_mic": bool(is_virtual_mic_name(mic_name)),
+            "mic_warning": virtual_mic_warning(mic_name),
             "recent": recent,
             "running": bool(self.is_running),
             "paused": bool(self.is_paused),

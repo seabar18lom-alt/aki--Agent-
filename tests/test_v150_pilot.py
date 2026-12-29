@@ -175,9 +175,9 @@ class TestV150Contract(unittest.TestCase):
     def test_version_example_config_spec_changelog_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.12.0")
+        self.assertEqual(aki_agent.__version__, "1.12.1")
         example = _example()
-        self.assertEqual(example["version"], "1.12.0")
+        self.assertEqual(example["version"], "1.12.1")
         pilot = example["pilot"]
         self.assertTrue(pilot["enabled"])
         self.assertEqual(pilot["max_steps"], 8)
@@ -231,7 +231,7 @@ class TestV150Contract(unittest.TestCase):
         from aki_agent.pilot_loop import PilotConfig
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.12.0", readme)
+        self.assertIn("# aki-agent v1.12.1", readme)
         self.assertIn("v1.5.0 핵심 변경 (Pilot 1", readme)
         self.assertIn("v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)", readme)
         self.assertIn("v1.2.0 핵심 변경 (보이스 전용 전환)", readme)
@@ -240,7 +240,7 @@ class TestV150Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.12.0")
+        self.assertEqual(cfg.version, "1.12.1")
         pcfg = PilotConfig.from_agent(cfg)
         self.assertTrue(pcfg.enabled)
         self.assertEqual(pcfg.max_steps, 8)

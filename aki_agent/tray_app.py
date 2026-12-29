@@ -47,7 +47,7 @@ from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, ConfigError, load_config, update_hud_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
 from aki_agent.hud_window import create_hud_window
-from aki_agent.mini_widget import create_mini_widget, load_hud_config
+from aki_agent.mini_widget import POSITION_VERSION, create_mini_widget, load_hud_config
 from aki_agent.ollama_models import (
     OllamaModelInfo,
     list_ollama_models,
@@ -115,11 +115,13 @@ from aki_agent.wake_word import (
     format_input_diagnostics,
     format_missing_device_label,
     format_wake_test_notice,
+    is_virtual_mic_name,
     list_audio_input_devices,
     loopback_device_warning,
     make_audio_source,
     pcm16_bytes_to_samples,
     resolve_input_device_name,
+    virtual_mic_warning,
     wake_config_from_agent,
 )
 
@@ -1763,6 +1765,9 @@ class TrayController:
                 base += f"\n입력 장치: {dev_name}"
             if info.get("warning"):
                 base += f"\n⚠ {info['warning']}"
+            elif info.get("mic_warning"):
+                # v1.12.1: Voicemod·VB-Cable 등 가상 마이크 경고 1줄
+                base += f"\n⚠ {info['mic_warning']}"
         except Exception:
             pass
         return base
@@ -1859,6 +1864,9 @@ class TrayController:
             "effective": name,
             "fell_back": bool(fell_back and devs and not active),
             "warning": loopback_device_warning(name),
+            # v1.12.1: Voicemod·VB-Cable 등 가상 마이크 감지 — 리스너는 바꾸지 않고 경고만
+            "is_virtual_mic": bool(is_virtual_mic_name(name)),
+            "mic_warning": virtual_mic_warning(name),
         }
 
     def speak_for_wake(self, text: str) -> str:
@@ -2059,6 +2067,10 @@ class TrayController:
         device = str(diag.get("active_device") or "").strip()
         requested = str(diag.get("requested_device") or wcfg.input_device or "").strip()
         last_error = str(diag.get("last_error") or "").strip()[:200]
+        # v1.12.1: 가상 마이크(Voicemod 등)가 잡혀 있으면 wake.status에 경고 필드를 싣는다.
+        mic_name = device or requested
+        is_virtual = bool(is_virtual_mic_name(mic_name))
+        mic_warn = virtual_mic_warning(mic_name)
         return {
             "enabled": bool(wcfg.enabled),
             "listener_running": running,
@@ -2066,6 +2078,8 @@ class TrayController:
             "state": state,
             "device": device or requested or "시스템 기본",
             "requested_device": requested,
+            "is_virtual_mic": is_virtual,
+            "mic_warning": mic_warn,
             "stt": str(diag.get("stt") or ""),
             "watchdog_enabled": bool(diag.get("watchdog_enabled", wcfg.watchdog_enabled)),
             "restart_count": int(diag.get("restart_count", 0) or 0),
@@ -2615,7 +2629,20 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     # --- v0.8.0 실제 측정 기반 진행률 표시(트레이 아이콘·툴팁 · 미니 진행 카드 · 호출 팝업 상태 영역) ---
     icon_busy = _create_default_icon(busy=True)
-    progress_card = create_progress_card()
+
+    def _mini_widget_rect() -> tuple[int, int, int, int] | None:
+        """v1.12.1: 보이는 아키 미니 위젯 사각형 — 진행 카드가 겹치지 않게 피한다."""
+        mini = mini_rt.get("widget")
+        if mini is None:
+            return None
+        try:
+            if not mini.isVisible():
+                return None
+            return (int(mini.x()), int(mini.y()), int(mini.width()), int(mini.height()))
+        except Exception:
+            return None
+
+    progress_card = create_progress_card(avoid_rect_provider=_mini_widget_rect)
     progress_card.hide()
 
     def _apply_progress(snap: ProgressSnapshot):
@@ -2996,6 +3023,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             effective, fell_back = resolve_input_device_name(requested, devices_now)
             shown = effective or requested
             warn = loopback_device_warning(shown)
+            # v1.12.1: Voicemod·VB-Cable 등 가상 마이크면 짧은 경고 1줄(장치 자동 변경 없음)
+            if not warn:
+                warn = virtual_mic_warning(shown)
             if not warn and fell_back and requested:
                 warn = f"'{requested}' 장치가 지금 연결되어 있지 않아 시스템 기본 장치로 열 예정이에요."
             if warn:
@@ -3369,7 +3399,18 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     def _on_mini_moved(x: int, y: int):
         try:
-            controller.update_hud_settings(widget_x=int(x), widget_y=int(y))
+            controller.update_hud_settings(
+                widget_x=int(x), widget_y=int(y), position_version=POSITION_VERSION
+            )
+        except Exception:
+            pass
+
+    def _on_mini_position_reset():
+        """v1.12.1: 위젯 위치 초기화·레거시 우하단 좌표 이전 시 저장 좌표를 비우고 버전을 기록한다."""
+        try:
+            controller.update_hud_settings(
+                clear_widget_position=True, position_version=POSITION_VERSION
+            )
         except Exception:
             pass
 
@@ -3397,6 +3438,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 on_toggle_click_through=_on_mini_click_through,
                 on_hide=_on_mini_hide,
                 on_position_changed=_on_mini_moved,
+                on_position_reset=_on_mini_position_reset,
             )
             mini.visibility_changed.connect(lambda vis: act_mini_widget.setChecked(bool(vis)))
             try:
@@ -3441,6 +3483,24 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         except Exception:
             pass
 
+    def _on_reset_mini_position():
+        """v1.12.1: 트레이 `📍 위젯 위치 초기화 (화면 위 가운데)` — 저장 좌표를 지우고 위 가운데로."""
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.reset_position()
+                return
+            except Exception:
+                pass
+        try:
+            controller.update_hud_settings(
+                clear_widget_position=True, position_version=POSITION_VERSION
+            )
+        except Exception:
+            pass
+        if bool(controller.hud_settings().get("mini_widget_enabled", True)):
+            _show_mini_widget()
+
     menu = QMenu()
     act_wake_toggle = QAction('🎙️ "아키야" 음성 호출', menu)
     act_wake_toggle.setCheckable(True)
@@ -3453,6 +3513,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_mini_widget = QAction("🧸 미니 위젯 표시", menu)
     act_mini_widget.setCheckable(True)
     act_mini_widget.setChecked(bool(controller.hud_settings().get("mini_widget_enabled", True)))
+    # v1.12.1: 미니 위젯 위치 초기화(화면 위 가운데)
+    act_mini_reset = QAction("📍 위젯 위치 초기화 (화면 위 가운데)", menu)
     # v1.5.0: Pilot 상태 표시 + 긴급 정지 액션(보이스 전용 — 텍스트 대화창 없음)
     act_pilot_state = QAction("🤖 파일럿: 대기", menu)
     act_pilot_state.setEnabled(False)
@@ -3542,6 +3604,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_test.triggered.connect(_wake_call_test)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
     act_mini_widget.triggered.connect(lambda checked=False: _on_toggle_mini_widget(checked))
+    act_mini_reset.triggered.connect(lambda checked=False: _on_reset_mini_position())
     act_pilot_stop.triggered.connect(_on_pilot_stop)
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
@@ -3554,6 +3617,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)
     menu.addAction(act_mini_widget)
+    menu.addAction(act_mini_reset)
     menu.addSeparator()
     menu.addAction(act_pilot_state)
     menu.addAction(act_pilot_stop)

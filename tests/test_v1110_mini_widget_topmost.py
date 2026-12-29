@@ -63,9 +63,9 @@ class TestV1110Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.12.0")
+        self.assertEqual(aki_agent.__version__, "1.12.1")
         example = _example()
-        self.assertEqual(example["version"], "1.12.0")
+        self.assertEqual(example["version"], "1.12.1")
 
         hud = example["hud"]
         self.assertTrue(hud["mini_widget_enabled"])
@@ -114,7 +114,7 @@ class TestV1110Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.12.0", readme)
+        self.assertIn("# aki-agent v1.12.1", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.0.md", readme)
         for token in (
@@ -135,7 +135,7 @@ class TestV1110Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.12.0")
+            self.assertEqual(cfg.version, "1.12.1")
             self.assertTrue(cfg.hud["mini_widget_enabled"])
             self.assertTrue(cfg.hud["always_on_top"])
             self.assertFalse(cfg.hud["click_through"])
@@ -226,9 +226,10 @@ class TestHudConfigAndPositionPure(unittest.TestCase):
         self.assertTrue(proto.mini_widget_enabled)
         self.assertTrue(proto.always_on_top)
 
-    def test_default_position_bottom_right_above_clock(self) -> None:
+    def test_default_position_top_center(self) -> None:
+        """v1.12.1: 기본 좌표는 화면 위 가운데(가로 중앙, 상단 12px) — v1.11.x 우하단에서 이동."""
         from aki_agent.mini_widget import (
-            DEFAULT_MARGIN,
+            DEFAULT_TOP_MARGIN,
             DEFAULT_WIDGET_HEIGHT,
             DEFAULT_WIDGET_WIDTH,
             compute_default_position,
@@ -236,10 +237,13 @@ class TestHudConfigAndPositionPure(unittest.TestCase):
 
         geo = (0, 0, 1920, 1040)  # 1080 - 작업표시줄 40
         x, y = compute_default_position(geo)
-        self.assertEqual(x, 1920 - DEFAULT_WIDGET_WIDTH - DEFAULT_MARGIN)
-        self.assertEqual(y, 1040 - DEFAULT_WIDGET_HEIGHT - DEFAULT_MARGIN)
-        # 우하단 모서리 안쪽 = 작업표시줄(시계) 바로 위
+        self.assertEqual(x, (1920 - DEFAULT_WIDGET_WIDTH) // 2)
+        self.assertEqual(y, DEFAULT_TOP_MARGIN)
+        self.assertEqual(DEFAULT_TOP_MARGIN, 12)
+        # 화면 안(가로 중앙·위쪽 여백)에 있고 작업표시줄 영역을 침범하지 않는다
+        self.assertGreaterEqual(x, 0)
         self.assertLessEqual(x + DEFAULT_WIDGET_WIDTH, 1920)
+        self.assertGreaterEqual(y, 0)
         self.assertLessEqual(y + DEFAULT_WIDGET_HEIGHT, 1040)
 
         # QRect 유사 객체(availableGeometry)도 같은 결과
@@ -258,7 +262,7 @@ class TestHudConfigAndPositionPure(unittest.TestCase):
 
         self.assertEqual(compute_default_position(_Geo()), (x, y))
 
-        # 보조 모니터(왼쪽, 음수 x)에서도 그 모니터 우하단
+        # 보조 모니터(왼쪽, 음수 x)에서도 그 모니터 가로 중앙
         self.assertEqual(compute_default_position((-1920, 0, 1920, 1040)), (x - 1920, y))
 
         # 작은 화면: 화면 밖으로 나가지 않고 (0, 0)에 붙는다
@@ -600,7 +604,7 @@ class TestMiniWidgetPureAndSource(unittest.TestCase):
             "def _on_mini_hide",
             "controller.update_hud_settings(always_on_top=bool(enabled))",
             "controller.update_hud_settings(click_through=bool(enabled))",
-            "controller.update_hud_settings(widget_x=int(x), widget_y=int(y))",
+            "controller.update_hud_settings(\n                widget_x=int(x), widget_y=int(y), position_version=POSITION_VERSION\n            )",
             "controller.update_hud_settings(mini_widget_enabled=enabled)",
             "def _on_wake_popup_state",
             "wake_popup.raise_on_top()",
@@ -698,7 +702,8 @@ class TestMiniWidgetQt(unittest.TestCase):
             widget.show_widget()
             self.app.processEvents()
             start_x, start_y = widget.x(), widget.y()
-            # 좌클릭 누른 채 왼쪽·위로 드래그 → 위치가 따라오고 놓으면 저장 콜백
+            # 좌클릭 누른 채 오른쪽·아래로 드래그 → 위치가 따라오고 놓으면 저장 콜백
+            # (v1.12.1 기본 위치는 화면 위 가운데라 위로 드래그하면 화면 밖이라 아래로 이동시켜 검증)
             # (PySide6 QMouseEvent는 넘긴 QPointF를 공유하므로 이벤트를 하나씩 만즉시 전달한다)
             def _send(ev_type, gx, gy, button, buttons):
                 global_pt = QPointF(float(gx), float(gy))
@@ -712,13 +717,13 @@ class TestMiniWidgetQt(unittest.TestCase):
                     widget.mouseReleaseEvent(ev)
 
             _send(QEvent.Type.MouseButtonPress, start_x + 20, start_y + 20, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
-            _send(QEvent.Type.MouseMove, start_x + 20 - 60, start_y + 20 - 40, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
-            _send(QEvent.Type.MouseButtonRelease, start_x + 20 - 60, start_y + 20 - 40, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+            _send(QEvent.Type.MouseMove, start_x + 20 + 60, start_y + 20 + 40, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
+            _send(QEvent.Type.MouseButtonRelease, start_x + 20 + 60, start_y + 20 + 40, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
             self.app.processEvents()
             self.assertEqual(len(saved), 1)
             new_x, new_y = saved[0]
-            self.assertEqual(new_x, start_x - 60)
-            self.assertEqual(new_y, start_y - 40)
+            self.assertEqual(new_x, start_x + 60)
+            self.assertEqual(new_y, start_y + 40)
             self.assertEqual(widget.config.widget_x, new_x)
             self.assertEqual(widget.config.widget_y, new_y)
 
@@ -968,6 +973,7 @@ class TestTrayControllerV1110(unittest.TestCase):
                     "widget_y": None,
                     "topmost_refresh_ms": 1000,
                     "avatar_path": "",
+                    "position_version": 0,
                 },
             )
 

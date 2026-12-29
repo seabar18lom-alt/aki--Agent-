@@ -676,6 +676,8 @@ class JobWatcher:
             "last_error": "",
             "recent_restarts": [],
             "voice_id_enabled": False,
+            "is_virtual_mic": False,
+            "mic_warning": "",
         }
         provider = self._wake_status_provider
         if provider is None:
@@ -708,9 +710,14 @@ class JobWatcher:
             "watchdog_enabled",
             "phrase_hits",
             "last_wake_status",
+            "is_virtual_mic",
+            "mic_warning",
         ):
             if key in snap:
                 out[key] = snap[key]
+        # v1.12.1: 가상 마이크 경고 필드 타입 보정
+        out["is_virtual_mic"] = bool(out.get("is_virtual_mic"))
+        out["mic_warning"] = str(out.get("mic_warning") or "")[:240]
         # 최근 에러 요약은 길이를 제한해 결과 JSON이 비대해지지 않게 한다.
         out["last_error"] = str(out.get("last_error") or "")[:200]
         if not isinstance(out.get("recent_restarts"), list):

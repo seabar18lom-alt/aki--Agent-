@@ -50,9 +50,9 @@ class TestV130VersionAndDocs(unittest.TestCase):
     def test_version_example_config_spec_changelog_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.12.0")
+        self.assertEqual(aki_agent.__version__, "1.12.1")
         example = _example()
-        self.assertEqual(example["version"], "1.12.0")
+        self.assertEqual(example["version"], "1.12.1")
         # 즉답 라우터 설정(기본 ON) + 도구 비활성 목록
         self.assertTrue(example["brain"]["instant_router"]["enabled"])
         self.assertEqual(example["tools"]["disabled"], [])
@@ -76,12 +76,12 @@ class TestV130VersionAndDocs(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.12.0", readme)
+        self.assertIn("# aki-agent v1.12.1", readme)
         self.assertIn("v1.2.0 핵심 변경 (보이스 전용 전환)", readme)
         self.assertIn("v1.2.0에서 `대화창 열기`도 제거", readme)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.12.0")
+        self.assertEqual(cfg.version, "1.12.1")
         self.assertTrue(cfg.brain["instant_router"]["enabled"])
         self.assertIn("disabled", cfg.tools)
         self.assertEqual(cfg.tools["disabled"], [])
@@ -1078,7 +1078,7 @@ class TestV130OllamaModels(unittest.TestCase):
             self.assertTrue(cfg_path.is_file())
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertEqual(data["brain"]["ollama_model"], "qwen2.5:7b")
-            self.assertEqual(data["version"], "1.12.0")
+            self.assertEqual(data["version"], "1.12.1")
             self.assertIn("wake_word", data)
 
     def test_invalid_name_and_corrupted_config_do_not_touch_file(self) -> None:

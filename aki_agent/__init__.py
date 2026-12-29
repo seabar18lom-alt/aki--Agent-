@@ -1,4 +1,22 @@
-"""aki-agent v1.12.0 — Obscura v0.3.0 초경량 브라우저 백엔드(읽기 전용 CLI 어댑터).
+"""aki-agent v1.12.1 — 미니 위젯 화면 위 가운데 이동 · 진행 카드 비중첩 · 가상 마이크 경고.
+
+v1.12.1 (2026-12-30):
+1) 아키 미니 위젯 기본 위치 → **화면 위 가운데(`top_center`)** — `aki_agent/mini_widget.py`:
+   - `compute_default_position()`: 주 모니터 `availableGeometry` 가로 중앙(`x = left + (width - w)//2`),
+     위쪽 여백 12px(`y = top + 12`). v1.11.x의 우하단 시계 위 기본 위치에서 이동.
+   - `position_version`(2) 도입: v1.11.x 우하단 자동 좌표가 저장된 PC는 업데이트 후 한 번만 위 가운데로
+     이전(저장 좌표 비우고 `position_version=2` 기록). 사용자가 드래그한 다른 좌표는 보존.
+   - 트레이 메뉴 `📍 위젯 위치 초기화 (화면 위 가운데)` + 미니 위젯 우클릭 메뉴 동일 동작.
+2) 진행 카드(토스트) ↔ 미니 위젯 비중첩 — `aki_agent/progress.py`:
+   - `compute_progress_card_position()`·`rects_overlap()`: 우하단 기본 자리가 미니 위젯과 겹치면(우하단으로
+     드래그된 경우 포함) 카드를 위젯 바로 위 → 왼쪽 → 위쪽 순으로 최소 이동. 위 가운데 기본 위젯과는 불겹침.
+   - `create_progress_card(avoid_rect_provider=...)`으로 트레이에서 위젯 사각형을 전달.
+3) 가상 마이크(Voicemod·VB-Cable·Virtual Audio 등) 감지 경고 — `aki_agent/wake_word.py`, `tray_app.py`,
+   `job_watcher.py`:
+   - `is_virtual_mic_name()`·`virtual_mic_warning()`, `wake.status`에 `is_virtual_mic`(bool)·`mic_warning`(한국어
+     안내) 필드 추가. 리스너/입력 장치를 임의로 바꾸지 않고 설정 창 음성 호출 탭·진단에 경고만 표시.
+4) 버전 1.12.1 · `CHANGELOG_v1.12.1.md` · `README.md` · `tests/test_v1121_top_center_and_mic_warn.py`.
+5) v1.2.0 보이스 전용 규칙 유지 (텍스트 입력칸·대화창 없음). Obscura 바이너리 미번들 유지.
 
 v1.12.0 (2026-12-30):
 1) Obscura v0.3.0(Apache-2.0, h4ckf0r0day/obscura) 초경량 브라우저 백엔드 — `aki_agent/obscura_driver.py`(신규):
@@ -239,4 +257,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.12.0"
+__version__ = "1.12.1"

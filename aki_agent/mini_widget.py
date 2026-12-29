@@ -1,4 +1,12 @@
-"""aki-agent v1.11.1 — 작업표시줄 시계 위 투명 미니 위젯 (보이스 전용: 텍스트 입력칸 없음).
+"""aki-agent v1.12.1 — 화면 위 가운데 투명 미니 위젯 (보이스 전용: 텍스트 입력칸 없음).
+
+v1.12.1 (2026-12-30): 하연님 확정 "화면 위 가운데가 좋을거같아"(2026-12-30 01:01 KST).
+- 기본 위치를 주 모니터 `availableGeometry` 기준 **가로 중앙 · 상단 여백 12px(`top_center`)**로 이동.
+  우하단 시계 위에 있던 기존 미니 위젯이 `PC 확인: 화면 캡처 · 진행 중` 진행 카드(우하단)와 겹치던 문제 해소.
+- 기존 v1.11.x의 **우하단 자동 기본 좌표**로 저장돼 있던 설정은 업데이트 후 처음 한 번 자동으로 위 가운데로
+  옮긴다(`position_version < 2` + 저장 좌표가 옛 우하단 기본값과 일치 → `position_version=2`, 저장 좌표 비움).
+  사용자가 드래그해 둔 다른 좌표는 그대로 보존한다.
+- 우클릭/트레이 `📍 위젯 위치 초기화 (화면 위 가운데)` → 저장 좌표를 지우고 위 가운데로 되돌림.
 
 v1.11.1 (2026-12-29): 하연님이 v1.11.0 실기기 캡처의 파란 눈알 같은 임시 미니 오브(`_MiniOrb`)를 보고
 "별론데", "디자인이"라고 지적 → **공식 아키 초상 원형 포트레이트**로 대개편.
@@ -12,9 +20,9 @@ v1.11.1 (2026-12-29): 하연님이 v1.11.0 실기기 캡처의 파란 눈알 같
 
 하연님 확정(2026-12-29): "그래 그거야" + "부르면 제일 위에 뜨게하는 것도 넣자 게임이든 뭐든 젤 위에뜨기"
 - 프레임리스 · 투명 배경 · 작업표시줄 미표시(`Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool`).
-- 기본 위치: **주 모니터 우하단 작업표시줄 시계 바로 위** — `availableGeometry`(작업표시줄 제외 영역)의
-  오른쪽 아래 모서리에서 안쪽으로 `DEFAULT_MARGIN`만큼 띄운 자리. 드래그로 옮기면 위치를 기억한다
-  (`config.hud.widget_x` / `widget_y`).
+- 기본 위치(v1.12.1): **주 모니터 화면 위 가운데** — `availableGeometry`(작업표시줄 제외 영역)의
+  가로 중앙, 위쪽에서 `DEFAULT_TOP_MARGIN`(12px)만큼 내린 자리. 드래그로 옮기면 위치를 기억한다
+  (`config.hud.widget_x` / `widget_y`). v1.11.x의 우하단 자동 좌표는 한 번만 위 가운데로 이전한다.
 - 표시 내용: `AppearanceBridge` 실시간 구독으로 반응하는 **공식 아키 초상 원형 포트레이트**
   (`idle`/`talking`/`working` · 감정 포인트 · RMS 반응) + 반투명 다크 알약 배지 `AKI ●`.
 - 클릭: `HudWindow` 열기/토글. 우클릭 메뉴: `HUD 상태창`, `승인 대기 (N건)`, `항상 위 유지`,
@@ -67,7 +75,14 @@ from aki_agent.topmost import (
 
 DEFAULT_WIDGET_WIDTH = 96
 DEFAULT_WIDGET_HEIGHT = 118
+#: v1.11.x 옛 우하단 기본 여백(마이그레이션 판별용) · v1.12.1 위 가운데 기본 상단 여백
 DEFAULT_MARGIN = 10
+DEFAULT_TOP_MARGIN = 12
+#: v1.12.1 위치 규칙 버전 — 0/1은 v1.11.x(우하단 기본), 2는 top-center 기본 + 사용자 드래그 좌표 보존
+POSITION_VERSION = 2
+#: v1.12.1 옛 우하단 자동 좌표 판별 허용 오차(px)
+LEGACY_POSITION_TOLERANCE = 2
+DEFAULT_POSITION_ANCHOR = "top_center"
 
 #: v1.11.1: 초상 원형 지름 72px — 글로우·링·드롭 섀도우 여유를 포함한 포트레이트 위젯 88×88px
 AVATAR_DIAMETER = 72
@@ -94,15 +109,22 @@ __all__ = [
     "AVATAR_SIZE_PX",
     "BADGE_HEIGHT",
     "DEFAULT_MARGIN",
+    "DEFAULT_POSITION_ANCHOR",
     "DEFAULT_TOPMOST_REFRESH_MS",
+    "DEFAULT_TOP_MARGIN",
     "DEFAULT_WIDGET_HEIGHT",
     "DEFAULT_WIDGET_WIDTH",
     "FULLSCREEN_LIMIT_NOTE_KO",
     "HudConfig",
+    "LEGACY_POSITION_TOLERANCE",
     "MAX_AVATAR_PATH_CHARS",
     "MINI_WIDGET_CONTEXT_LABELS",
     "NAME_LABEL_TEXT",
     "PORTRAIT_SIZE",
+    "POSITION_VERSION",
+    "compute_legacy_bottom_right_position",
+    "is_legacy_bottom_right_position",
+    "needs_position_migration",
     "TOP_LEVEL_HINT_KO",
     "WIDGET_BASE_COLORS",
     "WIDGET_EMOTION_COLORS",
@@ -123,10 +145,12 @@ MINI_WIDGET_CONTEXT_LABELS: tuple[str, ...] = (
     "📌 항상 위 유지",
     "🖱️ 클릭 투과",
     "🙈 위젯 숨기기",
+    "📍 위젯 위치 초기화 (화면 위 가운데)",
 )
 
 TOP_LEVEL_HINT_KO = (
-    "클릭: HUD 상태창 열기/닫기 · 우클릭: HUD 상태창, 승인 대기, 항상 위 유지, 클릭 투과, 위젯 숨기기 · "
+    "클릭: HUD 상태창 열기/닫기 · 우클릭: HUD 상태창, 승인 대기, 항상 위 유지, 클릭 투과, 위젯 숨기기, "
+    "위젯 위치 초기화 (화면 위 가운데) · "
     + FULLSCREEN_LIMIT_NOTE_KO
 )
 
@@ -167,6 +191,17 @@ def _as_avatar_path(value: Any) -> str:
     return text
 
 
+def _as_position_version(value: Any) -> int:
+    """v1.12.1: `config.hud.position_version` — 없거나 깨졌으면 0(레거시 v1.12.0 이하)."""
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        num = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, min(num, 1_000_000))
+
+
 @dataclass(slots=True)
 class HudConfig:
     """`config.hud` 설정 (v1.11.0, avatar_path v1.11.1)."""
@@ -178,6 +213,7 @@ class HudConfig:
     widget_y: int | None = None
     topmost_refresh_ms: int = DEFAULT_TOPMOST_REFRESH_MS
     avatar_path: str = ""
+    position_version: int = 0
 
     @classmethod
     def from_mapping(cls, raw: Any = None) -> "HudConfig":
@@ -190,6 +226,7 @@ class HudConfig:
                 widget_y=raw.widget_y,
                 topmost_refresh_ms=raw.topmost_refresh_ms,
                 avatar_path=_as_avatar_path(raw.avatar_path),
+                position_version=_as_position_version(raw.position_version),
             )
         if not isinstance(raw, Mapping):
             return cls()
@@ -204,6 +241,7 @@ class HudConfig:
             widget_y=_as_int_or_none(section.get("widget_y")),
             topmost_refresh_ms=clamp_topmost_refresh_ms(section.get("topmost_refresh_ms")),
             avatar_path=_as_avatar_path(section.get("avatar_path")),
+            position_version=_as_position_version(section.get("position_version")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -215,6 +253,7 @@ class HudConfig:
             "widget_y": self.widget_y,
             "topmost_refresh_ms": int(self.topmost_refresh_ms),
             "avatar_path": str(self.avatar_path or ""),
+            "position_version": int(self.position_version),
         }
 
 
@@ -325,13 +364,67 @@ def compute_default_position(
     geo: Any,
     widget_w: int = DEFAULT_WIDGET_WIDTH,
     widget_h: int = DEFAULT_WIDGET_HEIGHT,
+    margin: int = DEFAULT_TOP_MARGIN,
+) -> tuple[int, int]:
+    """v1.12.1 기본 좌표: 주 모니터 `availableGeometry`의 **가로 중앙 · 위쪽 여백 `margin`(12px)**."""
+    gx, gy, gw, gh = _geo_tuple(geo)
+    x = gx + (gw - int(widget_w)) // 2
+    y = gy + int(margin)
+    return clamp_to_geometry(x, y, widget_w, widget_h, geo)
+
+
+def compute_legacy_bottom_right_position(
+    geo: Any,
+    widget_w: int = DEFAULT_WIDGET_WIDTH,
+    widget_h: int = DEFAULT_WIDGET_HEIGHT,
     margin: int = DEFAULT_MARGIN,
 ) -> tuple[int, int]:
-    """주 모니터 `availableGeometry`(작업표시줄 제외)의 우하단 = 작업표시줄 시계 바로 위 기본 좌표."""
+    """v1.11.x 옛 기본 좌표(작업표시줄 시계 바로 위 우하단) — 마이그레이션 판별용."""
     gx, gy, gw, gh = _geo_tuple(geo)
     x = gx + gw - int(widget_w) - int(margin)
     y = gy + gh - int(widget_h) - int(margin)
     return clamp_to_geometry(x, y, widget_w, widget_h, geo)
+
+
+def is_legacy_bottom_right_position(
+    x: Any,
+    y: Any,
+    geo: Any,
+    widget_w: int = DEFAULT_WIDGET_WIDTH,
+    widget_h: int = DEFAULT_WIDGET_HEIGHT,
+    margin: int = DEFAULT_MARGIN,
+    tolerance: int = LEGACY_POSITION_TOLERANCE,
+) -> bool:
+    """저장 좌표가 v1.11.x 우하단 자동 기본 좌표와 (허용 오차 안에서) 같은지."""
+    if x is None or y is None:
+        return False
+    try:
+        px, py = int(round(float(x))), int(round(float(y)))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    ox, oy = compute_legacy_bottom_right_position(geo, widget_w, widget_h, margin)
+    tol = max(0, int(tolerance))
+    return abs(px - ox) <= tol and abs(py - oy) <= tol
+
+
+def needs_position_migration(
+    config: Any,
+    geo: Any,
+    widget_w: int = DEFAULT_WIDGET_WIDTH,
+    widget_h: int = DEFAULT_WIDGET_HEIGHT,
+    margin: int = DEFAULT_MARGIN,
+) -> bool:
+    """v1.12.1: v1.11.x 우하단 자동 좌표가 저장된 레거시 설정인지 판별한다.
+
+    `position_version >= POSITION_VERSION`이면 새 규칙으로 저장된 좌표이므로 절대 건드리지 않는다.
+    저장 좌표가 사용자가 드래그한 다른 위치라면 False(보존).
+    """
+    cfg = load_hud_config(config)
+    if int(cfg.position_version or 0) >= POSITION_VERSION:
+        return False
+    if cfg.widget_x is None or cfg.widget_y is None:
+        return False
+    return is_legacy_bottom_right_position(cfg.widget_x, cfg.widget_y, geo, widget_w, widget_h, margin)
 
 
 def resolve_widget_position(
@@ -339,11 +432,16 @@ def resolve_widget_position(
     geo: Any,
     widget_w: int = DEFAULT_WIDGET_WIDTH,
     widget_h: int = DEFAULT_WIDGET_HEIGHT,
-    margin: int = DEFAULT_MARGIN,
+    margin: int = DEFAULT_TOP_MARGIN,
 ) -> tuple[int, int]:
-    """저장된 위치(`widget_x`/`widget_y`)가 있으면 복원(화면 안으로 클램프), 없으면 기본 우하단."""
+    """저장 위치가 있으면 복원(화면 안으로 클램프), 없으면 기본 위 가운데(v1.12.1).
+
+    레거시(v1.11.x) 우하단 자동 좌표는 한 번 위 가운데로 이전한다.
+    """
     cfg = load_hud_config(config)
     if cfg.widget_x is not None and cfg.widget_y is not None:
+        if needs_position_migration(cfg, geo, widget_w, widget_h):
+            return compute_default_position(geo, widget_w, widget_h, margin)
         return clamp_to_geometry(cfg.widget_x, cfg.widget_y, widget_w, widget_h, geo)
     return compute_default_position(geo, widget_w, widget_h, margin)
 
@@ -371,6 +469,7 @@ def create_mini_widget(
     on_toggle_click_through: Callable[[bool], Any] | None = None,
     on_hide: Callable[[], Any] | None = None,
     on_position_changed: Callable[[int, int], Any] | None = None,
+    on_position_reset: Callable[[], Any] | None = None,
     parent: Any | None = None,
 ) -> Any:
     """PySide6 투명 미니 위젯 인스턴스를 만든다(지연 import)."""
@@ -652,6 +751,7 @@ def create_mini_widget(
         click_through_changed = Signal(bool)
         hidden_requested = Signal()
         position_changed = Signal(int, int)
+        position_reset = Signal()
         visibility_changed = Signal(bool)
 
         def __init__(self) -> None:
@@ -674,6 +774,7 @@ def create_mini_widget(
             self._on_toggle_click_through = on_toggle_click_through
             self._on_hide = on_hide
             self._on_position_changed = on_position_changed
+            self._on_position_reset = on_position_reset
             self._drag_offset: Any | None = None
             self._dragged = False
             self._user_moved = bool(self.config.widget_x is not None and self.config.widget_y is not None)
@@ -809,7 +910,17 @@ def create_mini_widget(
 
         def _apply_position(self, *, save: bool = True) -> None:
             geo = self._screen_geometry()
-            x, y = resolve_widget_position(self.config, geo, self.width(), self.height(), DEFAULT_MARGIN)
+            # v1.12.1: v1.11.x 우하단 자동 좌표로 저장돼 있으면 한 번만 위 가운데로 이전한다.
+            if needs_position_migration(self.config, geo, self.width(), self.height()):
+                self.config.widget_x = None
+                self.config.widget_y = None
+                self.config.position_version = POSITION_VERSION
+                self._user_moved = False
+                x, y = compute_default_position(geo, self.width(), self.height(), DEFAULT_TOP_MARGIN)
+                self.move(x, y)
+                self._notify_position_reset()
+                return
+            x, y = resolve_widget_position(self.config, geo, self.width(), self.height(), DEFAULT_TOP_MARGIN)
             self.move(x, y)
             if save:
                 self._notify_position()
@@ -818,6 +929,7 @@ def create_mini_widget(
             pos = self.pos()
             self.config.widget_x = int(pos.x())
             self.config.widget_y = int(pos.y())
+            self.config.position_version = POSITION_VERSION
             self.position_changed.emit(int(pos.x()), int(pos.y()))
             if callable(self._on_position_changed):
                 try:
@@ -825,12 +937,29 @@ def create_mini_widget(
                 except Exception:  # noqa: BLE001
                     pass
 
+        def _notify_position_reset(self) -> None:
+            self.position_reset.emit()
+            if callable(self._on_position_reset):
+                try:
+                    self._on_position_reset()
+                except Exception:  # noqa: BLE001
+                    pass
+
         def reset_position(self) -> None:
-            """저장된 위치를 버리고 기본(우하단 시계 위)으로 되돌린다."""
+            """저장된 위치를 버리고 기본(화면 위 가운데, v1.12.1)으로 되돌린다."""
             self.config.widget_x = None
             self.config.widget_y = None
+            self.config.position_version = POSITION_VERSION
             self._user_moved = False
             self._apply_position(save=False)
+            self._notify_position_reset()
+
+        def is_default_top_center(self) -> bool:
+            """현재 위치가 기본 위 가운데 좌표인지(검증·표시용)."""
+            geo = self._screen_geometry()
+            return (int(self.x()), int(self.y())) == compute_default_position(
+                geo, self.width(), self.height(), DEFAULT_TOP_MARGIN
+            )
 
         # -- 최상단 -----------------------------------------------------------
         def raise_on_top(self) -> bool:
@@ -978,6 +1107,9 @@ def create_mini_widget(
             menu.addSeparator()
             act_hide = menu.addAction("🙈 위젯 숨기기")
             act_hide.triggered.connect(lambda *_a: self._request_hide())
+            menu.addSeparator()
+            act_reset = menu.addAction("📍 위젯 위치 초기화 (화면 위 가운데)")
+            act_reset.triggered.connect(lambda *_a: self.reset_position())
             self._menu = menu
             self._menu_actions = {
                 "hud": act_hud,
@@ -985,6 +1117,7 @@ def create_mini_widget(
                 "always_on_top": act_top,
                 "click_through": act_click,
                 "hide": act_hide,
+                "reset_position": act_reset,
             }
             return menu
 
