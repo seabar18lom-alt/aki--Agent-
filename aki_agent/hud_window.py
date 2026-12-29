@@ -1,4 +1,8 @@
-"""aki-agent v1.4.0 — 울트론형 HUD 미니 상태창 (보이스 전용: 텍스트 입력칸·대화창 없음).
+"""aki-agent v1.5.0 — 울트론형 HUD 미니 상태창 (보이스 전용: 텍스트 입력칸·대화창 없음).
+
+v1.5.0: 우측 패널에 **Pilot 상태**(대기 / 실행 중 / 승인 대기 / 중단됨) 행과 하단 **🛑 긴급 정지**
+버튼(텍스트 입력 아님)을 추가했다. 긴급 정지는 `HudWindow.trigger_emergency_stop()` -
+`create_hud_window(on_emergency_stop=...)` 콜백으로 연결된다.
 
 구성 (2026-12-29 확정 배치):
 - **좌/중앙 아키 외형 슬롯** (`APPEARANCE_SLOT_BG = "#00000000"` 투명 배경 예약 영역):
@@ -29,6 +33,7 @@ from aki_agent.appearance_bridge import (
     safe_base,
     safe_emotion,
 )
+from aki_agent.pilot_loop import PILOT_STATE_LABELS_KO
 
 APPEARANCE_SLOT_BG = "#00000000"  # 투명 배경 예약(어두운 HUD 위 합성)
 DEFAULT_REFRESH_MS = 1500
@@ -63,7 +68,7 @@ WAKE_STATE_LABELS_KO: dict[str, str] = {
     "stopped": "꺼짐",
     "unknown": "확인 중",
 }
-PANEL_LABELS: tuple[str, ...] = ("CPU", "RAM", "GPU", "VRAM", "Ollama 모델", "호출어", "Voice ID")
+PANEL_LABELS: tuple[str, ...] = ("CPU", "RAM", "GPU", "VRAM", "Ollama 모델", "호출어", "Voice ID", "Pilot")
 
 _PARAM_B_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORECASE)
 
@@ -89,12 +94,33 @@ def _fmt_num(value: Any, digits: int = 0, suffix: str = "") -> str:
     return f"{num:.{digits}f}{suffix}"
 
 
+def build_pilot_status_text(pilot: Any) -> str:
+    """Pilot 상태 dict를 HUD 한 줄 문구로 바꾼다(대기 / 실행 중 / 승인 대기 / 중단됨)."""
+    p: Mapping[str, Any] = pilot if isinstance(pilot, Mapping) else {}
+    state = str(p.get("state") or "idle").strip().lower()
+    if state not in PILOT_STATE_LABELS_KO:
+        state = "idle"
+    label = PILOT_STATE_LABELS_KO[state]
+    if state == "running":
+        steps = p.get("steps_executed")
+        max_steps = p.get("max_steps")
+        if isinstance(steps, int) and isinstance(max_steps, int) and max_steps > 0:
+            label += f" ({steps}/{max_steps})"
+    elif state in ("approval_pending", "stopped"):
+        reason = str(p.get("last_stop_reason") or "").strip()
+        if reason:
+            label += f" · {reason[:24]}"
+    return label
+
+
 def build_panel_rows(snapshot: Mapping[str, Any] | None) -> list[tuple[str, str]]:
-    """HUD 우측 패널에 표시할 (라벨, 값) 7행을 만든다(순수 함수)."""
+    """HUD 우측 패널에 표시할 (라벨, 값) 행을 만든다(순수 함수)."""
     snap: Mapping[str, Any] = snapshot if isinstance(snapshot, Mapping) else {}
     stats = snap.get("stats") if isinstance(snap.get("stats"), Mapping) else {}
     wake = snap.get("wake") if isinstance(snap.get("wake"), Mapping) else {}
     voice = snap.get("voice_id") if isinstance(snap.get("voice_id"), Mapping) else {}
+    pilot = snap.get("pilot") if isinstance(snap.get("pilot"), Mapping) else {}
+    pilot_text = build_pilot_status_text(pilot)
 
     cpu = stats.get("cpu_percent")
     cpu_text = _fmt_num(cpu, 0, "%") if cpu is not None else "—"
@@ -159,6 +185,7 @@ def build_panel_rows(snapshot: Mapping[str, Any] | None) -> list[tuple[str, str]
         ("Ollama 모델", model_text),
         ("호출어", wake_text),
         ("Voice ID", voice_text),
+        ("Pilot", pilot_text),
     ]
 
 
@@ -234,6 +261,7 @@ def create_hud_window(
     refresh_ms: int = DEFAULT_REFRESH_MS,
     orb_size: int = DEFAULT_ORB_SIZE,
     parent: Any | None = None,
+    on_emergency_stop: Callable[[], Any] | None = None,
 ) -> Any:
     """PySide6 HUD 미니 상태창 인스턴스를 만든다(지연 import)."""
     from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -243,6 +271,7 @@ def create_hud_window(
         QFrame,
         QHBoxLayout,
         QLabel,
+        QPushButton,
         QSizePolicy,
         QVBoxLayout,
         QWidget,
@@ -415,6 +444,7 @@ def create_hud_window(
             self._closed = False
             self._inflight = False
             self._inflight_lock = threading.Lock()
+            self._on_emergency_stop = on_emergency_stop
             self.last_snapshot: dict[str, Any] = {}
             self.appearance_state: dict[str, Any] = build_state_message()
 
@@ -474,9 +504,18 @@ def create_hud_window(
             body.addWidget(self.panel, 1)
             root.addLayout(body, 1)
 
+            footer_row = QHBoxLayout()
             self.footer_label = QLabel("음성 호출 상태: 확인 중 · HANDS-FREE · 보이스 전용")
             self.footer_label.setObjectName("hudFooter")
-            root.addWidget(self.footer_label)
+            footer_row.addWidget(self.footer_label)
+            footer_row.addStretch(1)
+            # v1.5.0: Pilot 긴급 정지 버튼(텍스트 입력 위젯 아님 — 보이스 전용 규칙 유지)
+            self.stop_button = QPushButton("🛑 긴급 정지")
+            self.stop_button.setObjectName("pilotStopButton")
+            self.stop_button.setToolTip("실행 중인 파일럿(Pilot) 화면 제어를 즉시 중단합니다 (Esc 두 번·마우스 40px 이동과 같은 정지)")
+            self.stop_button.clicked.connect(self._on_stop_clicked)
+            footer_row.addWidget(self.stop_button)
+            root.addLayout(footer_row)
 
             self._refresh_timer = QTimer(self)
             self._refresh_timer.setInterval(self._refresh_ms)
@@ -493,6 +532,19 @@ def create_hud_window(
         # -- 공개 API ---------------------------------------------------------
         def refresh_interval_ms(self) -> int:
             return self._refresh_ms
+
+        def _on_stop_clicked(self, *_args: Any) -> None:
+            self.trigger_emergency_stop()
+
+        def trigger_emergency_stop(self) -> Any:
+            """긴급 정지 콜백(트레이 컨트롤러의 PilotEngine.emergency_stop)을 호출한다."""
+            cb = self._on_emergency_stop
+            if callable(cb):
+                try:
+                    return cb()
+                except Exception:  # noqa: BLE001 - 버튼 클릭이 UI를 깨면 안 된다
+                    return None
+            return None
 
         def is_refresh_active(self) -> bool:
             return bool(self._refresh_timer.isActive())

@@ -53,6 +53,8 @@ hiddenimports = [
     "aki_agent.voice_id",
     "aki_agent.appearance_bridge",
     "aki_agent.hud_window",
+    "aki_agent.pilot_loop",
+    "aki_agent.pilot_adapters",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

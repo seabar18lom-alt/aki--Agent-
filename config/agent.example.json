@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -285,6 +285,18 @@
     "enabled": true,
     "max_steps": 8,
     "note": "v1.0.0 선택형 설정: 복합 PC/브라우저 명령 또는 payload.mode='multi_step'을 observe→plan→act→verify 루프로 실행합니다. max_steps는 기본 8(최대 상한 15)이며, 결제·송금·비밀번호·로그인·계정 삭제·파일 삭제는 자동 실행하지 않고 needs_approval로 안전 중단합니다. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
+  },
+  "pilot": {
+    "enabled": true,
+    "max_steps": 8,
+    "idle_timeout_sec": 300,
+    "esc_double_window_sec": 1.0,
+    "mouse_move_threshold_px": 40,
+    "max_elements": 60,
+    "max_wait_sec": 10,
+    "uia_enabled": true,
+    "ocr_enabled": false,
+    "note": "v1.5.0 Pilot 1(스카이다이브 기반 안전 화면 제어): 활성 창의 접근성 요소를 이름/참조로 찾아 클릭·입력·단축키·스크롤·드래그를 수행합니다. 주 경로는 기존 Skydive(AX/mouse/keyboard)이고 UIA/OCR은 선택적 보조(미설치·Linux 비활성 폴백)입니다. 안전 가드: 최대 스텝 8(1~20 설정 가능), 유휴 타임아웃 300초(5분), Esc 두 번(esc_double_window_sec 안) 또는 마우스 이동 40px(누적) 긴급 정지, 비밀번호/민감 필드 무조건 차단(실패 폐쇄), 위험 버튼·위험 단축키(Ctrl+W, Alt+F4, Shift+Del, Delete 등)·Enter 제출은 승인 큐(pilot_action) 승인 후에만 실행. 실행 중 AppearanceBridge base='working', 종료·중단 시 'idle'. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
   },
   "comfyui": {
     "enabled": true,

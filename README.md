@@ -1,6 +1,15 @@
-# aki-agent v1.4.0
+# aki-agent v1.5.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어), 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 1 안전 화면 제어), 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.5.0 핵심 변경 (Pilot 1 — Skydive 기반 안전 화면 제어 · 보이스 전용 유지)
+- **Pilot 1 안전 화면 제어 엔진** (`aki_agent/pilot_loop.py`, `aki_agent/pilot_adapters.py`): 기존 **Skydive** 클라이언트(`AX`·`mouse`·`keyboard`)를 주 제어 경로로 감싸고, 테스트·시뮬레이션을 위해 `PilotDriver` 프로토콜로 분리했습니다. 활성 창의 접근성 요소를 이름/참조(ref)로 찾아 **클릭·입력·단축키·스크롤·드래그**를 수행하며, 원본 코드 복사 없이 자체 클린 구현입니다.
+- **안전 가드(전부 필수 · 실패 폐쇄)**: ① 최대 스텝 **`max_steps=8`**(1~20 설정, 초과 시 다음 명령 전 안전 중단) ② 유휴 타임아웃 **`idle_timeout_sec=300`(5분)** 초과 시 자동 종료 ③ 긴급 정지 — **`Esc` 두 번**(1초 안) 또는 **사용자 마우스 이동 40px 이상** 감지 시 즉시 중단(주입 가능 감지기 + Windows `ctypes` 폴링, 수동 `emergency_stop`) ④ **비밀번호/민감 필드 차단** — 이름·역할·타입·라벨·힌트가 `password`·`비밀번호`·`패스워드`·`pin`·`cvc`·`card`·`otp`·`주민번호`·`api_key`·`secret` 등이거나 `is_password`이면 클릭·입력 **무조건 차단**(승인으로도 해제 불가) ⑤ **RiskPolicy/ApprovalQueue 승인 게이트** — 위험 버튼(삭제/전송/결제/구매/송금/종료/제출/보내기/delete/pay/send/submit/uninstall 등)·위험 단축키(`Ctrl+W`, `Alt+F4`, `Shift+Del`, `Delete`, `Ctrl+Q`, `Enter` 등)·줄바꿈 입력은 자동 실행하지 않고 `approval_required=True` 반환 후 승인(`approval`)된 항목만 `execute_approved()`로 실행합니다. 이름/대상 미확인·모호한 이름·화면 미확인 입력·확인되지 않은 좌표 클릭도 차단(실패 폐쇄).
+- **선택적 UIA/OCR 보조 어댑터**: `uiautomation`이 이미 설치된 Windows에서는 UIA 요소 이름 검색, `pilot.ocr_enabled=true`이면 Windows 내장 OCR을 얇게 보조합니다. 미설치·Linux에서는 조용히 비활성 폴백이며 무거운 패키지를 추가하지 않았습니다.
+- **AppearanceBridge 연동**: Pilot 실행 중 `base="working"`, 종료·중단·승인 대기 시 `base="idle"`을 자동 발신합니다.
+- **트레이/HUD 상태·긴급 정지**: HUD 우측 패널 **`Pilot`** 행(`대기 / 실행 중 / 승인 대기 / 중단됨`)과 하단 **`🛑 긴급 정지`** 버튼, 트레이 메뉴 **`🤖 파일럿: <상태>`**·**`🛑 파일럿 긴급 정지`**를 추가했습니다(텍스트 대화창 없음 — 보이스 전용 유지).
+- **원격 우체통 `pilot.status`**(읽기 전용, 11번째 화이트리스트 action): 상태·스텝·마지막 중단 사유를 반환하며 상태를 바꾸지 않습니다. Pilot을 원격에서 실행하는 액션은 추가하지 않았습니다.
+- **한계(솔직히)**: 실제 Windows Skydive AX/act 응답과 실기기 Esc·마우스 훅, Windows OCR/UIA 동작은 자동 테스트(Linux·오프스크린·모의 전송)로 검증할 수 없어 실기기 확인이 필요합니다. 자세한 내용은 `CHANGELOG_v1.5.0.md`를 참고하세요.
 
 ## v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)
 - **호출어 안정성 (워치독 + 회전 로그 + 원격 진단)**: `WakeWordListener`가 마이크 열기 실패·읽기 오류·입력 멈춤으로 멈추면 **지수 백오프(1→2→4… 최대 30초)**로 자동 재시작하고 `on_restart`로 트레이 상태를 동기화합니다. 이벤트는 `logs/wake_word.log`(512KB×3 회전)에 시작/중지/에러/재시작/마이크 장치/입력 레벨 요약/인식 결과 요약만 남기며 **원본 오디오는 저장하지 않습니다**(전사문은 숫자 마스킹 + 24자 요약). 원격 우체통에 읽기 전용 `wake.status` 액션(리스너 가동 여부·마이크 이름·재시작 횟수·최근 에러 요약)을 추가했습니다.
@@ -52,7 +61,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.4.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.5.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -65,7 +74,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

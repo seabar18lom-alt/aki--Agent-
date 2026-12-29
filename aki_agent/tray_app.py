@@ -1,6 +1,9 @@
-"""aki-agent v1.4.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
+"""aki-agent v1.5.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
+v1.5.0: Pilot 1(스카이다이브 기반 안전 화면 제어) 상태 표시·`긴급 정지`(트레이 메뉴/HUD)·
+원격 우체통 `pilot.status`(읽기 전용) 연동. 보이스 전용 규칙 유지.
 v1.4.0: 호출어 안정성(워치독 자동 재시작 + logs/wake_word.log 회전 로그 + 원격 wake.status),
+
 Voice ID(내 목소리 3문장 등록·코사인 검증, 설정 '음성 호출' 탭), 울트론형 HUD 미니 상태창
 (트레이 `📊 HUD 상태창`, 보이스 전용 — 텍스트 입력·대화창 없음).
 v1.3.0: 트레이 `🧠 Ollama 모델 전환` 서브메뉴·설정 창 `하이브리드 LLM` 탭에 설치된 Ollama 모델 원클릭
@@ -501,6 +504,7 @@ class TrayController:
         job_watcher: JobWatcher | None = None,
         remote_api: RemoteAPIServer | None = None,
         progress: ProgressTracker | None = None,
+        pilot_engine: Any | None = None,
     ) -> None:
         self.base_dir = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
         self.cfg = cfg or load_config(base_dir=self.base_dir, ensure_dirs=True)
@@ -538,6 +542,76 @@ class TrayController:
         self.appearance_bridge = AppearanceBridge(
             state_path=self.base_dir / "outputs" / "hud" / "appearance_state.json"
         )
+        # v1.5.0: Pilot 1 안전 화면 제어 엔진(주 경로 Skydive, 선택적 UIA/OCR 보조, ApprovalQueue·AppearanceBridge 연동)
+        self.pilot_engine: Any | None = pilot_engine if pilot_engine is not None else self._build_pilot_engine()
+
+    def _build_pilot_engine(self) -> Any | None:
+        """v1.5.0: 설정(`pilot`·`skydive`)으로 PilotEngine을 만든다. 실패해도 트레이가 뜨도록 None."""
+        try:
+            from aki_agent.pilot_adapters import get_default_adapters
+            from aki_agent.pilot_loop import PilotConfig, PilotEngine, SkydivePilotDriver
+            from aki_agent.skydive import SkydiveClient, SkydiveConfig
+
+            pcfg = PilotConfig.from_agent(self.cfg)
+            driver = None
+            try:
+                sk_raw = self.cfg.raw.get("skydive") if isinstance(self.cfg.raw, dict) else {}
+                sk_cfg = SkydiveConfig.from_dict(sk_raw if isinstance(sk_raw, dict) else {})
+                uia, ocr = get_default_adapters(uia_enabled=pcfg.uia_enabled, ocr_enabled=pcfg.ocr_enabled)
+                client = SkydiveClient(sk_cfg, base_dir=self.base_dir)
+                driver = SkydivePilotDriver(
+                    client,
+                    enabled=bool(sk_cfg.enabled),
+                    uia_adapter=uia,
+                    ocr_adapter=ocr,
+                    max_elements=pcfg.max_elements,
+                )
+            except Exception:
+                driver = None
+            return PilotEngine(
+                driver=driver,
+                config=pcfg,
+                approvals=ApprovalQueue(self.cfg.pending_actions_file),
+                appearance_bridge=self.appearance_bridge,
+            )
+        except Exception:
+            return None
+
+    def pilot_status_snapshot(self) -> dict[str, Any]:
+        """v1.5.0: 트레이/HUD·원격 `pilot.status`용 읽기 전용 Pilot 상태 스냅샷."""
+        engine = getattr(self, "pilot_engine", None)
+        if engine is not None and hasattr(engine, "status_snapshot"):
+            try:
+                snap = engine.status_snapshot()
+                if isinstance(snap, dict):
+                    return snap
+            except Exception:
+                pass
+        return {
+            "state": "idle",
+            "state_label": "대기",
+            "running": False,
+            "approval_pending": False,
+            "steps_executed": 0,
+            "steps_attempted": 0,
+            "max_steps": 0,
+            "idle_timeout_sec": 0,
+            "last_stop_reason": "",
+            "last_message": "",
+            "approval_id": "",
+        }
+
+    def emergency_stop_pilot(self, reason: str = "manual_stop") -> dict[str, Any]:
+        """v1.5.0: 트레이/HUD `긴급 정지` — 실행 중인 Pilot을 즉시 중단 요청한다."""
+        engine = getattr(self, "pilot_engine", None)
+        if engine is not None and hasattr(engine, "emergency_stop"):
+            try:
+                snap = engine.emergency_stop(reason)
+                if isinstance(snap, dict):
+                    return snap
+            except Exception:
+                pass
+        return self.pilot_status_snapshot()
 
     @property
     def app_version(self) -> str:
@@ -664,6 +738,7 @@ class TrayController:
                 comfy_cfg=dict(self.cfg.comfyui or {}) if isinstance(getattr(self.cfg, "comfyui", None), dict) else None,
                 restart_handler=self._remote_update_restart_handler,
                 wake_status_provider=self.wake_status_snapshot,
+                pilot_status_provider=self.pilot_status_snapshot,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1354,6 +1429,7 @@ class TrayController:
             "ollama_model": model,
             "wake": wake_view,
             "voice_id": self.voice_id_status(),
+            "pilot": self.pilot_status_snapshot(),
             "updated_at": time.strftime("%H:%M:%S"),
         }
 
@@ -1500,6 +1576,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     # v1.4.0: HUD 미니 상태창 핸들(지연 생성) + 외형 신호 브리지
     hud_rt: dict[str, Any] = {"window": None}
+    # v1.5.0: 트레이 메뉴 Pilot 상태 문구(지연 생성) — _refresh_status_views에서 갱신
+    pilot_menu_rt: dict[str, Any] = {"state_action": None, "stop_action": None}
 
     def _apply_appearance_to_hud(msg: object):
         hud = hud_rt.get("window")
@@ -1625,6 +1703,16 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     # v1.2.0: 텍스트 대화창(chat_dlg)을 제거했다. 상태 표시는 트레이 툴팁만 갱신한다.
     def _refresh_status_views():
         tray.setToolTip(controller.tooltip_text())
+        # v1.5.0: Pilot 상태 문구(대기 / 실행 중 / 승인 대기 / 중단됨) 갱신
+        act_state = pilot_menu_rt.get("state_action")
+        if act_state is not None:
+            try:
+                snap = controller.pilot_status_snapshot()
+                label = str(snap.get("state_label") or "대기")
+                act_state.setText(f"🤖 파일럿: {label}")
+                act_state.setEnabled(False)
+            except Exception:
+                pass
 
     # --- v0.7.0 '아키야' 호출어 · 미니 팝업 ---
     wake_popup = create_wake_popup(base_dir=controller.base_dir)
@@ -2509,7 +2597,11 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     def _get_hud_window():
         hud = hud_rt.get("window")
         if hud is None:
-            hud = create_hud_window(controller.hud_snapshot, refresh_ms=1500)
+            hud = create_hud_window(
+                controller.hud_snapshot,
+                refresh_ms=1500,
+                on_emergency_stop=lambda: controller.emergency_stop_pilot("manual_stop"),
+            )
             hud.visibility_changed.connect(lambda vis: act_hud.setChecked(bool(vis)))
             hud_rt["window"] = hud
         return hud
@@ -2537,6 +2629,10 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
     act_hud = QAction("📊 HUD 상태창", menu)
     act_hud.setCheckable(True)
+    # v1.5.0: Pilot 상태 표시 + 긴급 정지 액션(보이스 전용 — 텍스트 대화창 없음)
+    act_pilot_state = QAction("🤖 파일럿: 대기", menu)
+    act_pilot_state.setEnabled(False)
+    act_pilot_stop = QAction("🛑 파일럿 긴급 정지", menu)
     act_test = QAction("목소리 테스트", menu)
     act_env = QAction("환경 점검", menu)
     act_upd = QAction("업데이트 확인", menu)
@@ -2584,10 +2680,25 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         _start_wake_runtime(notify_missing=True)
         _refresh_status_views()
 
+    def _on_pilot_stop():
+        """v1.5.0: 트레이 `🛑 파일럿 긴급 정지` — 실행 중인 Pilot을 즉시 중단시킨다."""
+        controller.emergency_stop_pilot("manual_stop")
+        tray.showMessage(
+            "aki-agent 파일럿",
+            "긴급 정지했습니다. 실행 중인 파일럿 화면 제어를 즉시 멈춥니다.",
+            icon,
+            4000,
+        )
+        _refresh_status_views()
+
+    pilot_menu_rt["state_action"] = act_pilot_state
+    pilot_menu_rt["stop_action"] = act_pilot_stop
+
     act_wake_toggle.triggered.connect(_on_toggle_wake)
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
+    act_pilot_stop.triggered.connect(_on_pilot_stop)
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
     act_upd.triggered.connect(_manual_check_update)
@@ -2599,6 +2710,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)
     menu.addSeparator()
+    menu.addAction(act_pilot_state)
+    menu.addAction(act_pilot_stop)
+    menu.addSeparator()
     menu.addAction(act_test)
     menu.addAction(act_env)
     menu.addAction(act_upd)
@@ -2607,6 +2721,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addSeparator()
     menu.addAction(act_quit)
 
+    # v1.5.0: 메뉴를 열 때마다 Pilot 상태 문구(대기/실행 중/승인 대기/중단됨)를 최신으로 갱신
+    menu.aboutToShow.connect(_refresh_status_views)
     tray.setContextMenu(menu)
     # v1.2.0: 트레이 더블클릭은 텍스트 대화창 대신 '아키야' 호출 팝업을 연다(메뉴 '🪟 아키 팝업 열기'와 동일).
     tray.activated.connect(

@@ -1,4 +1,23 @@
-"""aki-agent v1.4.0 — Voice 2.0 + HUD 미니 상태창: 호출어 안정성(워치독·회전 로그·원격 wake.status) + Voice ID + 울트론형 HUD.
+"""aki-agent v1.5.0 — Pilot 1: Skydive 기반 안전 화면 제어 엔진 + 트레이/HUD 상태·긴급 정지 + 원격 pilot.status.
+
+v1.5.0:
+1) Pilot 1 안전 화면 제어 엔진 — `aki_agent/pilot_loop.py`, `aki_agent/pilot_adapters.py`:
+   - 주 제어 경로는 기존 Skydive 클라이언트(`AX`/`mouse`/`keyboard`). `PilotDriver` 프로토콜로 분리해
+     Skydive 미연결 시에도 테스트/시뮬레이션 드라이버로 동작한다.
+   - 안전 가드(전부 필수 · 실패 폐쇄): 최대 스텝 기본 8(설정 1~20), 유휴 타임아웃 기본 300초(5분),
+     긴급 정지(`Esc` 2회 또는 사용자 마우스 이동 누적 40px 이상, 주입 가능 감지기 + Windows ctypes 폴링),
+     비밀번호/민감 필드(`password`·`비밀번호`·`패스워드`·`pin`·`cvc`·`card`·`otp`·`주민번호`·`api_key`·`secret`
+     등, `is_password`) 클릭·입력 무조건 차단, `RiskPolicy`/`ApprovalQueue` 승인 게이트(위험 버튼·위험
+     단축키 `Ctrl+W`·`Alt+F4`·`Shift+Del`·`Delete` 등·`Enter` 제출·줄바꿈 입력 → `approval_required`,
+     승인 후 `execute_approved()`로만 실행).
+   - 선택적 UIA/OCR 얇은 어댑터(`uiautomation` 있으면 사용, Windows OCR PowerShell) — 미설치·Linux는
+     조용히 비활성 폴백, 무거운 패키지 추가 없음.
+   - `AppearanceBridge` 연동: 실행 중 `base="working"`, 종료·중단 시 `base="idle"` 자동 발신.
+   - 원격 우체통 읽기 전용 `pilot.status` 추가(11번째 화이트리스트 action, 상태를 바꾸지 않음).
+2) 트레이/HUD 최소 연동:
+   - HUD 우측 패널 `Pilot` 행(대기 / 실행 중 / 승인 대기 / 중단됨) + 하단 `🛑 긴급 정지` 버튼(텍스트 입력 아님),
+     트레이 메뉴 `🤖 파일럿: <상태>`·`🛑 파일럿 긴급 정지`.
+3) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 금지.
 
 v1.4.0:
 1) 호출어 안정성 — `aki_agent/wake_word.py`, `aki_agent/wake_log.py`, `job_watcher.py`:
@@ -29,4 +48,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"

@@ -2,7 +2,7 @@
 
 보안 원칙:
 - 기본 비활성(`remote_jobs.enabled: false`, `remote_jobs_dir: ""`).
-- 화이트리스트 10개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status`):
+- 화이트리스트 11개 action만 1회 실행(기존 6개 + v0.9.0 자유 작업 `agent.task` + v0.9.1 `agent.update` + v1.1.0 `comfy.generate` + v1.4.0 읽기 전용 `wake.status` + v1.5.0 읽기 전용 `pilot.status`):
   1. `system.status`
   2. `system.shutdown` (`require_confirm=true` 필수)
   3. `agent.say`
@@ -13,6 +13,7 @@
   8. `agent.update` (v0.9.1: 설정된 공식 GitHub `updater.manifest_url`로 최신 버전 확인·SHA-256 검증·자동 핸드오버, payload URL 변경 거부)
   9. `comfy.generate` (v1.1.0: ComfyUI 로컬 API 템플릿 워커)
   10. `wake.status` (v1.4.0: 호출어 리스너 가동 여부·마이크 이름·재시작 횟수·최근 에러 요약 — 읽기 전용 진단, 상태를 바꾸지 않음)
+  11. `pilot.status` (v1.5.0: Pilot 안전 화면 제어 상태(대기/실행 중/승인 대기/중단됨)·스텝·마지막 중단 사유 — 읽기 전용 진단, 상태를 바꾸지 않음)
 - Markdown 우체통(`inbox/*.md`)은 상단에 `담당: 아키`/`target: aki`가 적힌 파일만 가져가고,
   다른 담당(제미나이 등) 파일은 건드리지 않는다.
 - 임의 cmd/powershell/exec 실행, 결제, 영구 삭제, 비밀번호/시크릿/민감 파일 열람은 절대 거부하고 `failed/`로 이동.
@@ -75,6 +76,7 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "agent.update",
         "comfy.generate",
         "wake.status",
+        "pilot.status",
     }
 )
 
@@ -378,6 +380,7 @@ class JobWatcher:
         comfy_cfg: dict[str, Any] | None = None,
         comfy_worker: Any | None = None,
         wake_status_provider: Callable[[], dict[str, Any]] | None = None,
+        pilot_status_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -435,6 +438,9 @@ class JobWatcher:
 
         # v1.4.0: 읽기 전용 호출어 진단(wake.status) 상태 공급자
         self._wake_status_provider = wake_status_provider
+
+        # v1.5.0: 읽기 전용 Pilot 상태(pilot.status) 공급자 — 상태를 바꾸지 않는다
+        self._pilot_status_provider = pilot_status_provider
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -593,6 +599,62 @@ class JobWatcher:
             out["recent_restarts"] = []
         else:
             out["recent_restarts"] = out["recent_restarts"][-5:]
+        return out
+
+    def _handle_pilot_status(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """v1.5.0: Pilot 안전 화면 제어 상태 읽기 전용 진단 — 상태를 바꾸지 않고 스냅샷만 돌려준다."""
+        del payload
+        base: dict[str, Any] = {
+            "action": "pilot.status",
+            "readonly": True,
+            "version": PACKAGE_VERSION,
+            "timestamp": _utc_now(),
+            "available": False,
+            "state": "idle",
+            "state_label": "대기",
+            "running": False,
+            "approval_pending": False,
+            "steps_executed": 0,
+            "max_steps": 0,
+            "idle_timeout_sec": 0,
+            "last_stop_reason": "",
+            "last_message": "",
+            "last_error": "",
+        }
+        provider = self._pilot_status_provider
+        if provider is None:
+            base["detail"] = "파일럿 상태 공급자가 연결되어 있지 않습니다."
+            return base
+        try:
+            snap = provider()
+        except Exception as exc:  # noqa: BLE001 - 진단 실패가 우체통을 깨면 안 된다
+            base["detail"] = f"파일럿 상태 조회 실패: {exc}"
+            base["last_error"] = str(exc)[:200]
+            return base
+        if not isinstance(snap, dict):
+            base["detail"] = "파일럿 상태 공급자가 dict를 반환하지 않았습니다."
+            return base
+        out = dict(base)
+        out["available"] = True
+        for key in (
+            "state",
+            "state_label",
+            "running",
+            "approval_pending",
+            "steps_executed",
+            "steps_attempted",
+            "max_steps",
+            "idle_timeout_sec",
+            "esc_double_window_sec",
+            "mouse_move_threshold_px",
+            "last_stop_reason",
+            "last_message",
+            "approval_id",
+            "updated_at",
+        ):
+            if key in snap:
+                out[key] = snap[key]
+        out["last_message"] = str(out.get("last_message") or "")[:300]
         return out
 
     def _default_shutdown(self, delay_sec: int) -> dict[str, Any]:
@@ -1500,6 +1562,8 @@ class JobWatcher:
                 out = self._handle_system_status(payload)
             elif action == "wake.status":
                 out = self._handle_wake_status(payload)
+            elif action == "pilot.status":
+                out = self._handle_pilot_status(payload)
             elif action == "system.shutdown":
                 out = self._handle_system_shutdown(payload, raw_job)
             elif action == "agent.say":
