@@ -1,6 +1,13 @@
-# aki-agent v1.3.0
+# aki-agent v1.4.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어), 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)
+- **호출어 안정성 (워치독 + 회전 로그 + 원격 진단)**: `WakeWordListener`가 마이크 열기 실패·읽기 오류·입력 멈춤으로 멈추면 **지수 백오프(1→2→4… 최대 30초)**로 자동 재시작하고 `on_restart`로 트레이 상태를 동기화합니다. 이벤트는 `logs/wake_word.log`(512KB×3 회전)에 시작/중지/에러/재시작/마이크 장치/입력 레벨 요약/인식 결과 요약만 남기며 **원본 오디오는 저장하지 않습니다**(전사문은 숫자 마스킹 + 24자 요약). 원격 우체통에 읽기 전용 `wake.status` 액션(리스너 가동 여부·마이크 이름·재시작 횟수·최근 에러 요약)을 추가했습니다.
+- **Voice ID (내 목소리 본인인증)** (`aki_agent/voice_id.py`): 설정 창 `음성 호출` 탭에서 **한국어 3문장을 녹음해 내 목소리 프로필을 등록**하면, 내 목소리로 '아키야'를 불렀을 때만 반응합니다. 오픈울트론 원본 코드·torch/onnxruntime 없이 numpy(있으면) 또는 표준 라이브러리만으로 뽑는 경량 스펙트럼 특징(멜 로그 에너지 + DCT 케프스트럼 c1..c13 평균·표준편차)의 코사인 유사도로 판정합니다. `config.voice_id.enabled`는 **기본 `false`**라 미등록·미사용 시 기존 호출어 동작에 영향이 없고, 임계값(0.30~0.98, 기본 0.70) 조정·프로필 삭제 버튼이 있습니다. **한계(솔직히)**: 신경망 화자 모델(WeSpeaker 등)이 아니라 고전 스펙트럼 통계 특징이라 같은 마이크·조용한 환경에서 등록해야 하며, 환경이 바뀌면 유사도가 흔들릴 수 있습니다. 0.8초 미만의 짧은 발화는 판정 불가로 통과하고, 프로필에는 특징 벡터만 저장합니다(원본 음성 없음).
+- **울트론형 HUD 미니 상태창** (`aki_agent/hud_window.py`, `aki_agent/appearance_bridge.py`): 트레이 메뉴 **`📊 HUD 상태창`**으로 열고 닫는 다크 HUD(보이스 전용 — **텍스트 입력칸·대화창 없음**). 좌/중앙에 **투명 배경(`#00000000`) 아키 외형 슬롯**을 예약하고 `v0.4` 외형 팩이 들어오기 전까지 상태 색·`rms`에 반응하는 미니 오브/링 플레이스홀더를 표시합니다. `AppearanceBridge`는 확정 규격 `{"type":"appearance:state","base":"idle|talking|working","emotion":"neutral|happy|sad|angry|surprised|embarrassed","durationMs":4000,"rms":0.0}`를 검증·클램프하고 `constructor`/`__proto__` 같은 프로토타입 키를 차단하며, `outputs/hud/appearance_state.json`으로도 브리지합니다. 우측 패널은 **CPU / RAM / GPU / VRAM / 현재 Ollama 모델(7b·14b) / 호출어 리스너 상태 / Voice ID ON·OFF**를 1.5초 주기로 비차단 갱신하고 창을 닫으면 타이머를 정지합니다.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다.
+- 자세한 변경 사항은 `CHANGELOG_v1.4.0.md`를 참고하세요.
 
 ## v1.3.0 핵심 변경 (오픈울트론 강점 흡수 — 보이스 전용 유지)
 - **도구 레지스트리 + 위험 정책** (`aki_agent/tool_registry.py`): 도구 메타데이터(`read_only` / `local_write` / `high_risk`)를 등록하고, 고위험·외부 연락·삭제·결제·전원 패턴은 승인 없이 자동 실행하지 않습니다(승인 큐 `tool_call` 연계, 타임아웃·예외는 안전한 결과로 반환).
@@ -45,7 +52,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.3.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.4.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -58,7 +65,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

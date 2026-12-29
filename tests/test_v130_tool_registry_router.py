@@ -50,9 +50,9 @@ class TestV130VersionAndDocs(unittest.TestCase):
     def test_version_example_config_spec_changelog_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.3.0")
+        self.assertEqual(aki_agent.__version__, "1.4.0")
         example = _example()
-        self.assertEqual(example["version"], "1.3.0")
+        self.assertEqual(example["version"], "1.4.0")
         # 즉답 라우터 설정(기본 ON) + 도구 비활성 목록
         self.assertTrue(example["brain"]["instant_router"]["enabled"])
         self.assertEqual(example["tools"]["disabled"], [])
@@ -76,12 +76,12 @@ class TestV130VersionAndDocs(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.3.0", readme)
+        self.assertIn("# aki-agent v1.4.0", readme)
         self.assertIn("v1.2.0 핵심 변경 (보이스 전용 전환)", readme)
         self.assertIn("v1.2.0에서 `대화창 열기`도 제거", readme)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.3.0")
+        self.assertEqual(cfg.version, "1.4.0")
         self.assertTrue(cfg.brain["instant_router"]["enabled"])
         self.assertIn("disabled", cfg.tools)
         self.assertEqual(cfg.tools["disabled"], [])
@@ -1035,7 +1035,7 @@ class TestV130OllamaModels(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             custom = {
-                "version": "1.3.0",
+                "version": "1.4.0",
                 "user_custom": {"keep": "me"},
                 "voice": {
                     "gpt_sovits": {
@@ -1078,7 +1078,7 @@ class TestV130OllamaModels(unittest.TestCase):
             self.assertTrue(cfg_path.is_file())
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertEqual(data["brain"]["ollama_model"], "qwen2.5:7b")
-            self.assertEqual(data["version"], "1.3.0")
+            self.assertEqual(data["version"], "1.4.0")
             self.assertIn("wake_word", data)
 
     def test_invalid_name_and_corrupted_config_do_not_touch_file(self) -> None:
@@ -1089,7 +1089,7 @@ class TestV130OllamaModels(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root, agent_json=None)
             cfg_path = root / "config" / "agent.json"
-            good_text = json.dumps({"version": "1.3.0", "brain": {"ollama_model": "qwen2.5:7b"}}, indent=2)
+            good_text = json.dumps({"version": "1.4.0", "brain": {"ollama_model": "qwen2.5:7b"}}, indent=2)
             cfg_path.write_text(good_text, encoding="utf-8")
 
             for bad in ("", "   ", "bad model", "line\nbreak", "a" * 200, "model;rm -rf /"):
@@ -1098,7 +1098,7 @@ class TestV130OllamaModels(unittest.TestCase):
             self.assertEqual(cfg_path.read_text(encoding="utf-8"), good_text)
 
             # 손상된 JSON은 덮어쓰지 않고 ConfigError
-            corrupt = '{"version": "1.3.0", "brain": {"ollama_model": '
+            corrupt = '{"version": "1.4.0", "brain": {"ollama_model": '
             cfg_path.write_text(corrupt, encoding="utf-8")
             with self.assertRaises(ConfigError):
                 save_ollama_model(root, "qwen2.5:14b")
@@ -1124,7 +1124,7 @@ class TestV130TrayModelSwitch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             custom = _example()
-            custom["version"] = "1.3.0"
+            custom["version"] = "1.4.0"
             custom["user_custom"] = "keep-me"
             custom["wake_word"]["phrases"] = ["아키야", "아키"]
             custom["voice"]["gpt_sovits"]["sovits_weights_path"] = "D:/Models/aki.pth"

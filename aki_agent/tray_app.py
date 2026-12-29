@@ -1,5 +1,8 @@
-"""aki-agent v1.3.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
+"""aki-agent v1.4.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
+v1.4.0: 호출어 안정성(워치독 자동 재시작 + logs/wake_word.log 회전 로그 + 원격 wake.status),
+Voice ID(내 목소리 3문장 등록·코사인 검증, 설정 '음성 호출' 탭), 울트론형 HUD 미니 상태창
+(트레이 `📊 HUD 상태창`, 보이스 전용 — 텍스트 입력·대화창 없음).
 v1.3.0: 트레이 `🧠 Ollama 모델 전환` 서브메뉴·설정 창 `하이브리드 LLM` 탭에 설치된 Ollama 모델 원클릭
 전환과 12GB VRAM 경고를 추가했습니다(텍스트 대화창 없음 — 보이스 전용 유지).
 v1.2.0: 텍스트 대화창(`chat_dlg`)·트레이 `대화 창 열기` 메뉴·팝업 `대화창 열기` 버튼 연동을 제거했습니다.
@@ -27,10 +30,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent.appearance_bridge import AppearanceBridge
 from aki_agent.approval import ApprovalQueue
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
 from aki_agent.config import AgentConfig, ConfigError, load_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
+from aki_agent.hud_window import create_hud_window
 from aki_agent.ollama_models import (
     OllamaModelInfo,
     list_ollama_models,
@@ -38,6 +43,23 @@ from aki_agent.ollama_models import (
     save_ollama_model,
     vram_warning_ko,
 )
+from aki_agent.system_stats import SystemStatsProvider
+from aki_agent.voice_id import (
+    DEFAULT_ENROLL_SENTENCES,
+    DEFAULT_MIN_DURATION_SEC,
+    DEFAULT_THRESHOLD,
+    VOICE_ID_GUIDE_KO,
+    VoiceIdConfig,
+    VoiceIdVerifier,
+    build_verifier_from_config,
+    clamp_threshold,
+    delete_profile,
+    load_profile,
+    pcm16_to_float_samples,
+    profile_info,
+    register_profile,
+)
+from aki_agent.wake_log import WakeEventLogger, default_wake_log_path
 from aki_agent.job_watcher import JobWatcher
 from aki_agent.progress import (
     STATE_BUSY,
@@ -65,21 +87,26 @@ from aki_agent.voice import (
 )
 from aki_agent.wake_popup import create_wake_popup
 from aki_agent.wake_word import (
+    CHUNK_SEC,
     DEFAULT_ACK_PHRASES,
     DEFAULT_INPUT_DEVICE_LABEL,
     DEFAULT_WAKE_PHRASES,
+    SAMPLE_RATE,
     STT_BACKEND_CHOICES,
     AudioInputDevice,
     WakeConversation,
     WakeWordConfig,
     WakeWordListener,
     build_stt_backend,
+    compute_level_percent,
     format_device_display_label,
     format_input_diagnostics,
     format_missing_device_label,
     format_wake_test_notice,
     list_audio_input_devices,
     loopback_device_warning,
+    make_audio_source,
+    pcm16_bytes_to_samples,
     resolve_input_device_name,
     wake_config_from_agent,
 )
@@ -125,6 +152,9 @@ class TraySettings:
     wake_word_ack_phrases: list[str] | None = None
     # v0.7.1 입력 장치("" = 시스템 기본 사용, 그 외 QAudioDevice.description() 이름)
     wake_word_input_device: str | None = None
+    # v1.4.0 Voice ID(내 목소리 본인인증): None이면 기존 config/agent.json 값을 그대로 보존한다.
+    voice_id_enabled: bool | None = None
+    voice_id_threshold: float | None = None
     # 하이브리드 LLM 설정: None이면 기존 config/agent.json 값을 그대로 보존한다.
     ollama_host: str | None = None
     ollama_model: str | None = None
@@ -199,6 +229,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
     temp = _normalize_temperature(extra.get("temperature", 1))
     wake_raw = cfg.raw.get("wake_word") if isinstance(getattr(cfg, "raw", None), dict) else None
     wake = WakeWordConfig.from_dict(wake_raw)
+    vcfg = VoiceIdConfig.from_agent(cfg)
     return TraySettings(
         voice_enabled=bool(voice.get("enabled", True)),
         gpt_sovits_enabled=bool(gs.get("enabled", True)),
@@ -222,6 +253,8 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         wake_word_auto_hide_sec=float(wake.auto_hide_sec),
         wake_word_ack_phrases=list(wake.ack_phrases),
         wake_word_input_device=str(wake.input_device or ""),
+        voice_id_enabled=bool(vcfg.enabled),
+        voice_id_threshold=float(vcfg.threshold),
         ollama_host=str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434"),
         ollama_model=str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b"),
         hybrid_enabled=bool(hybrid.get("enabled", True)),
@@ -359,6 +392,16 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
             # ""는 '시스템 기본 사용'을 뜻하며 키를 지우지 않고 빈 문자열로 저장한다.
             wake["input_device"] = str(settings.wake_word_input_device).strip()
 
+    if settings.voice_id_enabled is not None or settings.voice_id_threshold is not None:
+        vid = data.get("voice_id")
+        if not isinstance(vid, dict):
+            vid = {}
+            data["voice_id"] = vid
+        if settings.voice_id_enabled is not None:
+            vid["enabled"] = bool(settings.voice_id_enabled)
+        if settings.voice_id_threshold is not None:
+            vid["threshold"] = clamp_threshold(float(settings.voice_id_threshold))
+
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -388,6 +431,56 @@ def save_wake_word_enabled(base_dir: Path, enabled: bool) -> Path:
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(cfg_path)
     return cfg_path
+
+
+def record_voice_samples_sync(
+    device_name: str = "",
+    *,
+    max_sec: float = 6.0,
+    silence_sec: float = 1.0,
+    sample_rate: int = SAMPLE_RATE,
+    chunk_sec: float = CHUNK_SEC,
+    audio_factory: Callable[[], Any] | None = None,
+) -> list[int]:
+    """v1.4.0 Voice ID 등록용 마이크 녹음 (동기, int16 샘플 목록을 돌려줌).
+
+    말을 마치고 `silence_sec`(기본 1초) 조용하면 자동 종료하고, 최대 `max_sec`(기본 6초)까지만 녹음한다.
+    원본은 메모리에만 있어 이 함수를 벗어나면 프로필용 특징 추출에만 쓰이고 저장하지 않는다.
+    """
+    sr = int(sample_rate)
+    source = audio_factory() if audio_factory is not None else make_audio_source(device_name)
+    source.open()
+    samples_out: list[int] = []
+    try:
+        got_speech = False
+        silent_samples = 0
+        max_samples = max(1, int(max_sec * sr))
+        chunk_n = max(1, int(sr * chunk_sec))
+        silence_limit = int(silence_sec * sr)
+        while len(samples_out) < max_samples:
+            data = source.read_chunk(chunk_n, timeout_sec=0.3)
+            if data is None:
+                break
+            if not data:
+                continue
+            chunk = pcm16_bytes_to_samples(data)
+            if not chunk:
+                continue
+            samples_out.extend(chunk)
+            level = compute_level_percent(chunk)
+            if level >= 5:
+                got_speech = True
+                silent_samples = 0
+            elif got_speech:
+                silent_samples += len(chunk)
+                if silent_samples >= silence_limit:
+                    break
+    finally:
+        try:
+            source.close()
+        except Exception:
+            pass
+    return samples_out[:max_samples]
 
 
 class TrayController:
@@ -439,6 +532,12 @@ class TrayController:
         self._last_server_retry_ts: float = 0.0
         self.server_retry_interval_sec: float = 30.0
         self._clock: Callable[[], float] = time.monotonic
+        # v1.4.0: HUD 상태 수집(TTL 2초 캐시) · 호출어 이벤트 로거 · 외형(agent-appearance-tool) 신호 브리지
+        self._stats_provider = SystemStatsProvider(ttl_s=2.0)
+        self._wake_event_logger: WakeEventLogger | None = None
+        self.appearance_bridge = AppearanceBridge(
+            state_path=self.base_dir / "outputs" / "hud" / "appearance_state.json"
+        )
 
     @property
     def app_version(self) -> str:
@@ -564,6 +663,7 @@ class TrayController:
                 updater_cfg=dict(self.cfg.updater or {}),
                 comfy_cfg=dict(self.cfg.comfyui or {}) if isinstance(getattr(self.cfg, "comfyui", None), dict) else None,
                 restart_handler=self._remote_update_restart_handler,
+                wake_status_provider=self.wake_status_snapshot,
             )
         if self.job_watcher is not None and bool(jobs_cfg.get("enabled", False)):
             try:
@@ -1061,10 +1161,14 @@ class TrayController:
         audio_factory: Callable[[], Any] | None = None,
         stt_backend: Any = None,
         stt_status: str = "",
+        on_restart: Callable[[int, float, str], None] | None = None,
+        event_logger: Any | None = None,
+        voice_verifier: Any | None = None,
     ) -> tuple[WakeWordListener | None, str]:
         """현재 설정으로 백그라운드 호출어 리스너를 만든다(시작은 호출한 쪽에서 start()).
 
         호출어가 꺼져 있거나 STT 엔진이 없으면 크래시 없이 (None, 안내문)을 반환한다.
+        v1.4.0: 워치독(on_restart) · 회전 이벤트 로거(logs/wake_word.log) · Voice ID 검증기를 연결한다.
         """
         wcfg = self.wake_config
         if not wcfg.enabled:
@@ -1077,6 +1181,10 @@ class TrayController:
             self.wake_listener = None
             self.last_wake_status = stt_status or "[WARN] 마이크 호출(STT): 사용 가능한 STT 엔진이 없습니다."
             return None, self.last_wake_status
+        if event_logger is None:
+            event_logger = self.wake_event_logger()
+        if voice_verifier is None:
+            voice_verifier = self.voice_id_verifier()
         listener = WakeWordListener(
             wcfg,
             on_result=on_result,
@@ -1084,6 +1192,9 @@ class TrayController:
             audio_factory=audio_factory,
             on_error=on_error,
             stt_status=stt_status,
+            on_restart=on_restart,
+            event_logger=event_logger,
+            voice_verifier=voice_verifier,
         )
         self.wake_listener = listener
         device_note = wcfg.input_device or "시스템 기본"
@@ -1105,6 +1216,144 @@ class TrayController:
         self.reload_config()
         self.last_wake_status = "음성 호출 켜짐" if enabled else "음성 호출 꺼짐"
         return path
+
+    # --- v1.4.0: 호출어 이벤트 로거 · Voice ID · 원격 wake.status · HUD 스냅샷 ---
+
+    def wake_event_logger(self) -> WakeEventLogger:
+        """`logs/wake_word.log` 회전 로거(지연 생성). 원본 오디오는 기록하지 않는다."""
+        if self._wake_event_logger is None:
+            self._wake_event_logger = WakeEventLogger(default_wake_log_path(self.base_dir))
+        return self._wake_event_logger
+
+    def close_wake_event_logger(self) -> None:
+        lg = self._wake_event_logger
+        self._wake_event_logger = None
+        if lg is not None:
+            try:
+                lg.close()
+            except Exception:
+                pass
+
+    def voice_id_config(self) -> VoiceIdConfig:
+        return VoiceIdConfig.from_agent(self.cfg)
+
+    def voice_id_status(self) -> dict[str, Any]:
+        """Voice ID 설정·프로필 등록 상태 요약(HUD·wake.status·설정 UI 공용)."""
+        vcfg = self.voice_id_config()
+        prof_path = vcfg.resolve_profile_path(self.base_dir)
+        info = profile_info(prof_path)
+        return {
+            "enabled": bool(vcfg.enabled),
+            "threshold": float(vcfg.threshold),
+            "profile_registered": bool(info.get("exists")),
+            "profile_path": str(prof_path),
+            "sentences": int(info.get("sentences", 0) or 0),
+            "created_at": str(info.get("created_at", "") or ""),
+            "min_duration_sec": float(vcfg.min_duration_sec),
+        }
+
+    def voice_id_verifier(self) -> VoiceIdVerifier | None:
+        """현재 설정의 Voice ID 검증기. 꺼져 있으면 None(기존 호출어 동작에 영향 없음)."""
+        try:
+            verifier, _info = build_verifier_from_config(self.cfg.voice_id, self.base_dir)
+        except Exception:
+            return None
+        return verifier
+
+    def register_voice_id(self, samples_list: list[list[int]], *, sample_rate: int = SAMPLE_RATE) -> tuple[bool, str]:
+        """3문장 녹음(int16 샘플 목록)으로 Voice ID 프로필을 만들어 저장한다."""
+        vcfg = self.voice_id_config()
+        prof_path = vcfg.resolve_profile_path(self.base_dir)
+        if len(samples_list) < 3 or any(not s for s in samples_list[:3]):
+            return False, "3문장을 모두 녹음해야 등록할 수 있어요."
+        floats = [pcm16_to_float_samples(s) for s in samples_list[:3]]
+        try:
+            existing = load_profile(prof_path)
+            _profile, summary = register_profile(
+                floats, profile_path=prof_path, sample_rate=sample_rate, existing=existing
+            )
+        except Exception as exc:  # noqa: BLE001 - UI 안내용
+            return False, f"Voice ID 등록 실패: {exc}"
+        msg = (
+            f"내 목소리 프로필을 저장했어요. 문장 {summary['sentences']}개 · {summary['dim']}차원 · "
+            f"문장 일관성 평균 {summary['self_similarity_avg']:.2f}(최소 {summary['self_similarity_min']:.2f})\n"
+            f"경로: {prof_path}\n"
+            "이제 설정에서 '내 목소리 인증(Voice ID) 사용'을 켜고 저장하면 다음 대화부터 내 목소리만 통과해요."
+        )
+        return True, msg
+
+    def delete_voice_id_profile(self) -> tuple[bool, str]:
+        vcfg = self.voice_id_config()
+        prof_path = vcfg.resolve_profile_path(self.base_dir)
+        removed = delete_profile(prof_path)
+        if removed:
+            return True, f"Voice ID 프로필을 지웠어요: {prof_path}"
+        return False, f"지울 Voice ID 프로필이 없어요: {prof_path}"
+
+    def wake_status_snapshot(self) -> dict[str, Any]:
+        """원격 우체통 `wake.status`용 읽기 전용 스냅샷(리스너 상태·장치·재시작 횟수·최근 에러 요약)."""
+        listener = self.wake_listener
+        diag: dict[str, Any] = {}
+        diag_fn = getattr(listener, "diagnostics", None)
+        if callable(diag_fn):
+            try:
+                diag = diag_fn() or {}
+            except Exception:
+                diag = {}
+        wcfg = self.wake_config
+        vstat = self.voice_id_status()
+        running = bool(diag.get("running"))
+        state = str(diag.get("state") or ("running" if running else "stopped"))
+        device = str(diag.get("active_device") or "").strip()
+        requested = str(diag.get("requested_device") or wcfg.input_device or "").strip()
+        last_error = str(diag.get("last_error") or "").strip()[:200]
+        return {
+            "enabled": bool(wcfg.enabled),
+            "listener_running": running,
+            "paused": bool(diag.get("paused")),
+            "state": state,
+            "device": device or requested or "시스템 기본",
+            "requested_device": requested,
+            "stt": str(diag.get("stt") or ""),
+            "watchdog_enabled": bool(diag.get("watchdog_enabled", wcfg.watchdog_enabled)),
+            "restart_count": int(diag.get("restart_count", 0) or 0),
+            "last_restart_reason": str(diag.get("last_restart_reason") or "")[:160],
+            "recent_restarts": list(getattr(listener, "restart_history", []) or [])[-5:],
+            "last_error": last_error,
+            "phrase_hits": int(diag.get("phrase_hits", 0) or 0),
+            "voice_id_enabled": bool(vstat["enabled"]),
+            "voice_id_profile": bool(vstat["profile_registered"]),
+            "voice_id_threshold": float(vstat["threshold"]),
+            "last_wake_status": str(self.last_wake_status or "")[:200],
+        }
+
+    def hud_snapshot(self) -> dict[str, Any]:
+        """HUD 우측 패널용 스냅샷(비차단 호출자 스레드에서 수집)."""
+        try:
+            stats = self._stats_provider.get()
+        except Exception as exc:  # noqa: BLE001
+            stats = {"gpu_error": f"상태 수집 실패: {exc}"}
+        wake = self.wake_status_snapshot()
+        wake_view = {
+            "running": wake["listener_running"],
+            "paused": wake["paused"],
+            "state": wake["state"],
+            "device": wake["device"],
+            "restart_count": wake["restart_count"],
+            "last_error": wake["last_error"],
+        }
+        try:
+            model = self.current_ollama_model()
+        except Exception:
+            model = ""
+        return {
+            "stats": stats if isinstance(stats, dict) else {},
+            "ollama_model": model,
+            "wake": wake_view,
+            "voice_id": self.voice_id_status(),
+            "updated_at": time.strftime("%H:%M:%S"),
+        }
+
 
     def run_env_check(self) -> str:
         try:
@@ -1131,6 +1380,7 @@ class TrayController:
 
     def shutdown(self) -> bool:
         self.stop_wake_listener()
+        self.close_wake_event_logger()
         self.stop_remote_services()
         self.playback.stop()
         if self.server.stop_on_exit:
@@ -1221,6 +1471,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         wake_alert = Signal(str)
         wake_startup = Signal()
         progress_changed = Signal(object)
+        # v1.4.0: 외형(agent-appearance-tool v0.4) 상태 신호 — 작업 스레드에서 emit해도 GUI 스레드로 안전하게 전달
+        appearance_state = Signal(object)
+        status_refresh = Signal()
 
     bridge = Bridge()
     update_lock = threading.Lock()
@@ -1231,9 +1484,31 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             controller.progress.unsubscribe(_on_progress_signal)
         except Exception:
             pass
+        hud = hud_rt.get("window")
+        if hud is not None:
+            try:
+                hud.close()
+                hud.dispose()
+            except Exception:
+                pass
         controller.shutdown()
         tray.hide()
         app.quit()
+
+    # v1.4.0: HUD 미니 상태창 핸들(지연 생성) + 외형 신호 브리지
+    hud_rt: dict[str, Any] = {"window": None}
+
+    def _apply_appearance_to_hud(msg: object):
+        hud = hud_rt.get("window")
+        if hud is not None and isinstance(msg, dict):
+            try:
+                hud.apply_appearance_state(msg)
+            except Exception:
+                pass
+
+    bridge.appearance_state.connect(_apply_appearance_to_hud)
+    bridge.status_refresh.connect(lambda: _refresh_status_views())
+    controller.appearance_bridge.subscribe(lambda msg: bridge.appearance_state.emit(dict(msg)))
 
     # v0.9.1: 원격 agent.update가 핸드오버를 띄우면 알림을 잠깐 보여 준 뒤 앱을 조용히 종료한다.
     controller.remote_restart_hook = lambda msg: bridge.update_done.emit(True, msg, True)
@@ -1352,6 +1627,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     wake_popup = create_wake_popup(base_dir=controller.base_dir)
     wake_popup.hide()
     wake_rt: dict[str, Any] = {"conversation": None, "listener": None, "stt_status": "", "pinned": False}
+    # v1.4.0: 워치독 재시작이 반복될 때 같은 오류 토스트를 30초마다 띄우지 않는다.
+    wake_err_alert = {"msg": "", "ts": 0.0}
 
     def _on_wake_transcript(text: str, phrase):
         conv = wake_rt.get("conversation")
@@ -1361,7 +1638,27 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     def _on_wake_listener_error(msg: str):
         controller.last_wake_status = str(msg)
         bridge.wake_notice.emit(str(msg))
-        bridge.wake_alert.emit(str(msg))
+        now = time.monotonic()
+        if str(msg) != wake_err_alert["msg"] or (now - float(wake_err_alert["ts"])) > 60.0:
+            wake_err_alert["msg"] = str(msg)
+            wake_err_alert["ts"] = now
+            bridge.wake_alert.emit(str(msg))
+
+    def _on_wake_listener_restart(attempt: int, delay: float, reason: str):
+        """v1.4.0 워치독 재시작 콜백 — 트레이 툴팁·짧은 상태 문구를 동기화한다."""
+        controller.last_wake_status = (
+            f"호출어 리스너 자동 재시작 #{int(attempt)} ({float(delay):.1f}초 뒤) — {str(reason)[:80]}"
+        )
+        bridge.wake_notice.emit(controller.last_wake_status)
+        bridge.status_refresh.emit()
+
+    def _on_wake_state_for_appearance(state: str, label: str):
+        """v1.4.0: 호출 팝업 상태를 v0.4 외형 신호(base: idle/talking/working)로 브리지한다."""
+        bridge.wake_state.emit(state, label)
+        try:
+            controller.appearance_bridge.emit_wake_state(state)
+        except Exception:
+            pass
 
     def _wake_speak(text: str) -> None:
         """v0.7.2: 호출 팝업 음성 재생 래퍼 — 폴백이 새로 시작되면 팝업·트레이에 1회 알린다."""
@@ -1380,7 +1677,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             stop_speaking_fn=controller.stop_audio,
             on_show=lambda: bridge.wake_show.emit(),
             on_hide=lambda: bridge.wake_hide.emit(),
-            on_state=lambda state, label: bridge.wake_state.emit(state, label),
+            on_state=_on_wake_state_for_appearance,
             on_user_text=lambda text: bridge.wake_user_text.emit(text),
             on_assistant_text=lambda text: bridge.wake_assistant_text.emit(text),
             on_notice=lambda text: bridge.wake_notice.emit(text),
@@ -1420,6 +1717,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         listener, stt_msg = controller.create_wake_listener(
             _on_wake_transcript,
             on_error=_on_wake_listener_error,
+            on_restart=_on_wake_listener_restart,
         )
         conv = _build_wake_conversation(listener)
         wake_rt["conversation"] = conv
@@ -1903,10 +2201,140 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             "· 호출어는 쉼표로, 응답 멘트는 한 줄에 하나씩 입력하세요.\n"
             "· STT auto = SpeechRecognition(가벼운 온라인 한국어 인식) 우선 → faster-whisper(오프라인) 대체.\n"
             "· 아키가 말하는 동안에는 리스너를 자동으로 멈춰 자기 목소리 에코를 막습니다. × 버튼은 팝업만 숨깁니다.\n"
-            "· 입력 레벨 막대가 말하는 동안 움직이면 내 목소리가 들어오고 있다는 뜻입니다. 입력 장치 변경은 저장 후 바로 적용돼요."
+            "· 입력 레벨 막대가 말하는 동안 움직이면 내 목소리가 들어오고 있다는 뜻입니다. 입력 장치 변경은 저장 후 바로 적용돼요.\n"
+            "· 호출어 리스너가 오류로 멈추면 워치독이 지수 백오프(1→2→4… 최대 30초)로 자동 재시작하고 logs/wake_word.log에 요약을 남깁니다(원본 오디오 저장 안 함)."
         )
         lbl_wake_note.setWordWrap(True)
         lbl_wake_note.setStyleSheet("color:#6B7280; font-size:11px;")
+
+        # --- v1.4.0: Voice ID (내 목소리 본인 인증) ---
+        vcfg_now = VoiceIdConfig.from_agent(controller.cfg)
+        vprof_path_now = vcfg_now.resolve_profile_path(controller.base_dir)
+        cb_voice_id = QCheckBox("내 목소리 인증 (Voice ID) 사용 — 등록한 내 목소리로 '아키야'를 불렀을 때만 반응")
+        cb_voice_id.setChecked(bool(vcfg_now.enabled))
+        ed_voice_id_thresh = QLineEdit(f"{vcfg_now.threshold:.2f}")
+        ed_voice_id_thresh.setPlaceholderText("0.30 ~ 0.98")
+        ed_voice_id_thresh.setMaximumWidth(90)
+        lbl_voice_id_thresh_hint = QLabel("0.30~0.98 · 높을수록 엄격(기본 0.70)")
+        lbl_voice_id_thresh_hint.setStyleSheet("color:#6B7280; font-size:11px;")
+        row_voice_id_thresh = QHBoxLayout()
+        row_voice_id_thresh.addWidget(ed_voice_id_thresh)
+        row_voice_id_thresh.addWidget(lbl_voice_id_thresh_hint)
+        row_voice_id_thresh.addStretch(1)
+        lbl_voice_id_status = QLabel("")
+        lbl_voice_id_status.setWordWrap(True)
+        lbl_voice_id_status.setStyleSheet(
+            "color:#374151; font-size:11px; background:#F9FAFB; border:1px solid #E5E7EB; "
+            "border-radius:6px; padding:6px 8px;"
+        )
+        lbl_voice_id_guide = QLabel(VOICE_ID_GUIDE_KO)
+        lbl_voice_id_guide.setWordWrap(True)
+        lbl_voice_id_guide.setStyleSheet("color:#6B7280; font-size:11px;")
+        btn_voice_id_enroll = QPushButton("🎙️ 내 목소리 3문장 등록")
+        btn_voice_id_delete = QPushButton("프로필 삭제")
+        row_voice_id_btns = QHBoxLayout()
+        row_voice_id_btns.addWidget(btn_voice_id_enroll)
+        row_voice_id_btns.addWidget(btn_voice_id_delete)
+        row_voice_id_btns.addStretch(1)
+
+        def _refresh_voice_id_status():
+            info = profile_info(vprof_path_now)
+            if info.get("exists"):
+                lbl_voice_id_status.setText(
+                    f"프로필: 등록됨 · {info.get('sentences', 0)}문장 · {info.get('dim', 0)}차원 · "
+                    f"생성 {info.get('created_at', '-')}\n경로: {vprof_path_now}"
+                )
+            else:
+                lbl_voice_id_status.setText(
+                    f"프로필: 미등록 — 아직 등록 전이라 켜도 통과 모드로 동작해요.\n경로: {vprof_path_now}"
+                )
+
+        def _open_voice_id_enroll():
+            sentences = list(
+                VoiceIdConfig.from_agent(controller.cfg).enroll_sentences or DEFAULT_ENROLL_SENTENCES
+            )[:3]
+            edlg = QDialog(dlg)
+            edlg.setWindowTitle("내 목소리 3문장 등록 (Voice ID)")
+            edlg.resize(560, 440)
+            elay = QVBoxLayout(edlg)
+            guide = QLabel(
+                "조유한 곳에서 평소 '아키야'라고 부르는 목소리로 각 문장을 읽고 녹음 버튼을 누르세요.\n"
+                "문장마다 최대 6초까지 녹음하고, 말을 마치고 1초 조용하면 자동으로 멈춥니다. "
+                "원본 음성은 저장하지 않고 특징 벡터만 저장해요."
+            )
+            guide.setWordWrap(True)
+            elay.addWidget(guide)
+            rec_labels: list[QLabel] = []
+            rec_buttons: list[QPushButton] = []
+            recorded: list[list[int] | None] = [None, None, None]
+            btn_vid_save = QPushButton("등록 저장")
+            btn_vid_save.setEnabled(False)
+
+            def _record_one(idx: int):
+                rec_buttons[idx].setEnabled(False)
+                rec_labels[idx].setText("녹음 중… 문장을 읽어 주세요 (최대 6초)")
+                QApplication.processEvents()
+                dev_name = str(cmb_wake_device.currentData() or "").strip()
+                try:
+                    samples = record_voice_samples_sync(dev_name, max_sec=6.0, silence_sec=1.0)
+                except Exception as exc:
+                    rec_labels[idx].setText(f"녹음 실패: {exc}")
+                    rec_buttons[idx].setEnabled(True)
+                    return
+                dur = len(samples) / float(SAMPLE_RATE)
+                if len(samples) < int(DEFAULT_MIN_DURATION_SEC * SAMPLE_RATE):
+                    rec_labels[idx].setText(f"녹음이 너무 짧아요({dur:.1f}초) — 다시 녹음해 주세요")
+                    rec_buttons[idx].setEnabled(True)
+                    return
+                recorded[idx] = samples
+                rec_buttons[idx].setText(f"🎙️ {idx + 1}번 문장 다시 녹음")
+                rec_buttons[idx].setEnabled(True)
+                rec_labels[idx].setText(f"녹음 완료 ({dur:.1f}초)")
+                btn_vid_save.setEnabled(all(r is not None for r in recorded))
+
+            for i, sentence in enumerate(sentences):
+                slbl = QLabel(f"{i + 1}. {sentence}")
+                slbl.setWordWrap(True)
+                slbl.setStyleSheet("font-weight:bold; color:#1F2937;")
+                elay.addWidget(slbl)
+                srow = QHBoxLayout()
+                rbtn = QPushButton(f"🎙️ {i + 1}번 문장 녹음")
+                rlbl = QLabel("녹음 안 됨")
+                rlbl.setStyleSheet("color:#6B7280; font-size:11px;")
+                rbtn.clicked.connect(lambda _checked=False, idx=i: _record_one(idx))
+                srow.addWidget(rbtn)
+                srow.addWidget(rlbl, 1)
+                elay.addLayout(srow)
+                rec_labels.append(rlbl)
+                rec_buttons.append(rbtn)
+
+            def _save_voice_id_profile():
+                ok, msg = controller.register_voice_id([r for r in recorded if r is not None])
+                if ok:
+                    _refresh_voice_id_status()
+                    cb_voice_id.setChecked(True)
+                QMessageBox.information(edlg, "Voice ID 등록", msg)
+                if ok:
+                    edlg.accept()
+
+            btn_vid_save.clicked.connect(_save_voice_id_profile)
+            close_row = QHBoxLayout()
+            close_row.addStretch(1)
+            close_row.addWidget(btn_vid_save)
+            btn_vid_close = QPushButton("닫기")
+            btn_vid_close.clicked.connect(edlg.reject)
+            close_row.addWidget(btn_vid_close)
+            elay.addLayout(close_row)
+            edlg.exec()
+
+        def _delete_voice_id_profile():
+            _ok, msg = controller.delete_voice_id_profile()
+            _refresh_voice_id_status()
+            QMessageBox.information(dlg, "Voice ID 프로필", msg)
+
+        btn_voice_id_enroll.clicked.connect(_open_voice_id_enroll)
+        btn_voice_id_delete.clicked.connect(_delete_voice_id_profile)
+        _refresh_voice_id_status()
 
         wake_form.addRow(cb_wake_en)
         wake_form.addRow("입력 장치", cmb_wake_device)
@@ -1917,6 +2345,11 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         wake_form.addRow("자동 숨김 (초)", ed_wake_hide)
         wake_form.addRow("응답 멘트 (한 줄에 하나)", ed_wake_ack)
         wake_form.addRow("STT 백엔드", cmb_wake_stt)
+        wake_form.addRow(cb_voice_id)
+        wake_form.addRow("Voice ID 임계값", row_voice_id_thresh)
+        wake_form.addRow("Voice ID 프로필", lbl_voice_id_status)
+        wake_form.addRow(row_voice_id_btns)
+        wake_form.addRow(lbl_voice_id_guide)
         wake_form.addRow(lbl_wake_note)
         tabs.addTab(wake_tab, "음성 호출")
 
@@ -1980,6 +2413,11 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             except ValueError:
                 QMessageBox.warning(dlg, "입력 오류", "자동 숨김 시간은 1 이상의 숫자(초)로 입력하세요.")
                 return
+            try:
+                voice_id_thr_val = clamp_threshold(float(ed_voice_id_thresh.text().strip() or "0.70"))
+            except ValueError:
+                QMessageBox.warning(dlg, "입력 오류", "Voice ID 임계값은 0.30~0.98 사이 숫자로 입력하세요.")
+                return
             wake_phrases = [p.strip() for p in ed_wake_phrases.text().split(",") if p.strip()]
             wake_acks = [line.strip() for line in ed_wake_ack.toPlainText().splitlines() if line.strip()]
             new_st = TraySettings(
@@ -2014,6 +2452,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 wake_word_auto_hide_sec=wake_hide_val,
                 wake_word_ack_phrases=wake_acks,
                 wake_word_input_device=str(cmb_wake_device.currentData() or "").strip(),
+                voice_id_enabled=cb_voice_id.isChecked(),
+                voice_id_threshold=voice_id_thr_val,
             )
             saved = save_tray_settings(controller.base_dir, new_st)
             controller.reload_config()
@@ -2062,12 +2502,38 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     bridge.update_found.connect(_on_update_found)
     bridge.update_done.connect(_on_update_done)
 
+    # v1.4.0: 울트론형 HUD 미니 상태창 (트레이 `📊 HUD 상태창`으로 열고 닫기, 보이스 전용)
+    def _get_hud_window():
+        hud = hud_rt.get("window")
+        if hud is None:
+            hud = create_hud_window(controller.hud_snapshot, refresh_ms=1500)
+            hud.visibility_changed.connect(lambda vis: act_hud.setChecked(bool(vis)))
+            hud_rt["window"] = hud
+        return hud
+
+    def _on_toggle_hud(checked: bool | None = None):
+        hud = _get_hud_window()
+        if hud.isVisible():
+            hud.close()
+            visible = False
+        else:
+            # 현재 외형 상태·스냅샷을 바로 반영한 뒤 보여 준다.
+            try:
+                hud.apply_appearance_state(controller.appearance_bridge.last_state)
+            except Exception:
+                pass
+            hud.show_and_raise()
+            visible = True
+        act_hud.setChecked(bool(visible))
+
     menu = QMenu()
     act_wake_toggle = QAction('🎙️ "아키야" 음성 호출', menu)
     act_wake_toggle.setCheckable(True)
     act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
     act_wake_open = QAction("🪟 아키 팝업 열기", menu)
     act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
+    act_hud = QAction("📊 HUD 상태창", menu)
+    act_hud.setCheckable(True)
     act_test = QAction("목소리 테스트", menu)
     act_env = QAction("환경 점검", menu)
     act_upd = QAction("업데이트 확인", menu)
@@ -2118,6 +2584,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_toggle.triggered.connect(_on_toggle_wake)
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
+    act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
     act_test.triggered.connect(_voice_test)
     act_env.triggered.connect(_open_env_check)
     act_upd.triggered.connect(_manual_check_update)
@@ -2127,6 +2594,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_wake_toggle)
     menu.addAction(act_wake_open)
     menu.addAction(act_wake_test)
+    menu.addAction(act_hud)
     menu.addSeparator()
     menu.addAction(act_test)
     menu.addAction(act_env)

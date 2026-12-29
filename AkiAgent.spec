@@ -49,6 +49,10 @@ hiddenimports = [
     "aki_agent.system_stats",
     "aki_agent.instant_router",
     "aki_agent.ollama_models",
+    "aki_agent.wake_log",
+    "aki_agent.voice_id",
+    "aki_agent.appearance_bridge",
+    "aki_agent.hud_window",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

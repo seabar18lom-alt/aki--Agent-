@@ -199,9 +199,9 @@ def _wait_until(pred, timeout: float = 3.0) -> bool:
 
 class TestV070VersionAndDefaults(unittest.TestCase):
     def test_version_example_defaults_and_packaging_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.3.0")
+        self.assertEqual(aki_agent.__version__, "1.4.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.3.0")
+        self.assertEqual(cfg.version, "1.4.0")
         wake = cfg.raw["wake_word"]
         self.assertTrue(wake["enabled"])
         self.assertEqual(wake["stt_backend"], "auto")
@@ -546,7 +546,9 @@ class TestVADAndListener(unittest.TestCase):
         self.assertFalse(listener.is_paused)
 
     def test_listener_audio_open_failure_reports_warning_without_crash(self) -> None:
-        cfg = _conversation_cfg()
+        # v1.4.0: 워치독이 기본 켜짐이라 영구 실패 마이크는 계속 재시작한다.
+        # 이 단위 테스트는 "워치독 없이 한 번 실패하면 경고 후 종료"하는 기존 계약만 검증한다.
+        cfg = _conversation_cfg(watchdog_enabled=False)
         errors: list[str] = []
         listener = WakeWordListener(
             cfg,

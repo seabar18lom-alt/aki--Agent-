@@ -112,6 +112,12 @@ class AgentConfig:
         val = self.raw.get("tools", {})
         return val if isinstance(val, dict) else {}
 
+    @property
+    def voice_id(self) -> dict[str, Any]:
+        """v1.4.0: Voice ID(내 목소리 본인인증) 설정. 없으면 빈 dict(기본 꺼짐)."""
+        val = self.raw.get("voice_id", {})
+        return val if isinstance(val, dict) else {}
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 

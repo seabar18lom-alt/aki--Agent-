@@ -1,4 +1,12 @@
-"""aki-agent v0.7.1 '아키야' 호출어(웨이크 워드) 백그라운드 리스너 + 연속 음성 대화 상태 머신 + 입력 장치 선택·진단.
+"""aki-agent v1.4.0 '아키야' 호출어(웨이크 워드) 백그라운드 리스너 + 연속 음성 대화 상태 머신 + 입력 장치 선택·진단.
+
+v1.4.0:
+- `WakeWordListener` 워치독: 마이크 열기 실패·읽기 오류·입력 멈춤(stall)으로 세션이 끝나면
+  `compute_restart_delay` 지수 백오프(상한 포함)로 자동 재시작하고 `on_restart`로 트레이에 알린다.
+- `event_logger`(`aki_agent.wake_log.WakeEventLogger`)로 시작/장치/에러/재시작/레벨 요약/인식 결과 요약을
+  `logs/wake_word.log`에 남긴다(원본 오디오 저장 없음).
+- `voice_verifier`(Voice ID): 호출어가 들렸을 때만 화자를 검증해 거부 시 `on_result`를 부르지 않는다.
+- `diagnostics()`에 리스너 상태·재시작 횟수·최근 재시작 사유·Voice ID 거부 횟수를 포함한다(원격 `wake.status`).
 
 구성:
 - `WakeWordConfig`: `config/agent.json`의 `wake_word` 섹션 파싱과 기본값(입력 장치 `input_device` 포함).
@@ -142,6 +150,12 @@ class WakeWordConfig:
     min_speech_sec: float = 0.25
     preroll_sec: float = 0.3
     input_device: str = ""  # "" = 시스템 기본 입력 장치, 그 외는 QAudioDevice.description() 이름
+    # v1.4.0 워치독: 오류로 멈추면 지수 백오프(상한 포함)로 자동 재시작
+    watchdog_enabled: bool = True
+    watchdog_backoff_sec: float = 1.0
+    watchdog_backoff_max_sec: float = 30.0
+    watchdog_stall_sec: float = 20.0
+    watchdog_reset_after_sec: float = 60.0
 
     @classmethod
     def from_dict(cls, data: Any) -> "WakeWordConfig":
@@ -167,6 +181,21 @@ class WakeWordConfig:
         cfg.min_speech_sec = _as_float(data.get("min_speech_sec"), cfg.min_speech_sec, minimum=0.05)
         cfg.preroll_sec = _as_float(data.get("preroll_sec"), cfg.preroll_sec, minimum=0.0)
         cfg.input_device = str(data.get("input_device", cfg.input_device) or "").strip()
+        # v1.4.0 워치독 설정(잘못된 값은 안전한 기본값/클램프)
+        cfg.watchdog_enabled = _as_bool(data.get("watchdog_enabled", cfg.watchdog_enabled), cfg.watchdog_enabled)
+        cfg.watchdog_backoff_sec = max(
+            0.05, _as_float(data.get("watchdog_backoff_sec"), cfg.watchdog_backoff_sec, minimum=0.0)
+        )
+        cfg.watchdog_backoff_max_sec = max(
+            cfg.watchdog_backoff_sec,
+            _as_float(data.get("watchdog_backoff_max_sec"), cfg.watchdog_backoff_max_sec, minimum=0.0),
+        )
+        cfg.watchdog_stall_sec = max(
+            1.0, _as_float(data.get("watchdog_stall_sec"), cfg.watchdog_stall_sec, minimum=0.0)
+        )
+        cfg.watchdog_reset_after_sec = max(
+            0.0, _as_float(data.get("watchdog_reset_after_sec"), cfg.watchdog_reset_after_sec, minimum=0.0)
+        )
         return cfg
 
     def to_dict(self) -> dict[str, Any]:
@@ -186,7 +215,29 @@ class WakeWordConfig:
             "min_speech_sec": self.min_speech_sec,
             "preroll_sec": self.preroll_sec,
             "input_device": self.input_device,
+            "watchdog_enabled": self.watchdog_enabled,
+            "watchdog_backoff_sec": self.watchdog_backoff_sec,
+            "watchdog_backoff_max_sec": self.watchdog_backoff_max_sec,
+            "watchdog_stall_sec": self.watchdog_stall_sec,
+            "watchdog_reset_after_sec": self.watchdog_reset_after_sec,
         }
+
+
+def compute_restart_delay(attempt: int, base_sec: float, max_sec: float) -> float:
+    """v1.4.0 워치독 지수 백오프: attempt(1부터) → min(max_sec, base_sec * 2^(attempt-1))."""
+    try:
+        n = max(1, int(attempt))
+    except (TypeError, ValueError):
+        n = 1
+    try:
+        base = max(0.0, float(base_sec))
+        cap = max(base, float(max_sec))
+    except (TypeError, ValueError):
+        base, cap = 1.0, 30.0
+    # 아주 큰 attempt에서도 오버플로 없이 상한에 도달하게 한다.
+    if n - 1 >= 40:
+        return cap
+    return min(cap, base * (2 ** (n - 1)))
 
 
 def wake_config_from_agent(cfg: Any) -> WakeWordConfig:
@@ -962,10 +1013,16 @@ class WakeWordListener:
         clock: Callable[[], float] = time.monotonic,
         sample_rate: int = SAMPLE_RATE,
         chunk_sec: float = CHUNK_SEC,
+        on_restart: Callable[[int, float, str], None] | None = None,
+        event_logger: Any | None = None,
+        voice_verifier: Callable[[Sequence[int], int], Any] | None = None,
     ) -> None:
         self.cfg = cfg
         self.on_result = on_result
         self.on_error = on_error
+        self.on_restart = on_restart
+        self.event_logger = event_logger
+        self.voice_verifier = voice_verifier
         self.stt_backend = stt_backend
         self.stt_status = stt_status
         self.requested_device_name = str(getattr(cfg, "input_device", "") or "").strip()
@@ -999,11 +1056,31 @@ class WakeWordListener:
         self.open_warnings: list[str] = []
         self.last_level_percent = 0
         self.recent_transcripts: list[str] = []
+        # v1.4.0 워치독·Voice ID 진단 상태
+        self.restart_count = 0
+        self.last_restart_reason = ""
+        self.last_restart_delay = 0.0
+        self.restart_history: list[dict[str, Any]] = []
+        self._restarting = False
+        self.voice_id_rejects = 0
+        self.voice_id_last = ""
+        self.voice_id_checks = 0
 
     @property
     def is_running(self) -> bool:
         t = self._thread
         return bool(t is not None and t.is_alive() and not self._stop_event.is_set())
+
+    @property
+    def listener_state(self) -> str:
+        """running | paused | restarting | stopped"""
+        if not self.is_running:
+            return "stopped"
+        if self._restarting:
+            return "restarting"
+        if self._pause_event.is_set():
+            return "paused"
+        return "running"
 
     @property
     def is_paused(self) -> bool:
@@ -1018,7 +1095,7 @@ class WakeWordListener:
         return getattr(self.stt_backend, "name", "stt")
 
     def diagnostics(self) -> dict[str, Any]:
-        """설정 창 레벨 미터·최근 들린 문장 표시용 스냅샷(v0.7.1)."""
+        """설정 창 레벨 미터·최근 들린 문장 표시용 스냅샷(v0.7.1 + v1.4.0 워치독·Voice ID)."""
         with self._lock:
             recent = list(self.recent_transcripts)
         return {
@@ -1028,10 +1105,31 @@ class WakeWordListener:
             "recent": recent,
             "running": bool(self.is_running),
             "paused": bool(self.is_paused),
+            "state": self.listener_state,
             "last_error": str(self._last_error or ""),
             "stt": self.stt_backend_name,
             "phrase_hits": int(self.phrase_hits),
+            "watchdog_enabled": bool(self.cfg.watchdog_enabled),
+            "restart_count": int(self.restart_count),
+            "last_restart_reason": str(self.last_restart_reason or ""),
+            "last_restart_delay": float(self.last_restart_delay),
+            "voice_id_checks": int(self.voice_id_checks),
+            "voice_id_rejects": int(self.voice_id_rejects),
+            "voice_id_last": str(self.voice_id_last or ""),
         }
+
+    def _log_event(self, method: str, *args: Any, **kwargs: Any) -> None:
+        """이벤트 로거 호출 — 로거가 없거나 오류를 내도 호출어 흐름을 막지 않는다."""
+        lg = self.event_logger
+        if lg is None:
+            return
+        fn = getattr(lg, method, None)
+        if not callable(fn):
+            return
+        try:
+            fn(*args, **kwargs)
+        except Exception:
+            pass
 
     def start(self) -> tuple[bool, str]:
         if not self.cfg.enabled:
@@ -1051,9 +1149,16 @@ class WakeWordListener:
             self._reset_event.clear()
             self._cooldown_until = 0.0
             self._segmenter.reset()
+            self._restarting = False
             self._thread = threading.Thread(target=self._run, name="aki-wake-listener", daemon=True)
             self._thread.start()
         first_phrase = self.cfg.phrases[0] if self.cfg.phrases else "아키야"
+        self._log_event(
+            "start",
+            device=self.requested_device_name or "시스템 기본",
+            stt=self.stt_backend_name,
+            phrases=list(self.cfg.phrases or []),
+        )
         return True, f"호출어 대기 시작 (STT={self.stt_backend_name}, '{first_phrase}' 감지)"
 
     def stop(self, timeout_sec: float = 1.5) -> None:
@@ -1064,6 +1169,8 @@ class WakeWordListener:
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=timeout_sec)
         self._thread = None
+        self._restarting = False
+        self._log_event("stop", reason="stop")
 
     def pause(self) -> None:
         """TTS 재생 직전에 호출: 즉시 리스너를 멈추고 버퍼를 비운다."""
@@ -1107,6 +1214,7 @@ class WakeWordListener:
     def _notify_error(self, msg: str) -> None:
         self._last_error = msg
         logger.warning("[호출어] %s", msg)
+        self._log_event("error", msg)
         if self.on_error is not None:
             try:
                 self.on_error(msg)
@@ -1114,6 +1222,72 @@ class WakeWordListener:
                 logger.exception("[호출어] on_error 처리 중 예외")
 
     def _run(self) -> None:
+        """v1.4.0: 워치독 루프. 세션이 오류로 끝나면 지수 백오프(상한 포함)로 자동 재시작한다."""
+        attempt = 0
+        try:
+            while not self._stop_event.is_set():
+                session_started = self._clock()
+                status, detail = self._run_session()
+                if self._stop_event.is_set() or status == "stopped":
+                    break
+                if status == "stream_end":
+                    # 테스트용 스크립트 소스/정상 스트림 종료 — 오류가 아니므로 재시작하지 않는다.
+                    break
+                if not self.cfg.watchdog_enabled:
+                    break
+                stable_sec = float(getattr(self.cfg, "watchdog_reset_after_sec", 60.0) or 0.0)
+                if stable_sec > 0.0 and (self._clock() - session_started) >= stable_sec:
+                    attempt = 0
+                attempt += 1
+                delay = compute_restart_delay(
+                    attempt,
+                    float(getattr(self.cfg, "watchdog_backoff_sec", 1.0) or 1.0),
+                    float(getattr(self.cfg, "watchdog_backoff_max_sec", 30.0) or 30.0),
+                )
+                self.restart_count += 1
+                self.last_restart_reason = str(detail or status)
+                self.last_restart_delay = float(delay)
+                with self._lock:
+                    self.restart_history.append(
+                        {
+                            "attempt": int(attempt),
+                            "delay_sec": round(float(delay), 3),
+                            "reason": self.last_restart_reason[:160],
+                            "at": round(float(self._clock()), 3),
+                        }
+                    )
+                    if len(self.restart_history) > 10:
+                        del self.restart_history[:-10]
+                    self._restarting = True
+                logger.warning(
+                    "[호출어] 워치독 재시작 #%d (%.1f초 뒤): %s", attempt, delay, self.last_restart_reason
+                )
+                self._log_event(
+                    "restart",
+                    attempt=attempt,
+                    delay_sec=delay,
+                    reason=self.last_restart_reason,
+                    max_delay_sec=float(getattr(self.cfg, "watchdog_backoff_max_sec", 30.0) or 30.0),
+                )
+                if self.on_restart is not None:
+                    try:
+                        self.on_restart(attempt, float(delay), self.last_restart_reason)
+                    except Exception:
+                        logger.exception("[호출어] on_restart 처리 중 예외")
+                if self._stop_event.wait(delay):
+                    break
+                self._restarting = False
+        except Exception as exc:  # pragma: no cover - 방어적
+            logger.exception("[호출어] 워치독 루프 예외")
+            self._notify_error(f"[WARN] 호출어 리스너 오류: {exc}")
+        finally:
+            self._restarting = False
+            self._audio = None
+            self.last_level_percent = 0
+            self._stop_event.set()
+
+    def _run_session(self) -> tuple[str, str]:
+        """리스너 한 세션(마이크 열기 → 읽기 루프). (종료 상태, 사유)를 반환한다."""
         audio: AudioSource | None = None
         try:
             try:
@@ -1121,28 +1295,39 @@ class WakeWordListener:
                 self._audio = audio
                 audio.open()
             except Exception as exc:
-                self._notify_error(
+                msg = (
                     f"[WARN] 마이크 입력 장치를 열 수 없어요: {exc} "
                     "(Windows 설정 > 개인정보 보호 > 마이크 접근을 확인하세요)"
                 )
-                return
+                self._notify_error(msg)
+                return "open_error", msg
 
             # v0.7.1: 실제 열린 장치 이름과 폴백 경고(지정 장치 분리·이름 변경 시 기본 장치로 열림)
             desc = str(getattr(audio, "device_description", "") or "").strip()
             if desc:
                 self.active_device_name = desc
-            for warn_text in list(getattr(audio, "open_warnings", None) or []):
+            open_warnings = list(getattr(audio, "open_warnings", None) or [])
+            self._log_event(
+                "device",
+                active=desc or self.active_device_name,
+                requested=self.requested_device_name,
+                warnings=open_warnings,
+            )
+            for warn_text in open_warnings:
                 msg = str(warn_text or "").strip()
                 if msg:
                     with self._lock:
                         self.open_warnings.append(msg)
                     self._notify_error(msg)
 
+            last_data_at = self._clock()
+            read_errors = 0
             while not self._stop_event.is_set():
                 if self._pause_event.is_set():
                     if self._reset_event.is_set():
                         self._segmenter.reset()
                         self._reset_event.clear()
+                    last_data_at = self._clock()
                     # pause 중에도 마이크 버퍼를 읽어 버려 복귀 직후 TTS 에코가 들어오지 않게 한다.
                     try:
                         paused_chunk = audio.read_chunk(self._chunk_samples, timeout_sec=0.05)
@@ -1153,18 +1338,29 @@ class WakeWordListener:
 
                 try:
                     chunk = audio.read_chunk(self._chunk_samples, timeout_sec=0.5)
+                    read_errors = 0
                 except Exception as exc:
+                    read_errors += 1
                     self._notify_error(f"[WARN] 마이크 입력 읽기 실패: {exc}")
+                    if read_errors >= 3:
+                        return "read_error", f"마이크 입력 읽기 실패: {exc}"
                     time.sleep(0.2)
                     continue
                 if chunk is None:
-                    break  # 오디오 스트림 종료(장치 분리/테스트)
+                    return "stream_end", "오디오 스트림 종료(장치 분리 또는 테스트)"  # 테스트/스트림 종료
                 if self._stop_event.is_set():
-                    break
+                    return "stopped", ""
                 if self._pause_event.is_set():
                     continue
                 if not chunk:
+                    # v1.4.0: 마이크 스트림이 빈 청크만 계속 주면(멈춤) 워치독이 재시작한다.
+                    stall_sec = float(getattr(self.cfg, "watchdog_stall_sec", 20.0) or 0.0)
+                    if stall_sec > 0.0 and (self._clock() - last_data_at) >= stall_sec:
+                        msg = f"[WARN] 마이크 입력이 {stall_sec:.0f}초 동안 비어 있어 리스너를 재시작합니다"
+                        self._notify_error(msg)
+                        return "stall", msg
                     continue
+                last_data_at = self._clock()
                 if self._reset_event.is_set():
                     self._segmenter.reset()
                     self._reset_event.clear()
@@ -1173,6 +1369,7 @@ class WakeWordListener:
                 if not samples:
                     continue
                 self.last_level_percent = compute_level_percent(samples)
+                self._log_event("level", self.last_level_percent)
                 now = self._clock()
                 if now < self._cooldown_until:
                     continue
@@ -1180,9 +1377,12 @@ class WakeWordListener:
                     if self._stop_event.is_set() or self._pause_event.is_set():
                         break
                     self._process_segment(segment)
+            return "stopped", ""
         except Exception as exc:  # pragma: no cover - 방어적
             logger.exception("[호출어] 리스너 예외")
-            self._notify_error(f"[WARN] 호출어 리스너 오류: {exc}")
+            msg = f"[WARN] 호출어 리스너 오류: {exc}"
+            self._notify_error(msg)
+            return "unexpected", msg
         finally:
             if audio is not None:
                 try:
@@ -1191,7 +1391,6 @@ class WakeWordListener:
                     pass
             self._audio = None
             self.last_level_percent = 0
-            self._stop_event.set()
 
     def _note_chunk_level(self, chunk: bytes | None) -> None:
         if not chunk:
@@ -1217,13 +1416,47 @@ class WakeWordListener:
         except Exception as exc:
             self._last_error = f"[WARN] 음성 인식 실패: {exc}"
             logger.warning("[호출어] %s", exc)
+            self._log_event("error", exc, context="stt")
             return
         self.last_transcript = text
         self.last_heard_at = self._clock()
         self._record_recent_transcript(text)
         if not text or self._pause_event.is_set():
+            self._log_event("transcript", text, wake_phrase=None)
             return
         phrase = find_wake_phrase(text, self.cfg.phrases)
+        voice_note = ""
+        if phrase is not None and self.voice_verifier is not None:
+            # v1.4.0 Voice ID: 호출어가 들렸을 때만 화자를 검증한다(연속 대화 문장은 그대로 통과).
+            self.voice_id_checks += 1
+            accepted = True
+            reason = ""
+            detail = ""
+            score = None
+            threshold = None
+            try:
+                verdict = self.voice_verifier(samples, self._sample_rate)
+                if isinstance(verdict, tuple):
+                    accepted = bool(verdict[0]) if verdict else True
+                    detail = str(verdict[1]) if len(verdict) > 1 else ""
+                else:
+                    accepted = bool(getattr(verdict, "accepted", True))
+                    reason = str(getattr(verdict, "reason", "") or "")
+                    detail = str(getattr(verdict, "detail", "") or "")
+                    score = getattr(verdict, "score", None)
+                    threshold = getattr(verdict, "threshold", None)
+            except Exception as exc:  # noqa: BLE001 - 검증 오류는 통과 쪽이 안전(무응답 방지)
+                accepted = True
+                reason = "error"
+                detail = f"Voice ID 검증 오류로 통과했어요: {exc}"
+            self.voice_id_last = detail
+            self._log_event("voice_id", accepted, reason=reason, score=score, threshold=threshold)
+            if not accepted:
+                self.voice_id_rejects += 1
+                self._log_event("transcript", text, wake_phrase=None, voice_id=f"rejected:{reason or 'mismatch'}")
+                return
+            voice_note = f"accepted:{reason or 'matched'}"
+        self._log_event("transcript", text, wake_phrase=phrase, voice_id=voice_note)
         if phrase is not None:
             self.phrase_hits += 1
             self._cooldown_until = self._clock() + max(0.0, self.cfg.cooldown_sec)
