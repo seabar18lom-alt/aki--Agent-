@@ -104,7 +104,7 @@ class _FakePlaybackProc:
 
 class TestV050VersionAndDefaults(unittest.TestCase):
     def test_version_and_example_defaults_match_v050_contract(self):
-        self.assertEqual(aki_agent.__version__, "1.5.0")
+        self.assertEqual(aki_agent.__version__, "1.6.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
         self.assertEqual(cfg.version, aki_agent.__version__)
         self.assertTrue(cfg.updater["enabled"])

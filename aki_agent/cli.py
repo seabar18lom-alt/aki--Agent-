@@ -38,7 +38,23 @@ def build_components(cfg: AgentConfig):
     approvals = ApprovalQueue(cfg.pending_actions_file)
     # v0.8.0: 채팅에서 PC 조작(Skydive) 요청이 오면 LLM을 거치지 않고 skydive.py로 연결한다.
     skydive_handler = build_skydive_handler(cfg.raw, base_dir=cfg.base_dir, approvals=approvals)
-    brain = Brain(cfg.brain, cfg.persona, memory, cost_tracker, skydive_handler=skydive_handler)
+    # v1.6.0: LLM tool-call 루프용 기본 도구(time.now·system.stats·ollama·list_directory)
+    tool_registry = None
+    try:
+        from aki_agent.tool_loop import build_assistant_tool_registry
+
+        tool_registry = build_assistant_tool_registry(cfg, base_dir=cfg.base_dir)
+    except Exception:  # noqa: BLE001 - 도구 생성 실패가 CLI 대화를 막지 않는다
+        tool_registry = None
+    brain = Brain(
+        cfg.brain,
+        cfg.persona,
+        memory,
+        cost_tracker,
+        skydive_handler=skydive_handler,
+        tool_registry=tool_registry,
+        approval_queue=approvals,
+    )
     voice = VoiceEngine(cfg.voice, cfg.audio_output_dir, base_dir=cfg.base_dir)
     video = VideoWorker(cfg.video, cfg.video_repo_path)
     ledger = UploadLedger(cfg.ledger_file)

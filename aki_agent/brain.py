@@ -1,17 +1,16 @@
 """두뇌 모듈: 로컬 Ollama LLM 기본 호출 + 선택적 API 에스컬레이션/폴백(일일 비용 상한) + 로컬 메모리.
 
-v0.3 하이브리드 라우팅:
-- 평소 잡담·짧은 요청 -> 로컬 Ollama(qwen2.5:7b 기본, 무료)
-- 긴 기획·분석·복잡한 판단(설정 가능한 조건) + 외부 API 키 존재 + 일일 비용 상한 이내
-  -> 외부 API(예: Gemini OpenAI 호환 무료 API, GEMINI_API_KEY)로 에스컬레이션
-- 키가 없거나, 상한 초과이거나, 호출 실패 시 -> 로컬 Ollama로 매끄럽게 유지/폴백
-- 민감 정보 패턴(API 키·토큰·비밀번호·주민번호/카드번호 모양)이 대화에 있으면
-  외부 API로 절대 보내지 않고 로컬 Ollama로 강제 유지한다.
-
 v1.3.0 즉답 라우터 연계:
 - `brain.instant_router` 설정이 있으면(예시 설정 기본 ON) Skydive PC 제어 다음, LLM 앞에서
   짧은 시각·날짜·시스템 상태·현재 Ollama 모델 질문을 LLM 호출 없이 즉답한다(provider="instant").
 - 매칭되지 않거나 즉답 라우터에 오류가 나면 기존 LLM 흐름으로 그대로 폴백한다.
+
+v1.6.0 tool-call 루프 + 간결 모드:
+- `Brain.chat`은 즉답 라우터 다음, 일반 LLM 앞에서 `brain.tool_loop`이 켜져 있고 도구 레지스트리가 있으면
+  `tool_loop.run_tool_loop()`로 LLM이 스스로 도구를 부르게 한다. tool-call 미지원·오류·타임아웃이면
+  조용히 기존 일반 채팅 흐름으로 폴백한다.
+- `brain.concise_mode=true`이면 시스템 프롬프트에 "핵심 결론 → 다음 행동 한 줄부터 짧게, 불필요한 서론·
+  장황한 설명 생략" 규칙을 추가한다(기본 false).
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -35,6 +34,11 @@ DEFAULT_RESPONSE_STYLE = (
     "과한 애교나 이모지·물결 남발은 피하고, 답은 짧고 다정하게 하며 "
     "다음 행동이 필요하면 한두 문장으로 분명히 짚어 줍니다."
 )
+DEFAULT_CONCISE_MODE_RULE = (
+    "간결 모드(concise_mode): 핵심 결론 → 다음 행동 한 줄부터 짧고 분명하게 말하고, "
+    "불필요한 서론·반복·장황한 설명은 생략하세요."
+)
+
 DEFAULT_COMPLEX_KEYWORDS = (
     "기획",
     "분석",
@@ -95,6 +99,10 @@ class BrainReply:
     used_fallback: bool = False
     escalated: bool = False
     routing_reason: str = ""
+    # v1.6.0: tool-call 루프가 승인 대기로 멈췄을 때
+    approval_required: bool = False
+    approval_id: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 def contains_sensitive_data(text: str) -> bool:
@@ -233,12 +241,18 @@ def format_current_datetime_ko(now: datetime | None = None) -> str:
     )
 
 
-def build_system_prompt(persona: dict[str, Any], now: datetime | None = None) -> str:
+def build_system_prompt(
+    persona: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    concise_mode: bool = False,
+) -> str:
     """aki-character-bible.md [확정] 사실 + 안전 가드를 반영해 시스템 프롬프트를 구성한다.
 
     말투는 딱딱한 '헤드리스 작업 에이전트' 문구 대신 자연스럽고 차분·친근한 아키 대화체를 사용한다.
     v0.7.2: 매 호출 시 현재 날짜·요일·시각·시간대를 동적으로 주입하고 한국어 응답을 고정한다.
     (고정 문자열을 캐시하지 않고 매 요청 프롬프트에 새로 계산해 넣는다.)
+    v1.6.0: `concise_mode=True`이면 핵심 결론·다음 행동부터 짧게 답하는 간결 모드 규칙을 덧붙인다.
     """
     current_time_text = format_current_datetime_ko(now)
     identity = persona.get("identity", {}) if isinstance(persona, dict) else {}
@@ -260,6 +274,10 @@ def build_system_prompt(persona: dict[str, Any], now: datetime | None = None) ->
         "역할: 유튜브 노래 영상 렌더링 보조, 승인 기반 업로드·댓글 관리, 음성 대화와 작업 알림, "
         "허용된 로컬 폴더(workspace 등)의 파일 목록·읽기·검색·정리.",
         f"말투와 응답 원칙: {style}",
+    ]
+    if concise_mode:
+        lines.append(DEFAULT_CONCISE_MODE_RULE)
+    lines += [
         "안전 가드:",
         "- 유튜브 업로드·댓글 답글·파일 덮어쓰기·삭제 같은 외부 변경은 반드시 사용자의 승인 게이트를 거칩니다. 승인 없이 실행했다고 말하거나 실행을 약속하지 마세요.",
         "- 실제로 확인하지 않은 작업 결과를 지어내지 말고, 모르는 것은 모른다고 솔직히 말하세요.",
@@ -292,6 +310,9 @@ class Brain:
         now_provider: Callable[[], datetime] | None = None,
         skydive_handler: Callable[[str], Any] | None = None,
         instant_router: Any | None = None,
+        tool_registry: Any | None = None,
+        approval_queue: Any | None = None,
+        tool_loop_client: Any | None = None,
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
@@ -301,6 +322,12 @@ class Brain:
         self._now_provider = now_provider
         # v0.8.0: PC 조작(Skydive) 요청이면 LLM을 거치지 않고 skydive.SkydiveBridge.handle_text로 넘긴다.
         self._skydive_handler = skydive_handler
+        # v1.6.0: 간결 답변 모드(기본 false)
+        self._concise_mode = bool(self.cfg.get("concise_mode", False)) if isinstance(self.cfg, dict) else False
+        # v1.6.0: LLM tool-call 루프용 도구 레지스트리·승인 큐·클라이언트(테스트 주입 가능)
+        self._tool_registry = tool_registry
+        self._approval_queue = approval_queue
+        self._tool_loop_client = tool_loop_client
         # v1.3.0: 즉답 라우터(설정 `brain.instant_router`가 있을 때만 켜짐 — 직접 생성한 Brain 테스트는 영향 없음)
         self._instant_router = instant_router
         if self._instant_router is None:
@@ -323,7 +350,12 @@ class Brain:
     # --- 프롬프트 구성 -------------------------------------------------
     def _build_messages(self, user_text: str) -> list[dict[str, str]]:
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": build_system_prompt(self.persona, now=self._current_datetime())}
+            {
+                "role": "system",
+                "content": build_system_prompt(
+                    self.persona, now=self._current_datetime(), concise_mode=self._concise_mode
+                ),
+            }
         ]
         summary = self.memory.load_summary()
         if summary:
@@ -645,6 +677,95 @@ class Brain:
             routing_reason=f"instant:{intent}",
         )
 
+    # --- v1.6.0 LLM tool-call 루프 --------------------------------------
+    def _tool_loop_cfg(self) -> dict[str, Any]:
+        tl = self.cfg.get("tool_loop") if isinstance(self.cfg, dict) else None
+        return dict(tl) if isinstance(tl, dict) else {}
+
+    def _tool_loop_enabled(self) -> bool:
+        return bool(self._tool_loop_cfg().get("enabled", True))
+
+    def _max_tool_rounds(self) -> int:
+        from aki_agent.tool_loop import clamp_max_tool_rounds
+
+        return clamp_max_tool_rounds(self._tool_loop_cfg().get("max_tool_rounds", 4))
+
+    def _build_tool_loop_client(self) -> Any | None:
+        """테스트 주입 클라이언트가 있으면 그것을, 없으면 설정 provider(Ollama 기본/외부 API)로 만든다."""
+        if self._tool_loop_client is not None:
+            return self._tool_loop_client
+        provider = str(self._tool_loop_cfg().get("provider", "ollama") or "ollama").strip().lower()
+        if provider in ("fallback_api", "api", "gemini", "openai"):
+            fb = self._fallback_cfg()
+            if not bool(fb.get("enabled", False)):
+                return None
+            can, why = self._api_precheck(fb)
+            if not can:
+                logger.info("[도구 루프] 외부 API 사용 불가(%s) → 일반 채팅 흐름으로", why)
+                return None
+            from aki_agent.tool_loop import OpenAICompatibleToolClient
+
+            return OpenAICompatibleToolClient(
+                fb,
+                http_post=self._http_post,
+                cost_check=self.cost_tracker.can_spend,
+                cost_record=self.cost_tracker.record,
+            )
+        from aki_agent.tool_loop import OllamaToolClient
+
+        return OllamaToolClient(self.cfg, http_post=self._http_post)
+
+    def _try_tool_loop(self, messages: list[dict[str, Any]]) -> BrainReply | None:
+        """v1.6.0: LLM이 스스로 도구를 호출하는 멀티턴 루프. 미지원·오류·타임아웃은 None(→ 일반 채팅 폴백)."""
+        if not self._tool_loop_enabled():
+            return None
+        registry = self._tool_registry
+        if registry is None:
+            return None
+        try:
+            if not registry.names(include_disabled=False):
+                return None
+        except Exception:  # noqa: BLE001 - 레지스트리 문제는 대화를 막지 않는다
+            return None
+        client = self._build_tool_loop_client()
+        if client is None:
+            return None
+        from aki_agent.tool_loop import ToolLoopError, ToolLoopUnsupported, run_tool_loop
+
+        try:
+            outcome = run_tool_loop(
+                messages,
+                registry,
+                client,
+                approval_queue=self._approval_queue,
+                max_rounds=self._max_tool_rounds(),
+            )
+        except ToolLoopUnsupported as exc:
+            logger.info("[도구 루프] tool-call 미지원 → 일반 채팅으로 폴백: %s", exc)
+            return None
+        except ToolLoopError as exc:
+            logger.warning("[도구 루프] 호출 오류 → 일반 채팅으로 폴백: %s", exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - 도구 루프 오류로 대화가 죽지 않는다
+            logger.warning("[도구 루프] 예기치 않은 오류 → 일반 채팅으로 폴백: %s", exc)
+            return None
+        text = str(outcome.text or "").strip()
+        if outcome.status == "no_tools" or not text:
+            return None
+        model = str(getattr(client, "model_name", "") or outcome.model or "")
+        return BrainReply(
+            text=text,
+            provider="tool_loop",
+            model=model or outcome.provider,
+            estimated_cost_usd=float(outcome.estimated_cost_usd or 0.0),
+            used_fallback=False,
+            escalated=False,
+            routing_reason=f"tool_loop:{outcome.status}",
+            approval_required=bool(outcome.approval_required),
+            approval_id=str(outcome.approval_id or ""),
+            tool_calls=list(outcome.tool_calls or []),
+        )
+
     def chat(self, user_text: str) -> BrainReply:
         sky = self._try_skydive(user_text)
         if sky is not None:
@@ -653,6 +774,12 @@ class Brain:
         if instant is not None:
             return instant
         messages = self._build_messages(user_text)
+        tool_reply = self._try_tool_loop(messages)
+        if tool_reply is not None:
+            self.memory.append("user", user_text)
+            self.memory.append("assistant", tool_reply.text)
+            self.memory.maybe_summarize()
+            return tool_reply
         fb = self._fallback_cfg()
         fb_enabled = bool(fb.get("enabled", False))
         sensitive = self._messages_contain_sensitive(messages)

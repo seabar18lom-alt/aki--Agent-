@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -17,6 +17,13 @@
     "ollama_host": "http://127.0.0.1:11434",
     "ollama_model": "qwen2.5:7b",
     "ollama_timeout_sec": 60,
+    "concise_mode": false,
+    "tool_loop": {
+      "enabled": true,
+      "max_tool_rounds": 4,
+      "provider": "ollama",
+      "note": "v1.6.0: LLM이 ToolRegistry.tool_schemas() 도구를 스스로 호출하는 멀티턴 tool-call 루프. 최대 max_tool_rounds(기본 4, 1~8) 라운드, 승인 필요 도구는 자동 실행하지 않고 즉시 승인 안내로 멈춥니다. tool-call 미지원·오류·타임아웃이면 기존 일반 채팅으로 안전 폴백합니다. provider는 ollama(기본) 또는 fallback_api."
+    },
     "instant_router": {
       "enabled": true,
       "system_stats_cache_ttl_sec": 2.0,

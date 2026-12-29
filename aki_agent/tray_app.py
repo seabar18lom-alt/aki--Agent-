@@ -1,5 +1,8 @@
-"""aki-agent v1.5.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
+"""aki-agent v1.6.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
+v1.6.0: `_default_brain`이 도구 레지스트리(tool-call 루프·`pilot.execute`→기존 `PilotEngine`·`list_directory`)를
+연결하고, 설정 창 `하이브리드 LLM` 탭에 간결 답변 모드(`brain.concise_mode`) 체크박스를 추가했습니다.
+보이스 전용 규칙 유지.
 v1.5.0: Pilot 1(스카이다이브 기반 안전 화면 제어) 상태 표시·`긴급 정지`(트레이 메뉴/HUD)·
 원격 우체통 `pilot.status`(읽기 전용) 연동. 보이스 전용 규칙 유지.
 v1.4.0: 호출어 안정성(워치독 자동 재시작 + logs/wake_word.log 회전 로그 + 원격 wake.status),
@@ -23,6 +26,7 @@ v1.2.0: 텍스트 대화창(`chat_dlg`)·트레이 `대화 창 열기` 메뉴·�
 from __future__ import annotations
 
 import json
+import logging
 import math
 import subprocess
 import sys
@@ -114,6 +118,8 @@ from aki_agent.wake_word import (
     wake_config_from_agent,
 )
 
+logger = logging.getLogger("aki_agent.tray_app")
+
 
 def effective_app_version(cfg_version: str | None = None, package_version: str = PACKAGE_VERSION) -> str:
     """패키지 코드 버전과 설정 파일 버전 중 더 높은 값을 반환한다(업데이트 후 루프 방지)."""
@@ -158,6 +164,8 @@ class TraySettings:
     # v1.4.0 Voice ID(내 목소리 본인인증): None이면 기존 config/agent.json 값을 그대로 보존한다.
     voice_id_enabled: bool | None = None
     voice_id_threshold: float | None = None
+    # v1.6.0: 간결 답변 모드(핵심 결론·다음 행동부터 짧게). None이면 기존 config/agent.json 값을 보존한다.
+    concise_mode: bool | None = None
     # 하이브리드 LLM 설정: None이면 기존 config/agent.json 값을 그대로 보존한다.
     ollama_host: str | None = None
     ollama_model: str | None = None
@@ -261,6 +269,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
         ollama_host=str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434"),
         ollama_model=str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b"),
         hybrid_enabled=bool(hybrid.get("enabled", True)),
+        concise_mode=bool(brain.get("concise_mode", False)),
         fallback_api_enabled=bool(fb.get("enabled", True)),
         fallback_api_base_url=str(
             fb.get("base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
@@ -324,6 +333,7 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
             settings.ollama_host,
             settings.ollama_model,
             settings.hybrid_enabled,
+            settings.concise_mode,
             settings.fallback_api_enabled,
             settings.fallback_api_base_url,
             settings.fallback_api_model,
@@ -339,6 +349,8 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
             hybrid = brain.setdefault("hybrid", {})
             if isinstance(hybrid, dict):
                 hybrid["enabled"] = bool(settings.hybrid_enabled)
+        if settings.concise_mode is not None:
+            brain["concise_mode"] = bool(settings.concise_mode)
         if any(
             val is not None
             for val in (
@@ -619,8 +631,8 @@ class TrayController:
             return self._explicit_app_version
         return effective_app_version(self.cfg.version)
 
-    @staticmethod
-    def _default_brain(cfg: AgentConfig) -> Brain:
+    def _default_brain(self, cfg: AgentConfig) -> Brain:
+        """v1.6.0: 도구 레지스트리(tool-call 루프·pilot.execute·list_directory)까지 연결한 기본 두뇌."""
         memory = LocalMemory(
             memory_dir=cfg.memory_dir,
             max_history=int(cfg.brain.get("max_history_messages", 20)),
@@ -628,12 +640,49 @@ class TrayController:
         )
         fb_limit = float(cfg.brain.get("fallback_api", {}).get("daily_cost_limit_usd", 0.5))
         tracker = DailyCostTracker(cfg.api_usage_file, fb_limit)
+        approvals = ApprovalQueue(cfg.pending_actions_file)
         skydive_handler = build_skydive_handler(
             cfg.raw,
             base_dir=cfg.base_dir,
-            approvals=ApprovalQueue(cfg.pending_actions_file),
+            approvals=approvals,
         )
-        return Brain(cfg.brain, cfg.persona, memory, tracker, skydive_handler=skydive_handler)
+        tool_registry = None
+        try:
+            from aki_agent.tool_loop import build_assistant_tool_registry
+
+            tool_registry = build_assistant_tool_registry(
+                cfg,
+                base_dir=cfg.base_dir,
+                pilot_engine=getattr(self, "pilot_engine", None),
+                stats_provider=self._stats_provider,
+                ollama_lister=self._tool_ollama_lister,
+                switch_model=self._tool_switch_model,
+            )
+        except Exception as exc:  # noqa: BLE001 - 레지스트리 생성 실패가 대화를 막지 않는다
+            logger.warning("[도구] 기본 레지스트리 생성 실패 → 일반 채팅만 사용: %s", exc)
+            tool_registry = None
+        return Brain(
+            cfg.brain,
+            cfg.persona,
+            memory,
+            tracker,
+            skydive_handler=skydive_handler,
+            tool_registry=tool_registry,
+            approval_queue=approvals,
+        )
+
+    def _tool_ollama_lister(self) -> dict[str, Any]:
+        """v1.6.0: tool-call용 Ollama 모델 목록(JSON 직렬화 가능한 dict)."""
+        models, status = self.list_ollama_models()
+        return {
+            "models": [m.to_dict() for m in models],
+            "status": status,
+        }
+
+    def _tool_switch_model(self, model_name: Any) -> dict[str, Any]:
+        """v1.6.0: tool-call용 Ollama 모델 전환 결과."""
+        ok, msg = self.switch_ollama_model(str(model_name or ""))
+        return {"ok": bool(ok), "message": msg}
 
     def _default_voice(self, cfg: AgentConfig) -> VoiceEngine:
         return VoiceEngine(
@@ -2162,6 +2211,12 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         cb_hybrid = QCheckBox("복합 요청 시 외부 API 자동 에스컬레이션 (hybrid.enabled)")
         cb_hybrid.setChecked(True if st.hybrid_enabled is None else bool(st.hybrid_enabled))
+        # v1.6.0: 간결 답변 모드(울트론 ADHD 모드 UX 참고 — 핵심 결론·다음 행동부터 짧게)
+        cb_concise = QCheckBox("간결 답변 모드 — 핵심 결론·다음 행동부터 짧게 (brain.concise_mode)")
+        cb_concise.setChecked(bool(st.concise_mode))
+        cb_concise.setToolTip(
+            "켜면 시스템 프롬프트에 '핵심 결론 → 다음 행동 한 줄부터 짧게, 불필요한 서론·장황한 설명 생략' 규칙을 추가합니다."
+        )
         cb_fb_en = QCheckBox("외부 API 폴백/에스컬레이션 사용 (fallback_api.enabled)")
         cb_fb_en.setChecked(True if st.fallback_api_enabled is None else bool(st.fallback_api_enabled))
         ed_fb_url = QLineEdit(
@@ -2180,6 +2235,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         llm_form.addRow("설치된 모델 (원클릭)", row_ollama_pick)
         llm_form.addRow(lbl_ollama_warn)
         llm_form.addRow(cb_hybrid)
+        llm_form.addRow(cb_concise)
         llm_form.addRow(cb_fb_en)
         llm_form.addRow("Gemini/외부 API URL", ed_fb_url)
         llm_form.addRow("Gemini/외부 API 모델", ed_fb_model)
@@ -2531,6 +2587,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 ollama_host=ed_ollama_host.text().strip() or "http://127.0.0.1:11434",
                 ollama_model=ed_ollama_model.text().strip() or "qwen2.5:7b",
                 hybrid_enabled=cb_hybrid.isChecked(),
+                concise_mode=cb_concise.isChecked(),
                 fallback_api_enabled=cb_fb_en.isChecked(),
                 fallback_api_base_url=(
                     ed_fb_url.text().strip() or "https://generativelanguage.googleapis.com/v1beta/openai"

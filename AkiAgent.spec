@@ -55,6 +55,7 @@ hiddenimports = [
     "aki_agent.hud_window",
     "aki_agent.pilot_loop",
     "aki_agent.pilot_adapters",
+    "aki_agent.tool_loop",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

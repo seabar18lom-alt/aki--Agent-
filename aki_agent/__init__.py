@@ -1,4 +1,25 @@
-"""aki-agent v1.5.0 — Pilot 1: Skydive 기반 안전 화면 제어 엔진 + 트레이/HUD 상태·긴급 정지 + 원격 pilot.status.
+"""aki-agent v1.6.0 — LLM tool-call 루프 + Pilot 자연어 연결 + 간결 답변 모드.
+
+v1.6.0:
+1) LLM tool-call 루프 — `aki_agent/tool_loop.py`, `brain.py`:
+   - `Brain.chat`이 `ToolRegistry.tool_schemas()`를 Ollama `/api/chat`의 `tools` 파라미터(또는 Gemini/OpenAI 호환
+     `tools`, 테스트용 모의 클라이언트)로 넘겨 LLM이 스스로 도구를 호출하고, 결과를 다시 LLM에 먹여 최종
+     한국어 답변을 받는다. 즉답 라우터(시각·RAM·모델 등)는 계속 먼저 0.1초 즉답한다.
+   - 안전 가드: 최대 tool-call 라운드 `max_tool_rounds`(기본 4, 1~8 클램프) 상한에서 안전 종료, `ToolRegistry.invoke()`의
+     `approval_required=True`(고위험·제한 패턴 도구)는 자동 실행하지 않고 즉시 루프를 멈춰 `ApprovalQueue`의 승인 번호와
+     한국어 승인 안내를 반환, tool-call 미지원·API 오류·타임아웃은 크래시 없이 기존 일반 채팅으로 폴백.
+   - 읽기 전용 기본 도구 `list_directory` 추가(`SafeDirectoryLister`): `file_access.allowed_roots` 안에서만 목록 조회,
+     `..` 탈출·심볼릭 링크 탈출·민감 파일/폴더 이름(`.env`, `token.json`, `*.key`, `*secret*`, `.git`, `.ssh` 등) 차단/숨김.
+     기존 `time.now`·`system.stats`·`ollama.list_models`·`ollama.switch_model` 재사용.
+2) 음성/Brain → `PilotEngine` 자연어 연결 — `pilot.execute` 도구(`register_pilot_tool`):
+   - LLM이 `pilot.execute(commands=[...])`를 호출하면 `PilotEngine.run()`만 경유한다. v1.5.0의 모든 안전 가드
+     (최대 8스텝, 유휴 5분, `Esc`×2·40px 긴급 정지, 비밀번호 필드 차단, 위험 버튼/키/Enter 승인 게이트)를 우회하지 않으며
+     LLM이 `max_steps`를 설정값보다 높일 수 없다.
+   - 실행 중 `AppearanceBridge`가 `working → idle`로 전이하고, `approval_required`·`stopped(reason)` 결과는 자연스러운
+     한국어 한두 문장으로 돌려준다. `TrayController._default_brain`이 기존 `pilot_engine`과 연결한다.
+3) 간결 답변 모드 — `brain.concise_mode`(기본 false) + 설정 창 `하이브리드 LLM` 탭 체크박스:
+   - 켜면 시스템 프롬프트에 "핵심 결론 → 다음 행동 한 줄부터 짧게, 불필요한 서론·장황한 설명 생략" 규칙을 추가한다.
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 금지.
 
 v1.5.0:
 1) Pilot 1 안전 화면 제어 엔진 — `aki_agent/pilot_loop.py`, `aki_agent/pilot_adapters.py`:
@@ -48,4 +69,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"

@@ -1,0 +1,887 @@
+"""aki-agent v1.6.0 — LLM tool-call 루프 + Pilot 자연어 연결 + 간결 모드 보조.
+
+무엇
+- `ToolRegistry.tool_schemas()`를 LLM(Ollama `/api/chat`의 `tools` 파라미터, 또는 Gemini/OpenAI 호환
+  `tools`, 테스트용 모의 클라이언트)에 넘겨 **LLM이 스스로 도구를 호출**하게 하고, 그 결과를 다시 LLM에
+  먹여 최종 한국어 답변을 받는 멀티턴 루프다.
+- `pilot.execute` 도구를 등록해 "화면에서 저장 버튼 눌러줘" 같은 자연어 요청을 기존 `PilotEngine.run()`으로
+  연결한다. `PilotEngine`의 안전 가드(최대 스텝 8, 유휴 5분, Esc 두 번·마우스 40px 긴급 정지, 비밀번호 필드
+  차단, 위험 버튼/키/Enter 승인 게이트, AppearanceBridge working→idle)는 한 겹도 우회하지 않는다.
+
+안전 가드
+1. 최대 tool-call 라운드 상한 `max_tool_rounds`(기본 4, 1~8로 클램프) — 상한에 닿으면 더 LLM을 부르지 않고
+   안전하게 멈춘다.
+2. `ToolRegistry.invoke()`가 `approval_required=True`를 돌려주면(고위험·제한 패턴 도구) 자동 실행하지 않고
+   즉시 루프를 멈춘 뒤 `ApprovalQueue`에 쌓인 승인 요청 번호와 함께 한국어 승인 안내를 반환한다.
+3. `pilot.execute` 결과가 `approval_required`·`stopped`·`blocked`·`failed`면(위험 동작 승인 대기, 긴급 정지,
+   민감 필드 차단 등) LLM에 다시 먹이지 않고 바로 한국어 한두 문장으로 안내한다(환각으로 성공을 말하지 않음).
+4. 모델/API가 tool-call을 지원하지 않거나 오류·타임아웃이 나면 `ToolLoopUnsupported`/`ToolLoopClientError`를
+   던지고 `Brain.chat`이 기존 일반 채팅 응답으로 안전 폴백한다.
+
+오픈울트론 원본 코드는 복사하지 않은 자체 클린 구현이다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+import requests
+
+from aki_agent.tool_registry import (
+    RISK_LOCAL_WRITE,
+    ToolRegistry,
+    build_default_tool_registry_from_config,
+)
+
+logger = logging.getLogger("aki_agent.tool_loop")
+
+DEFAULT_MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS_LIMIT = 8
+DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
+PILOT_TOOL_NAME = "pilot.execute"
+PILOT_RESULT_KEY = "pilot_result"
+
+_MAX_TOOL_CONTENT_CHARS = 4000
+
+
+class ToolLoopError(RuntimeError):
+    """tool-call 루프 공통 오류(호출 쪽에서 일반 채팅으로 폴백한다)."""
+
+
+class ToolLoopUnsupported(ToolLoopError):
+    """현재 모델/API가 tool-call을 지원하지 않을 때."""
+
+
+class ToolLoopClientError(ToolLoopError):
+    """API 오류·타임아웃·응답 형식 오류."""
+
+
+def clamp_max_tool_rounds(value: Any, default: int = DEFAULT_MAX_TOOL_ROUNDS) -> int:
+    """`max_tool_rounds`를 1..MAX_TOOL_ROUNDS_LIMIT 정수로 안전 클램프한다."""
+    if value is None or isinstance(value, bool):
+        return int(default)
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return max(1, min(MAX_TOOL_ROUNDS_LIMIT, num))
+
+
+@dataclass(slots=True)
+class ToolCallRequest:
+    """LLM이 요청한 도구 호출 하나."""
+
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    call_id: str = ""
+
+
+@dataclass(slots=True)
+class ToolTurn:
+    """LLM 응답 1턴(최종 텍스트 또는 tool_calls)."""
+
+    text: str = ""
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    raw_assistant: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class ToolLoopOutcome:
+    """tool-call 루프 결과."""
+
+    text: str
+    status: str  # final | approval_required | pilot_stopped | max_rounds | no_tools
+    stopped_reason: str = ""
+    rounds: int = 0
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    approval_required: bool = False
+    approval_id: str = ""
+    provider: str = "tool_loop"
+    model: str = ""
+    estimated_cost_usd: float = 0.0
+    used_fallback: bool = False
+
+
+# ---------------------------------------------------------------------------
+# 클라이언트 (Ollama / OpenAI 호환 Gemini / 모의 주입)
+# ---------------------------------------------------------------------------
+
+
+def _parse_arguments(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return {}
+        return dict(parsed) if isinstance(parsed, Mapping) else {}
+    return {}
+
+
+class OllamaToolClient:
+    """Ollama `/api/chat`에 `tools`를 실어 호출하는 기본 tool-call 클라이언트."""
+
+    provider = "ollama_tool_call"
+
+    def __init__(
+        self,
+        cfg: Mapping[str, Any] | None = None,
+        *,
+        http_post: Callable[..., Any] | None = None,
+    ) -> None:
+        data = cfg if isinstance(cfg, Mapping) else {}
+        self.host = str(data.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434").rstrip("/")
+        self.model_name = str(data.get("ollama_model", DEFAULT_OLLAMA_MODEL) or DEFAULT_OLLAMA_MODEL)
+        try:
+            self.timeout_sec = int(data.get("ollama_timeout_sec", 60) or 60)
+        except (TypeError, ValueError):
+            self.timeout_sec = 60
+        self._http_post = http_post or requests.post
+
+    @staticmethod
+    def _is_tool_unsupported_response(exc: Exception) -> bool:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+        if status not in (400, 404, 422):
+            return False
+        body = ""
+        try:
+            body = str(getattr(resp, "text", "") or "").lower()
+        except Exception:  # noqa: BLE001
+            body = ""
+        if not body:
+            return False
+        keywords = ("does not support tools", "doesn't support tools", "support tools", "tool calling", "tool_calls", "invalid tool")
+        return any(k in body for k in keywords)
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolTurn:
+        payload = {"model": self.model_name, "messages": messages, "tools": tools, "stream": False}
+        try:
+            resp = self._http_post(f"{self.host}/api/chat", json=payload, timeout=self.timeout_sec)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 - 호출 쪽에서 폴백 판단
+            if isinstance(exc, (requests.exceptions.HTTPError,)) or hasattr(getattr(exc, "response", None), "status_code"):
+                if self._is_tool_unsupported_response(exc):
+                    raise ToolLoopUnsupported("이 모델/API는 tool-call을 지원하지 않아요.") from exc
+            raise ToolLoopClientError(f"Ollama tool-call 호출 실패: {type(exc).__name__}: {exc}") from exc
+        if not isinstance(data, Mapping):
+            raise ToolLoopClientError("Ollama tool-call 응답 형식이 올바르지 않아요.")
+        message = data.get("message")
+        if not isinstance(message, Mapping):
+            raise ToolLoopClientError("Ollama 응답에 message가 없어요.")
+        content = str(message.get("content") or "").strip()
+        raw_calls = message.get("tool_calls") or []
+        calls: list[ToolCallRequest] = []
+        if isinstance(raw_calls, (list, tuple)):
+            for idx, rc in enumerate(raw_calls):
+                if not isinstance(rc, Mapping):
+                    continue
+                fn = rc.get("function") if isinstance(rc.get("function"), Mapping) else {}
+                name = str(fn.get("name") or rc.get("name") or "").strip()
+                if not name:
+                    continue
+                args = _parse_arguments(fn.get("arguments", rc.get("arguments")))
+                calls.append(ToolCallRequest(name=name, arguments=args, call_id=str(rc.get("id") or f"ollama_call_{idx}")))
+        if calls:
+            raw_assistant: dict[str, Any] = {
+                "role": "assistant",
+                "content": content,
+                "tool_calls": [
+                    {"function": {"name": c.name, "arguments": c.arguments}} for c in calls
+                ],
+            }
+        else:
+            raw_assistant = {"role": "assistant", "content": content}
+        return ToolTurn(text=content, tool_calls=calls, raw_assistant=raw_assistant)
+
+    def assistant_message(self, turn: ToolTurn) -> dict[str, Any]:
+        if isinstance(turn.raw_assistant, Mapping):
+            return dict(turn.raw_assistant)
+        return {"role": "assistant", "content": turn.text}
+
+    def tool_message(self, call: ToolCallRequest, content: str) -> dict[str, Any]:
+        return {"role": "tool", "content": content, "tool_name": call.name}
+
+
+def _approx_tokens(text: str) -> int:
+    return max(1, int(len(str(text or "")) / 2.5))
+
+
+class OpenAICompatibleToolClient:
+    """Gemini(OpenAI 호환) 등 외부 API용 tool-call 클라이언트.
+
+    민감 정보 패턴이 메시지에 있으면 외부로 보내지 않고 `ToolLoopClientError`로 중단한다(로컬 폴백).
+    """
+
+    provider = "fallback_api_tool_call"
+
+    def __init__(
+        self,
+        fb_cfg: Mapping[str, Any] | None,
+        *,
+        http_post: Callable[..., Any] | None = None,
+        api_key: str | None = None,
+        cost_check: Callable[[float], bool] | None = None,
+        cost_record: Callable[[float], None] | None = None,
+    ) -> None:
+        data = fb_cfg if isinstance(fb_cfg, Mapping) else {}
+        self.base_url = str(data.get("base_url", "https://api.openai.com/v1") or "https://api.openai.com/v1").rstrip("/")
+        self.model_name = str(data.get("model", "gpt-4o-mini") or "gpt-4o-mini")
+        self.api_key_env = str(data.get("api_key_env", "AKI_FALLBACK_API_KEY") or "AKI_FALLBACK_API_KEY")
+        try:
+            self.timeout_sec = int(data.get("timeout_sec", 45) or 45)
+        except (TypeError, ValueError):
+            self.timeout_sec = 45
+        self.in_rate = float(data.get("estimated_cost_per_1k_input_usd", 0.0003))
+        self.out_rate = float(data.get("estimated_cost_per_1k_output_usd", 0.0025))
+        self._http_post = http_post or requests.post
+        self._api_key = api_key
+        self._cost_check = cost_check
+        self._cost_record = cost_record
+        self.estimated_cost_usd = 0.0
+
+    def _key(self) -> str:
+        if self._api_key is not None:
+            return str(self._api_key).strip()
+        import os
+
+        return os.environ.get(self.api_key_env, "").strip()
+
+    @staticmethod
+    def _is_tool_unsupported_response(exc: Exception) -> bool:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+        if status not in (400, 404, 422):
+            return False
+        try:
+            body = str(getattr(resp, "text", "") or "").lower()
+        except Exception:  # noqa: BLE001
+            body = ""
+        return any(k in body for k in ("tool", "function", "unsupported", "not supported"))
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolTurn:
+        from aki_agent.brain import contains_sensitive_data
+
+        for msg in messages:
+            if msg.get("role") == "system" and not str(msg.get("content") or "").startswith("[저장된 대화 요약]"):
+                continue  # 정적 페르소나 프롬프트(비밀값 없음)는 제외
+            content = str(msg.get("content") or "")
+            if contains_sensitive_data(content):
+                raise ToolLoopClientError("민감 정보 패턴이 감지되어 외부 API tool-call을 보내지 않았어요.")
+        key = self._key()
+        if not key:
+            raise ToolLoopClientError(f"외부 API 키 환경 변수({self.api_key_env})가 설정되어 있지 않아요.")
+        est_in = sum(_approx_tokens(str(m.get("content") or "")) for m in messages)
+        est_cost = (est_in / 1000.0) * self.in_rate + ((len(tools) * 60 + 300) / 1000.0) * self.out_rate
+        if self._cost_check is not None and not self._cost_check(est_cost):
+            raise ToolLoopClientError("일일 외부 API 비용 상한을 초과해 tool-call을 보내지 않았어요.")
+        payload = {
+            "model": self.model_name,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": 0.4,
+        }
+        try:
+            resp = self._http_post(
+                f"{self.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=self.timeout_sec,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_tool_unsupported_response(exc):
+                raise ToolLoopUnsupported("이 외부 API/모델은 tool-call을 지원하지 않아요.") from exc
+            raise ToolLoopClientError(f"외부 API tool-call 호출 실패: {type(exc).__name__}: {exc}") from exc
+        if not isinstance(data, Mapping):
+            raise ToolLoopClientError("외부 API tool-call 응답 형식이 올바르지 않아요.")
+        choices = data.get("choices") or []
+        message = choices[0].get("message") if choices and isinstance(choices[0], Mapping) else None
+        if not isinstance(message, Mapping):
+            raise ToolLoopClientError("외부 API 응답에 message가 없어요.")
+        content = str(message.get("content") or "").strip()
+        raw_calls = message.get("tool_calls") or []
+        calls: list[ToolCallRequest] = []
+        raw_assistant_calls: list[dict[str, Any]] = []
+        if isinstance(raw_calls, (list, tuple)):
+            for idx, rc in enumerate(raw_calls):
+                if not isinstance(rc, Mapping):
+                    continue
+                fn = rc.get("function") if isinstance(rc.get("function"), Mapping) else {}
+                name = str(fn.get("name") or "").strip()
+                if not name:
+                    continue
+                args = _parse_arguments(fn.get("arguments"))
+                call_id = str(rc.get("id") or f"call_{idx}")
+                calls.append(ToolCallRequest(name=name, arguments=args, call_id=call_id))
+                raw_assistant_calls.append(
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+                    }
+                )
+        if calls:
+            raw_assistant: dict[str, Any] = {
+                "role": "assistant",
+                "content": content or "",
+                "tool_calls": raw_assistant_calls,
+            }
+        else:
+            raw_assistant = {"role": "assistant", "content": content}
+        out_tokens = _approx_tokens(content + json.dumps([c.arguments for c in calls], ensure_ascii=False))
+        cost = (est_in / 1000.0) * self.in_rate + (out_tokens / 1000.0) * self.out_rate
+        self.estimated_cost_usd = round(float(self.estimated_cost_usd) + cost, 6)
+        if self._cost_record is not None and not calls:
+            try:
+                self._cost_record(cost)
+            except Exception:  # noqa: BLE001
+                pass
+        return ToolTurn(text=content, tool_calls=calls, raw_assistant=raw_assistant)
+
+    def assistant_message(self, turn: ToolTurn) -> dict[str, Any]:
+        if isinstance(turn.raw_assistant, Mapping):
+            return dict(turn.raw_assistant)
+        return {"role": "assistant", "content": turn.text}
+
+    def tool_message(self, call: ToolCallRequest, content: str) -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": call.call_id, "name": call.name, "content": content}
+
+
+# ---------------------------------------------------------------------------
+# 한국어 안내 문구
+# ---------------------------------------------------------------------------
+
+_PILOT_STOP_MESSAGES_KO: dict[str, str] = {
+    "kill_switch_esc": "긴급 정지(Esc 두 번)가 감지돼서 파일럿을 바로 멈췄어요.",
+    "kill_switch_mouse": "마우스가 40px 넘게 움직인 게 감지돼서 파일럿을 바로 멈췄어요.",
+    "manual_stop": "긴급 정지 요청을 받아 파일럿을 바로 멈췄어요.",
+    "idle_timeout": "5분 동안 활동이 없어서 파일럿을 자동으로 종료했어요.",
+    "max_steps": "최대 스텝 상한에 도달해서 안전하게 멈췄어요.",
+    "abort": "화면 제어 작업을 안전하게 중단했어요.",
+    "sensitive_field": "비밀번호 같은 민감한 입력칸은 조작할 수 없어서 멈췄어요.",
+    "target_ambiguous": "같은 이름의 요소가 여러 개라서 잘못 누르지 않도록 멈췄어요.",
+    "target_not_found": "화면에서 해당 요소를 찾지 못해서 아무것도 누르지 않고 멈췄어요.",
+    "skydive_unavailable": "스카이다이브에 연결할 수 없어서 화면 제어를 시작하지 못했어요.",
+    "disabled": "파일럿이 설정에서 꺼져 있어서 화면 제어를 하지 않았어요.",
+    "already_running": "이미 파일럿이 실행 중이어서 새로 시작하지 않았어요.",
+    "driver_error": "화면을 읽거나 조작하는 중 문제가 생겨 안전하게 멈췄어요.",
+    "invalid_command": "파일럿 명령을 해석하지 못해서 실행하지 않았어요.",
+}
+
+
+def format_tool_approval_ko(result: Any) -> str:
+    """`ToolRegistry.invoke()`의 승인 필요 결과를 한국어 한두 문장으로 안내한다."""
+    tool = str(getattr(result, "tool", "") or "도구")
+    aid = str(getattr(result, "approval_id", "") or "")
+    text = f"'{tool}' 작업은 승인이 필요한 동작이라 자동으로 실행하지 않고 멈췄어요. 승인해 주시면 실행할 수 있어요."
+    if aid:
+        text += f" (승인 번호: {aid})"
+    else:
+        text += " 승인 대기 목록에 요청을 올려 두었어요."
+    return text
+
+
+def format_max_rounds_ko(max_rounds: int) -> str:
+    return (
+        f"도구 호출이 최대 {max_rounds}라운드 상한에 도달해서 여기서 안전하게 멈췄어요. "
+        "필요한 내용을 한 번 더 말씀해 주시면 이어서 확인할게요."
+    )
+
+
+def format_pilot_result_ko(payload: Mapping[str, Any] | None) -> str:
+    """`pilot.execute` 결과 dict를 사용자에게 자연스러운 한국어 한두 문장으로 바꾼다."""
+    data = payload if isinstance(payload, Mapping) else {}
+    status = str(data.get("status") or "").strip().lower()
+    reason = str(data.get("stop_reason") or "").strip().lower()
+    message = str(data.get("message") or "").strip()
+    approval_id = str(data.get("approval_id") or "").strip()
+
+    if status == "completed":
+        if message:
+            return f"화면 제어를 마쳤어요. {message}"
+        return "화면 제어를 마쳤어요."
+    if status == "approval_required" or bool(data.get("approval_required")):
+        text = "승인이 필요한 동작이 있어서 자동으로 실행하지 않고 멈췄어요. 승인해 주시면 실행할게요."
+        if approval_id:
+            text += f" (승인 번호: {approval_id})"
+        return text
+    if reason in _PILOT_STOP_MESSAGES_KO:
+        return _PILOT_STOP_MESSAGES_KO[reason]
+    if message:
+        return message
+    return "파일럿이 안전하게 멈췄어요."
+
+
+# ---------------------------------------------------------------------------
+# 루프 본체
+# ---------------------------------------------------------------------------
+
+
+def _tool_result_content(result: Any) -> str:
+    if bool(getattr(result, "ok", False)):
+        payload: Any = getattr(result, "output", None)
+        if isinstance(payload, Mapping) and payload.get(PILOT_RESULT_KEY):
+            payload = payload  # 그대로 직렬화
+    else:
+        payload = {
+            "ok": False,
+            "status": str(getattr(result, "status", "") or "error"),
+            "error": str(getattr(result, "error", "") or ""),
+        }
+    try:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001
+        text = str(payload)
+    if len(text) > _MAX_TOOL_CONTENT_CHARS:
+        text = text[:_MAX_TOOL_CONTENT_CHARS] + "…(생략)"
+    return text
+
+
+def _safe_arguments_for_trace(args: Mapping[str, Any] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if not isinstance(args, Mapping):
+        return out
+    for key, val in args.items():
+        k = str(key)
+        if k.lower() in ("text", "password", "secret", "token"):
+            out[k] = "***"
+        else:
+            out[k] = val if isinstance(val, (int, float, bool, type(None))) else type(val).__name__
+    return out
+
+
+def run_tool_loop(
+    messages: Sequence[Mapping[str, Any]],
+    registry: Any,
+    client: Any,
+    *,
+    approval_queue: Any | None = None,
+    max_rounds: Any = DEFAULT_MAX_TOOL_ROUNDS,
+    pilot_tool_name: str = PILOT_TOOL_NAME,
+) -> ToolLoopOutcome:
+    """LLM이 도구를 스스로 호출하는 멀티턴 루프를 안전 가드와 함께 실행한다."""
+    limit = clamp_max_tool_rounds(max_rounds)
+    provider = str(getattr(client, "provider", "tool_call") or "tool_call")
+    model = str(getattr(client, "model_name", getattr(client, "model", "")) or "")
+    schemas_fn = getattr(registry, "tool_schemas", None)
+    schemas = schemas_fn() if callable(schemas_fn) else []
+    if not schemas:
+        return ToolLoopOutcome(text="", status="no_tools", provider=provider, model=model)
+
+    working: list[dict[str, Any]] = [dict(m) for m in messages]
+    trace: list[dict[str, Any]] = []
+    rounds_used = 0
+
+    for round_idx in range(1, limit + 1):
+        turn = client.complete(working, schemas)
+        rounds_used = round_idx
+        if not isinstance(turn, ToolTurn):
+            if isinstance(turn, Mapping):
+                turn = ToolTurn(
+                    text=str(turn.get("text") or ""),
+                    tool_calls=list(turn.get("tool_calls") or []),
+                    raw_assistant=turn.get("raw_assistant") if isinstance(turn.get("raw_assistant"), Mapping) else None,
+                )
+            else:
+                raise ToolLoopClientError("tool-call 클라이언트 응답 형식이 올바르지 않아요.")
+        if not turn.tool_calls:
+            final_text = str(turn.text or "").strip()
+            if not final_text:
+                raise ToolLoopClientError("tool-call 루프 응답이 비어 있어요.")
+            return ToolLoopOutcome(
+                text=final_text,
+                status="final",
+                rounds=rounds_used,
+                tool_calls=trace,
+                provider=provider,
+                model=model,
+                estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+            )
+
+        working.append(client.assistant_message(turn))
+        for call in turn.tool_calls:
+            name = str(getattr(call, "name", "") or "").strip()
+            args = getattr(call, "arguments", None)
+            args_dict = dict(args) if isinstance(args, Mapping) else {}
+            if not name:
+                continue
+            result = registry.invoke(name, args_dict, approval_queue=approval_queue)
+
+            if bool(getattr(result, "approval_required", False)):
+                trace.append(
+                    {
+                        "round": round_idx,
+                        "tool": name,
+                        "ok": False,
+                        "status": "approval_required",
+                        "approval_required": True,
+                        "approval_id": str(getattr(result, "approval_id", "") or ""),
+                        "arguments": _safe_arguments_for_trace(args_dict),
+                    }
+                )
+                return ToolLoopOutcome(
+                    text=format_tool_approval_ko(result),
+                    status="approval_required",
+                    stopped_reason="approval_required",
+                    rounds=rounds_used,
+                    tool_calls=trace,
+                    approval_required=True,
+                    approval_id=str(getattr(result, "approval_id", "") or ""),
+                    provider=provider,
+                    model=model,
+                    estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                )
+
+            if name == pilot_tool_name:
+                out = getattr(result, "output", None)
+                if not bool(getattr(result, "ok", False)) or not isinstance(out, Mapping):
+                    trace.append(
+                        {
+                            "round": round_idx,
+                            "tool": name,
+                            "ok": False,
+                            "status": str(getattr(result, "status", "") or "error"),
+                            "arguments": _safe_arguments_for_trace(args_dict),
+                        }
+                    )
+                    reason = "driver_error" if str(getattr(result, "status", "")) != "timeout" else "idle_timeout"
+                    text = _PILOT_STOP_MESSAGES_KO.get(reason, "화면 제어 중 문제가 생겨 안전하게 멈췄어요.")
+                    return ToolLoopOutcome(
+                        text=text,
+                        status="pilot_stopped",
+                        stopped_reason=reason,
+                        rounds=rounds_used,
+                        tool_calls=trace,
+                        provider=provider,
+                        model=model,
+                        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                    )
+                pilot_status = str(out.get("status") or "").strip().lower()
+                pilot_approval = bool(out.get("approval_required")) or pilot_status == "approval_required"
+                trace.append(
+                    {
+                        "round": round_idx,
+                        "tool": name,
+                        "ok": pilot_status == "completed",
+                        "status": pilot_status,
+                        "stop_reason": str(out.get("stop_reason") or ""),
+                        "approval_required": pilot_approval,
+                        "approval_id": str(out.get("approval_id") or ""),
+                        "executed_steps": out.get("steps_executed", 0),
+                        "arguments": _safe_arguments_for_trace(args_dict),
+                    }
+                )
+                if pilot_approval:
+                    return ToolLoopOutcome(
+                        text=format_pilot_result_ko(out),
+                        status="approval_required",
+                        stopped_reason="approval_required",
+                        rounds=rounds_used,
+                        tool_calls=trace,
+                        approval_required=True,
+                        approval_id=str(out.get("approval_id") or ""),
+                        provider=provider,
+                        model=model,
+                        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                    )
+                if pilot_status != "completed":
+                    return ToolLoopOutcome(
+                        text=format_pilot_result_ko(out),
+                        status="pilot_stopped",
+                        stopped_reason=str(out.get("stop_reason") or pilot_status or "stopped"),
+                        rounds=rounds_used,
+                        tool_calls=trace,
+                        provider=provider,
+                        model=model,
+                        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                    )
+                working.append(client.tool_message(call, _tool_result_content(result)))
+                continue
+
+            trace.append(
+                {
+                    "round": round_idx,
+                    "tool": name,
+                    "ok": bool(getattr(result, "ok", False)),
+                    "status": str(getattr(result, "status", "") or ""),
+                    "arguments": _safe_arguments_for_trace(args_dict),
+                }
+            )
+            working.append(client.tool_message(call, _tool_result_content(result)))
+
+    return ToolLoopOutcome(
+        text=format_max_rounds_ko(limit),
+        status="max_rounds",
+        stopped_reason="max_rounds",
+        rounds=rounds_used,
+        tool_calls=trace,
+        provider=provider,
+        model=model,
+        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+    )
+
+
+# ---------------------------------------------------------------------------
+# pilot.execute 도구 등록 + 기본 비서 도구 레지스트리
+# ---------------------------------------------------------------------------
+
+_PILOT_TOOL_DESCRIPTION = (
+    "파일럿(PilotEngine)으로 현재 활성 창을 조작합니다 — 화면 요소 클릭·글자 입력·단축키·스크롤. "
+    "안전 가드(최대 스텝 설정값 이하, 유휴 5분, Esc 두 번·마우스 40px 긴급 정지, 비밀번호 칸 차단, "
+    "위험한 버튼·키·Enter 승인 게이트)를 그대로 거치며, 위험한 동작은 자동으로 하지 않고 승인 대기로 멈춥니다."
+)
+
+_PILOT_TOOL_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "commands": {
+            "type": "array",
+            "description": (
+                "실행할 화면 제어 명령 목록. 각 항목 예: "
+                '{"action":"click","target":"저장"}, {"action":"type","text":"안녕","target":"검색"}, '
+                '{"action":"hotkey","keys":["Ctrl","S"]}, {"action":"wait","wait_sec":1}, {"action":"done","reason":"완료"}'
+            ),
+            "items": {"type": "object"},
+        },
+        "max_steps": {
+            "type": "integer",
+            "description": "선택. 설정된 최대 스텝(기본 8)보다 낮출 때만 반영됩니다. 설정값을 높일 수 없습니다.",
+        },
+    },
+    "required": ["commands"],
+}
+
+
+def _normalize_pilot_commands_arg(commands: Any) -> Any:
+    """LLM이 넘긴 commands 인자를 PilotEngine이 받는 형태로 정리한다(비어 있으면 None)."""
+    value = commands
+    if isinstance(value, Mapping):
+        if "commands" in value and isinstance(value.get("commands"), (list, tuple, str)):
+            value = value.get("commands")
+        elif "action" in value or "type" in value:
+            value = [dict(value)]
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text[0] in "[{":
+            try:
+                parsed = json.loads(text)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, (list, dict)):
+                value = _normalize_pilot_commands_arg(parsed)
+                return value
+        return text
+    if isinstance(value, (list, tuple)):
+        clean = [item for item in value if item is not None]
+        return clean or None
+    return None
+
+
+def _safe_pilot_step_limit(engine: Any, requested: Any) -> int | None:
+    """LLM이 요청한 max_steps는 설정값을 넘길 수 없다(낮추는 것만 허용)."""
+    cfg = getattr(engine, "config", None)
+    cfg_max = getattr(cfg, "max_steps", None)
+    try:
+        cfg_max_i = int(cfg_max) if cfg_max is not None else 8
+    except (TypeError, ValueError):
+        cfg_max_i = 8
+    if requested is None or isinstance(requested, bool):
+        return None
+    try:
+        val = int(requested)
+    except (TypeError, ValueError):
+        return None
+    if 1 <= val < cfg_max_i:
+        return val
+    return None
+
+
+def _failed_pilot_payload(stop_reason: str, message: str) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "stop_reason": stop_reason,
+        "message": message,
+        "steps_executed": 0,
+        "steps_attempted": 0,
+        "approval_required": False,
+        "approval_id": "",
+        "trace": [],
+    }
+
+
+def register_pilot_tool(
+    registry: ToolRegistry,
+    *,
+    engine: Any | None = None,
+    engine_provider: Callable[[], Any] | None = None,
+    replace: bool = False,
+) -> ToolRegistry:
+    """`pilot.execute` 도구를 등록한다. 핸들러는 `PilotEngine.run()`만 호출한다(가드 우회 없음)."""
+    holder: dict[str, Any] = {"engine": engine}
+
+    def _resolve_engine() -> Any | None:
+        if engine_provider is not None:
+            try:
+                resolved = engine_provider()
+                if resolved is not None:
+                    holder["engine"] = resolved
+                    return resolved
+            except Exception:  # noqa: BLE001
+                pass
+        return holder.get("engine")
+
+    timeout_s = 315.0
+    resolved_now = _resolve_engine()
+    if resolved_now is not None:
+        cfg = getattr(resolved_now, "config", None)
+        idle = getattr(cfg, "idle_timeout_sec", None)
+        try:
+            timeout_s = max(30.0, float(idle) + 15.0)
+        except (TypeError, ValueError):
+            timeout_s = 315.0
+
+    def _pilot_handler(commands: Any = None, max_steps: Any = None, **extra: Any) -> dict[str, Any]:
+        eng = _resolve_engine()
+        if eng is None or not hasattr(eng, "run"):
+            return _failed_pilot_payload(
+                "skydive_unavailable", "파일럿 엔진이 연결되어 있지 않아서 화면 제어를 시작하지 못했어요."
+            )
+        raw_commands = commands if commands is not None else extra.get("command")
+        normalized = _normalize_pilot_commands_arg(raw_commands)
+        if not normalized:
+            return _failed_pilot_payload("invalid_command", "파일럿 명령이 비어 있어서 실행하지 않았어요.")
+        limit = _safe_pilot_step_limit(eng, max_steps)
+        try:
+            result = eng.run(normalized, max_steps=limit)
+        except Exception as exc:  # noqa: BLE001 - 파일럿 예외로 대화가 죽지 않게
+            return _failed_pilot_payload(
+                "driver_error", f"파일럿 실행 중 예기치 않은 문제가 생겨 안전하게 멈췄어요: {exc}"
+            )
+        if hasattr(result, "to_dict"):
+            try:
+                data = result.to_dict()
+            except Exception:  # noqa: BLE001
+                data = None
+            if isinstance(data, Mapping):
+                return dict(data)
+        if isinstance(result, Mapping):
+            return dict(result)
+        return _failed_pilot_payload("driver_error", "파일럿 결과 형식을 해석하지 못했어요.")
+
+    registry.register(
+        name=PILOT_TOOL_NAME,
+        description=_PILOT_TOOL_DESCRIPTION,
+        risk_level=RISK_LOCAL_WRITE,
+        handler=_pilot_handler,
+        timeout_s=timeout_s,
+        tags=("pilot", "screen"),
+        parameters=_PILOT_TOOL_PARAMETERS,
+        replace=replace,
+    )
+    return registry
+
+
+def build_assistant_tool_registry(
+    cfg: Any,
+    *,
+    base_dir: str | Path | None = None,
+    pilot_engine: Any | None = None,
+    pilot_engine_provider: Callable[[], Any] | None = None,
+    stats_provider: Any | None = None,
+    ollama_lister: Callable[[], Any] | None = None,
+    switch_model: Callable[..., Any] | None = None,
+) -> ToolRegistry:
+    """AgentConfig(또는 raw dict)로 v1.6.0 기본 비서 도구 레지스트리를 만든다.
+
+    - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`
+    - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시)
+    """
+    if isinstance(cfg, Mapping):
+        raw: Mapping[str, Any] = cfg
+        cfg_base = None
+    else:
+        raw_val = getattr(cfg, "raw", None)
+        raw = raw_val if isinstance(raw_val, Mapping) else {}
+        cfg_base = getattr(cfg, "base_dir", None)
+    root = base_dir if base_dir is not None else cfg_base
+    brain_cfg = raw.get("brain") if isinstance(raw.get("brain"), Mapping) else {}
+    host = str(brain_cfg.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434")
+
+    if stats_provider is None:
+        try:
+            from aki_agent.system_stats import SystemStatsProvider
+
+            stats_provider = SystemStatsProvider(ttl_s=2.0)
+        except Exception:  # noqa: BLE001
+            stats_provider = None
+
+    if ollama_lister is None:
+
+        def _default_ollama_lister() -> dict[str, Any]:
+            from aki_agent.ollama_models import list_ollama_models
+
+            try:
+                models, _status = list_ollama_models(host, timeout_s=1.5)
+            except Exception as exc:  # noqa: BLE001 - 도구 오류는 결과로 반환
+                return {"models": [], "error": str(exc)}
+            out: list[dict[str, Any]] = []
+            for m in models or []:
+                if hasattr(m, "to_dict"):
+                    try:
+                        out.append(dict(m.to_dict()))
+                        continue
+                    except Exception:  # noqa: BLE001
+                        pass
+                name = str(getattr(m, "name", m) or "").strip()
+                if name:
+                    out.append({"name": name, "size_text": str(getattr(m, "size_text", "") or "")})
+            return {"models": out}
+
+        ollama_lister = _default_ollama_lister
+
+    registry = build_default_tool_registry_from_config(
+        raw,
+        base_dir=root,
+        stats_provider=stats_provider,
+        ollama_lister=ollama_lister,
+        switch_model=switch_model,
+    )
+    if pilot_engine is not None or pilot_engine_provider is not None:
+        register_pilot_tool(registry, engine=pilot_engine, engine_provider=pilot_engine_provider)
+    return registry
+
+
+__all__ = [
+    "DEFAULT_MAX_TOOL_ROUNDS",
+    "MAX_TOOL_ROUNDS_LIMIT",
+    "PILOT_TOOL_NAME",
+    "OllamaToolClient",
+    "OpenAICompatibleToolClient",
+    "ToolCallRequest",
+    "ToolLoopClientError",
+    "ToolLoopError",
+    "ToolLoopOutcome",
+    "ToolLoopUnsupported",
+    "ToolTurn",
+    "build_assistant_tool_registry",
+    "clamp_max_tool_rounds",
+    "format_max_rounds_ko",
+    "format_pilot_result_ko",
+    "format_tool_approval_ko",
+    "register_pilot_tool",
+    "run_tool_loop",
+]

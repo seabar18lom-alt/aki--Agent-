@@ -1,4 +1,9 @@
-"""aki-agent v1.3.0 — 도구 메타데이터 레지스트리(ToolRegistry) + 위험 정책(RiskPolicy).
+"""aki-agent v1.6.0 — 도구 메타데이터 레지스트리(ToolRegistry) + 위험 정책(RiskPolicy).
+
+v1.6.0 추가:
+- `ToolSpec.parameters`(JSON Schema) — LLM tool-call 루프가 도구 인자 형식을 알 수 있게 `tool_schemas()`에 싣는다.
+- `list_directory` 읽기 전용 기본 도구(`SafeDirectoryLister`) — `file_access.allowed_roots` 안에서만 목록을 보여주고
+  `..` 탈출·민감 경로·민감 파일 이름은 차단/숨김.
 
 - 모든 도구는 이름·설명·위험등급(`read_only` / `local_write` / `high_risk`)·핸들러·타임아웃을
   메타데이터로 등록한다.
@@ -16,11 +21,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 logger = logging.getLogger("aki_agent.tool_registry")
@@ -84,6 +91,8 @@ class ToolSpec:
     timeout_s: float = 10.0
     requires_approval: bool = False
     tags: tuple[str, ...] = ()
+    # v1.6.0: LLM tool-call 스키마용 JSON Schema(parameters). 비어 있으면 빈 object 스키마.
+    parameters: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -239,6 +248,7 @@ class ToolRegistry:
         requires_approval: bool = False,
         tags: Iterable[str] = (),
         replace: bool = False,
+        parameters: Mapping[str, Any] | None = None,
     ) -> ToolSpec:
         if tool is None:
             if name is None:
@@ -251,6 +261,7 @@ class ToolRegistry:
                 timeout_s=timeout_s,
                 requires_approval=requires_approval,
                 tags=tuple(str(t) for t in tags),
+                parameters=dict(parameters) if isinstance(parameters, Mapping) else {},
             )
         elif not isinstance(tool, ToolSpec):
             raise ToolRegistryError("ToolSpec 객체만 등록할 수 있습니다.")
@@ -275,6 +286,11 @@ class ToolRegistry:
         if clean_name in self._tools and not replace:
             raise ToolRegistryError(f"이미 등록된 도구입니다: {clean_name}")
 
+        if parameters is not None and not isinstance(parameters, Mapping):
+            raise ToolRegistryError(f"도구 '{clean_name}'의 parameters는 JSON Schema 객체(dict)여야 합니다.")
+        params_src = parameters if parameters is not None else getattr(tool, "parameters", None)
+        if params_src is not None and not isinstance(params_src, Mapping):
+            raise ToolRegistryError(f"도구 '{clean_name}'의 parameters는 JSON Schema 객체(dict)여야 합니다.")
         spec = ToolSpec(
             name=clean_name,
             description=str(tool.description or ""),
@@ -283,6 +299,7 @@ class ToolRegistry:
             timeout_s=timeout_val,
             requires_approval=bool(tool.requires_approval),
             tags=tuple(str(t) for t in (tool.tags or ())),
+            parameters=dict(params_src) if isinstance(params_src, Mapping) else {},
         )
         self._tools[clean_name] = spec
         return spec
@@ -296,6 +313,7 @@ class ToolRegistry:
         timeout_s: float = 10.0,
         requires_approval: bool = False,
         tags: Iterable[str] = (),
+        parameters: Mapping[str, Any] | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """데코레이터로 핸들러 함수를 도구로 등록한다."""
 
@@ -308,6 +326,7 @@ class ToolRegistry:
                 timeout_s=timeout_s,
                 requires_approval=requires_approval,
                 tags=tags,
+                parameters=parameters,
             )
             return fn
 
@@ -338,16 +357,21 @@ class ToolRegistry:
         return str(name or "").strip() in self._disabled
 
     def tool_schemas(self) -> list[dict[str, Any]]:
-        """LLM 도구 스키마용(활성 도구만). 실제 실행은 invoke()를 거친다."""
+        """LLM tool-call 스키마용(활성 도구만). 실제 실행은 invoke()를 거친다."""
         schemas: list[dict[str, Any]] = []
         for spec in self.list_tools(include_disabled=False):
+            params = dict(spec.parameters) if isinstance(spec.parameters, Mapping) else {}
+            if not params:
+                params = {"type": "object", "properties": {}}
+            elif "type" not in params:
+                params = {"type": "object", **params}
             schemas.append(
                 {
                     "type": "function",
                     "function": {
                         "name": spec.name,
                         "description": spec.description,
-                        "parameters": {"type": "object", "properties": {}},
+                        "parameters": params,
                     },
                 }
             )
@@ -543,11 +567,178 @@ class ToolRegistry:
         )
 
 
-def _tool_now() -> dict[str, str]:
+def _tool_now(**_: Any) -> dict[str, str]:
     from aki_agent.brain import format_current_datetime_ko
 
     now = datetime.now().astimezone()
     return {"iso": now.isoformat(timespec="seconds"), "korean": format_current_datetime_ko(now)}
+
+
+# v1.6.0: list_directory 읽기 전용 도구에서 추가로 차단할 민감 폴더 이름
+_EXTRA_SENSITIVE_PARTS: frozenset[str] = frozenset(
+    {".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", "appdata", "secrets"}
+)
+
+DEFAULT_LIST_DIRECTORY_MAX_ENTRIES = 200
+LIST_DIRECTORY_HARD_LIMIT = 500
+
+
+class SafeDirectoryLister:
+    """`file_access.allowed_roots` 안에서만 폴더 목록을 읽는 안전한 list_directory 핸들러.
+
+    - 허용 루트 밖(절대경로 포함)·`..` 탈출·심볼릭 링크 탈출은 `PermissionError`로 차단한다.
+    - 민감 파일/폴더 이름(`.env`, `token.json`, `*.key`, `*secret*`, `.git`, `.ssh` 등)은
+      경로 접근을 차단하고 목록에서도 숨긴다.
+    - 파일 내용은 읽지 않고 이름·종류·크기만 최대 상한 안에서 반환한다.
+    """
+
+    def __init__(
+        self,
+        file_cfg: Mapping[str, Any] | None,
+        base_dir: str | Path,
+        *,
+        max_entries: int | None = None,
+    ) -> None:
+        from aki_agent.file_worker import DEFAULT_ALLOWED_ROOTS, is_sensitive_name
+
+        self._is_sensitive_name = is_sensitive_name
+        cfg = dict(file_cfg or {}) if isinstance(file_cfg, Mapping) else {}
+        self.base_dir = Path(base_dir).resolve()
+        self.enabled = bool(cfg.get("enabled", True))
+        raw_roots = cfg.get("allowed_roots") or list(DEFAULT_ALLOWED_ROOTS)
+        if isinstance(raw_roots, str):
+            raw_roots = [raw_roots]
+        roots: list[Path] = []
+        for raw in raw_roots if isinstance(raw_roots, (list, tuple)) else []:
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            p = Path(os.path.expanduser(s))
+            if not p.is_absolute():
+                p = self.base_dir / p
+            resolved = p.resolve(strict=False)
+            if resolved == Path(resolved.anchor):  # 파일시스템/드라이브 루트 전체는 허용하지 않는다
+                continue
+            roots.append(resolved)
+        if not roots:
+            fallback = (self.base_dir / "workspace").resolve(strict=False)
+            if fallback != Path(fallback.anchor):
+                roots.append(fallback)
+        self.roots: list[Path] = roots
+        raw_max = max_entries if max_entries is not None else cfg.get("max_list_entries", DEFAULT_LIST_DIRECTORY_MAX_ENTRIES)
+        try:
+            val = int(raw_max)
+        except (TypeError, ValueError):
+            val = DEFAULT_LIST_DIRECTORY_MAX_ENTRIES
+        self.max_entries = max(1, min(LIST_DIRECTORY_HARD_LIMIT, val))
+
+    def _relative_to_root(self, path: Path) -> Path | None:
+        for root in self.roots:
+            try:
+                return path.relative_to(root)
+            except ValueError:
+                continue
+        return None
+
+    def _bad_part(self, part: str) -> bool:
+        name = str(part or "").strip()
+        if not name or name in ("/", "\\", "."):
+            return False
+        if name.casefold() in _EXTRA_SENSITIVE_PARTS:
+            return True
+        try:
+            return bool(self._is_sensitive_name(name))
+        except Exception:  # noqa: BLE001 - 실패 폐쇄
+            return True
+
+    def _sensitive_part(self, rel: Path) -> str:
+        for part in rel.parts if rel.parts else ():
+            if part in (".", ".."):
+                continue
+            if self._bad_part(part):
+                return part
+        return ""
+
+    def list(self, path: str = "", **_: Any) -> dict[str, Any]:
+        """허용 루트 안의 폴더 목록을 반환한다. 차단 시 PermissionError."""
+        if not self.enabled:
+            raise PermissionError("폴더 목록 기능이 비활성화되어 있어요(file_access.enabled=false).")
+        if not self.roots:
+            raise PermissionError("허용된 폴더가 설정되어 있지 않아 폴더 목록을 볼 수 없어요.")
+        raw = str(path if path is not None else "").strip()
+        if "\x00" in raw:
+            raise PermissionError("올바르지 않은 경로예요.")
+        if os.name != "nt" and "\\" in raw:
+            raw = raw.replace("\\", "/")
+        p = Path(os.path.expanduser(raw)) if raw else Path("")
+        if raw:
+            if any(part == ".." for part in p.parts):
+                raise PermissionError(f"상위 폴더(..)로 빠져나가는 경로는 차단됩니다: {raw}")
+            for part in p.parts:
+                if self._bad_part(part):
+                    raise PermissionError(f"민감한 파일/폴더 경로는 차단됩니다: {part}")
+
+        candidates: list[Path] = []
+        if not raw:
+            candidates.append(self.roots[0])
+        elif p.is_absolute():
+            candidates.append(p)
+        else:
+            root_name = self.roots[0].name.casefold()
+            first_part = p.parts[0].casefold() if p.parts else ""
+            if first_part == root_name:
+                candidates.append(self.base_dir / p)
+                candidates.append(self.roots[0] / p)
+            else:
+                candidates.append(self.roots[0] / p)
+                candidates.append(self.base_dir / p)
+
+        chosen: Path | None = None
+        chosen_rel: Path | None = None
+        for cand in candidates:
+            resolved = cand.resolve(strict=False)
+            rel = self._relative_to_root(resolved)
+            if rel is None:
+                continue
+            bad = self._sensitive_part(rel)
+            if bad:
+                raise PermissionError(f"민감한 파일/폴더 경로는 차단됩니다: {bad}")
+            if chosen is None:
+                chosen = resolved
+                chosen_rel = rel
+            if resolved.exists():
+                chosen = resolved
+                chosen_rel = rel
+                break
+        if chosen is None or chosen_rel is None:
+            raise PermissionError(f"허용된 폴더(allowed_roots) 밖에는 접근할 수 없어요: {raw}")
+        if not chosen.exists():
+            raise FileNotFoundError(f"폴더를 찾지 못했어요: {raw or '.'}")
+        if not chosen.is_dir():
+            raise NotADirectoryError(f"폴더가 아니에요: {raw}")
+
+        entries: list[dict[str, Any]] = []
+        truncated = False
+        try:
+            children = sorted(chosen.iterdir(), key=lambda q: (not q.is_dir(), q.name.casefold()))
+        except OSError as exc:
+            raise PermissionError(f"폴더를 읽지 못했어요: {exc}") from exc
+        for child in children:
+            if self._bad_part(child.name):
+                continue
+            try:
+                if child.is_symlink() and self._relative_to_root(child.resolve(strict=False)) is None:
+                    continue
+                is_dir = child.is_dir()
+                size = 0 if is_dir else int(child.stat().st_size)
+            except OSError:
+                continue
+            if len(entries) >= self.max_entries:
+                truncated = True
+                break
+            entries.append({"name": child.name, "type": "dir" if is_dir else "file", "size": size})
+        rel_text = chosen_rel.as_posix() if chosen_rel.parts else "."
+        return {"path": rel_text or ".", "entries": entries, "count": len(entries), "truncated": truncated}
 
 
 def build_default_tool_registry(
@@ -556,6 +747,7 @@ def build_default_tool_registry(
     now_handler: Callable[[], Any] | None = None,
     ollama_lister: Callable[[], Any] | None = None,
     switch_model: Callable[..., Any] | None = None,
+    directory_lister: Callable[..., Any] | None = None,
     disabled: Iterable[str] = (),
     policy: RiskPolicy | None = None,
 ) -> ToolRegistry:
@@ -565,7 +757,7 @@ def build_default_tool_registry(
         name="time.now",
         description="현재 날짜·요일·시각을 반환합니다(읽기 전용).",
         risk_level=RISK_READ_ONLY,
-        handler=now_handler or _tool_now,
+        handler=(lambda **_: now_handler()) if now_handler is not None else _tool_now,
         timeout_s=2.0,
     )
     if stats_provider is not None:
@@ -573,7 +765,7 @@ def build_default_tool_registry(
             name="system.stats",
             description="CPU·RAM·GPU·VRAM 사용량을 읽습니다(읽기 전용, 시스템 변경 없음).",
             risk_level=RISK_READ_ONLY,
-            handler=lambda: stats_provider.get(),
+            handler=lambda **_: stats_provider.get(),
             timeout_s=6.0,
         )
     if ollama_lister is not None:
@@ -581,7 +773,7 @@ def build_default_tool_registry(
             name="ollama.list_models",
             description="로컬 Ollama에 설치된 모델 목록을 읽습니다(읽기 전용).",
             risk_level=RISK_READ_ONLY,
-            handler=lambda: ollama_lister(),
+            handler=lambda **_: ollama_lister(),
             timeout_s=6.0,
         )
     if switch_model is not None:
@@ -589,21 +781,61 @@ def build_default_tool_registry(
             name="ollama.switch_model",
             description="설정의 Ollama 모델을 바꿔 저장합니다(로컬 쓰기, 12GB VRAM 경고 확인).",
             risk_level=RISK_LOCAL_WRITE,
-            handler=lambda model: switch_model(model),
+            handler=lambda model=None, **_: switch_model(model),
             timeout_s=6.0,
+            parameters={
+                "type": "object",
+                "properties": {"model": {"type": "string", "description": "바꿀 Ollama 모델 이름(예: qwen2.5:7b)"}},
+                "required": ["model"],
+            },
+        )
+    if directory_lister is not None:
+        registry.register(
+            name="list_directory",
+            description=(
+                "허용된 폴더(workspace 등) 안의 파일·폴더 이름 목록을 읽기 전용으로 보여줍니다. "
+                "민감 파일·폴더와 경로 탈출(..)은 차단하며 파일 내용은 읽지 않습니다."
+            ),
+            risk_level=RISK_READ_ONLY,
+            handler=lambda path="", **_: directory_lister(path),
+            timeout_s=5.0,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "허용된 폴더 기준 상대 경로. 비우면 기본 폴더(workspace) 목록.",
+                    }
+                },
+                "required": [],
+            },
         )
     return registry
 
 
 def build_default_tool_registry_from_config(
     cfg: Mapping[str, Any] | None,
+    *,
+    base_dir: str | Path | None = None,
+    directory_lister: Callable[..., Any] | None = None,
     **kwargs: Any,
 ) -> ToolRegistry:
-    """`config.raw`의 `tools.disabled` 목록을 반영해 기본 레지스트리를 만든다."""
+    """`config.raw`의 `tools.disabled` 목록을 반영해 기본 레지스트리를 만든다.
+
+    v1.6.0: `base_dir`가 주어지면 `file_access.allowed_roots` 기반 `list_directory` 도구를 자동 등록한다.
+    """
     data = cfg if isinstance(cfg, Mapping) else {}
     tools_cfg = data.get("tools") if isinstance(data.get("tools"), Mapping) else {}
     raw_disabled = tools_cfg.get("disabled", []) if isinstance(tools_cfg, Mapping) else []
     disabled: list[str] = []
     if isinstance(raw_disabled, (list, tuple, set)):
         disabled = [str(n).strip() for n in raw_disabled if str(n).strip()]
-    return build_default_tool_registry(disabled=disabled, **kwargs)
+    if directory_lister is None and base_dir is not None:
+        try:
+            file_cfg = data.get("file_access") if isinstance(data.get("file_access"), Mapping) else {}
+            directory_lister = SafeDirectoryLister(file_cfg, base_dir).list
+        except Exception:  # noqa: BLE001 - 목록 도구 생성 실패가 기본 도구를 막지 않는다
+            directory_lister = None
+    return build_default_tool_registry(
+        disabled=disabled, directory_lister=directory_lister, **kwargs
+    )

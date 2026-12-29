@@ -221,6 +221,23 @@ def validate_config(cfg: AgentConfig) -> list[str]:
         if "keywords" in hybrid and not isinstance(hybrid["keywords"], list):
             errors.append("brain.hybrid.keywords는 문자열 배열이어야 합니다.")
 
+    # v1.6.0: 간결 답변 모드 + tool-call 루프 설정 검증
+    if "concise_mode" in cfg.brain and not isinstance(cfg.brain.get("concise_mode"), bool):
+        errors.append("brain.concise_mode는 true/false여야 합니다.")
+    tool_loop = cfg.brain.get("tool_loop")
+    if isinstance(tool_loop, dict):
+        if "enabled" in tool_loop and not isinstance(tool_loop.get("enabled"), bool):
+            errors.append("brain.tool_loop.enabled는 true/false여야 합니다.")
+        if "max_tool_rounds" in tool_loop:
+            raw_rounds = tool_loop.get("max_tool_rounds")
+            try:
+                if isinstance(raw_rounds, bool):
+                    raise ValueError
+                if int(raw_rounds) < 1:
+                    errors.append("brain.tool_loop.max_tool_rounds는 1 이상의 정수여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("brain.tool_loop.max_tool_rounds는 1 이상의 정수여야 합니다.")
+
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
         roots = file_cfg.get("allowed_roots", ["workspace"])
