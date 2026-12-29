@@ -69,6 +69,10 @@ hiddenimports = [
     "aki_agent.file_tools",
     "aki_agent.shell_tool",
     "aki_agent.browser_tools",
+    # v1.12.0: Obscura 초경량 브라우저 CLI 드라이버 + 수동 설치 헬퍼.
+    # 73MB Obscura 바이너리 자체는 여기서 번들하지 않는다(사용자가 tools/obscura에 선택 설치).
+    "aki_agent.obscura_driver",
+    "aki_agent.obscura_installer",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

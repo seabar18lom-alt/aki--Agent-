@@ -12,7 +12,10 @@
   시크릿 같은 민감 필드(`type="password"` 또는 name/label/placeholder/autocomplete/aria-label/selector에
   민감 키워드)는 **승인으로도 무조건 차단**한다.
 
-드라이버 3종 (`BrowserDriver` Protocol)
+드라이버 (`BrowserDriver` 인터페이스)
+- `ObscuraBrowserDriver`(v1.12.0): `aki_agent/obscura_driver.py`의 초경량 Obscura v0.3.0 CLI 어댑터.
+  `tools.browser_backend`가 `auto`(기본)이면 Obscura → Playwright → 표준 라이브러리 순으로 선택한다.
+  `browser.status`로 활성 백엔드·경로·버전을 확인할 수 있다.
 - `PlaywrightBrowserDriver`: `playwright.sync_api`가 설치돼 있으면 선택적 어댑터(importlib 지연 import)로
   사용한다. 브라우저는 처음 실제 동작 때 지연 기동하고, 모든 Playwright 호출은 전용 워커 스레드 1개에서
   직렬 실행해 sync API의 스레드 안전 제약을 지킨다. 헤드리스 기본, 타임아웃, 안전한 `close()`.
@@ -66,12 +69,14 @@ BROWSER_LINKS_TOOL_NAME = "browser.links"
 BROWSER_SCREENSHOT_TOOL_NAME = "browser.screenshot"
 BROWSER_CLICK_TOOL_NAME = "browser.click"
 BROWSER_TYPE_TOOL_NAME = "browser.type"
+BROWSER_STATUS_TOOL_NAME = "browser.status"
 
 BROWSER_READ_TOOL_NAMES: tuple[str, ...] = (
     BROWSER_OPEN_TOOL_NAME,
     BROWSER_EXTRACT_TOOL_NAME,
     BROWSER_LINKS_TOOL_NAME,
     BROWSER_SCREENSHOT_TOOL_NAME,
+    BROWSER_STATUS_TOOL_NAME,
 )
 BROWSER_APPROVAL_TOOL_NAMES: tuple[str, ...] = (
     BROWSER_CLICK_TOOL_NAME,
@@ -1602,12 +1607,44 @@ def create_default_browser_driver(
     tools_cfg: Mapping[str, Any] | None = None,
     *,
     guard: UrlGuard | None = None,
+    base_dir: str | Path | None = None,
 ) -> Any:
-    """설정에 따라 Playwright 어댑터 또는 표준 라이브러리 읽기 전용 폴백 드라이버를 만든다."""
+    """설정에 따라 드라이버를 고른다(v1.12.0).
+
+    `tools.browser_backend`: `auto`(기본, Obscura → Playwright → 표준 라이브러리),
+    `obscura`, `playwright`, `stdlib`.
+    """
     cfg = tools_cfg if isinstance(tools_cfg, Mapping) else {}
     timeout_s = clamp_timeout(cfg.get("browser_timeout_sec", DEFAULT_BROWSER_TIMEOUT_SEC))
     headless = bool(cfg.get("browser_headless", True))
-    if playwright_available():
+    backend = str(cfg.get("browser_backend", "auto") or "auto").strip().lower()
+    if backend not in ("auto", "obscura", "playwright", "stdlib"):
+        backend = "auto"
+
+    if backend in ("auto", "obscura"):
+        from aki_agent.obscura_driver import ObscuraBrowserDriver, find_obscura_binary
+
+        obscura_bin = find_obscura_binary(cfg, base_dir)
+        if obscura_bin is not None:
+            return ObscuraBrowserDriver(
+                obscura_bin,
+                tools_cfg=cfg,
+                base_dir=base_dir,
+                guard=guard,
+                timeout_s=timeout_s,
+            )
+        if backend == "obscura":
+            # 명시 선택인데 바이너리가 없으면 자동으로 다른 백엔드로 바꾸지 않고,
+            # browser.open에서 설치 안내를 돌려준다(browser.status로 원인 확인 가능).
+            return ObscuraBrowserDriver(
+                False,
+                tools_cfg=cfg,
+                base_dir=base_dir,
+                guard=guard,
+                timeout_s=timeout_s,
+            )
+
+    if backend == "playwright" or (backend == "auto" and playwright_available()):
         return PlaywrightBrowserDriver(guard=guard, headless=headless, timeout_s=timeout_s)
     return StdlibReadOnlyDriver(guard=guard, timeout_s=timeout_s)
 
@@ -1631,12 +1668,13 @@ class BrowserController:
         max_links: int = DEFAULT_MAX_LINKS,
     ) -> None:
         cfg = dict(tools_cfg or {}) if isinstance(tools_cfg, Mapping) else {}
+        self.tools_cfg = cfg
         self.enabled = bool(cfg.get("browser_enabled", True))
         self.timeout_s = clamp_timeout(cfg.get("browser_timeout_sec", DEFAULT_BROWSER_TIMEOUT_SEC))
         self.base_dir = Path(base_dir).resolve() if base_dir is not None else Path.cwd().resolve()
         self.guard = guard or UrlGuard()
         if driver is None:
-            driver = create_default_browser_driver(cfg, guard=self.guard)
+            driver = create_default_browser_driver(cfg, guard=self.guard, base_dir=self.base_dir)
         elif getattr(driver, "guard", None) is None:
             try:
                 setattr(driver, "guard", self.guard)
@@ -1648,6 +1686,11 @@ class BrowserController:
             if screenshot_dir is not None
             else (self.base_dir / "outputs" / "browser").resolve()
         )
+        if screenshot_dir is not None and hasattr(self.driver, "screenshot_dir"):
+            try:
+                setattr(self.driver, "screenshot_dir", self.screenshot_dir)
+            except Exception:  # noqa: BLE001
+                pass
         self.appearance_bridge = appearance_bridge
         self.max_chars = clamp_chars(max_chars)
         self.max_links = clamp_links(max_links)
@@ -1704,6 +1747,107 @@ class BrowserController:
         final_url = result.get("url") or result.get("final_url")
         if final_url:
             self.guard.validate(str(final_url))
+
+    def backend_status(self) -> dict[str, Any]:
+        """v1.12.0: 현재 활성 백엔드·Obscura 경로·버전 탐지 여부를 돌려준다."""
+        active = self._driver_name()
+        backend_map = {
+            "obscura": "obscura",
+            "playwright": "playwright",
+            "stdlib-readonly": "stdlib",
+        }
+        active_backend = backend_map.get(active, active)
+        configured = str(self.tools_cfg.get("browser_backend", "auto") or "auto").strip().lower()
+        if configured not in ("auto", "obscura", "playwright", "stdlib"):
+            configured = "auto"
+
+        obscura_info: dict[str, Any]
+        status_fn = getattr(self.driver, "_status_info", None)
+        if callable(status_fn):
+            try:
+                obscura_info = dict(status_fn())
+            except Exception as exc:  # noqa: BLE001
+                obscura_info = {"available": False, "path": "", "version": "", "version_detected": False, "error": f"{type(exc).__name__}: {exc}"}
+        else:
+            try:
+                from aki_agent.obscura_driver import (
+                    OBSCURA_VERSION,
+                    find_obscura_binary,
+                    probe_obscura_version,
+                )
+
+                binary = find_obscura_binary(self.tools_cfg, self.base_dir)
+                probe = probe_obscura_version(
+                    binary,
+                    timeout_s=min(self.timeout_s, 3.0),
+                ) if binary is not None else {
+                    "detected": False,
+                    "version": "",
+                    "raw": "",
+                    "error": "Obscura 실행 파일을 찾지 못했어요.",
+                    "matches_expected": False,
+                }
+                obscura_info = {
+                    "available": binary is not None,
+                    "path": str(binary) if binary is not None else "",
+                    "version": probe.get("version", ""),
+                    "version_detected": bool(probe.get("detected", False)),
+                    "matches_expected": bool(probe.get("matches_expected", False)),
+                    "expected_version": OBSCURA_VERSION,
+                    "version_raw": probe.get("raw", ""),
+                    "version_error": probe.get("error", ""),
+                }
+            except Exception as exc:  # noqa: BLE001
+                obscura_info = {
+                    "available": False,
+                    "path": "",
+                    "version": "",
+                    "version_detected": False,
+                    "matches_expected": False,
+                    "expected_version": "0.3.0",
+                    "version_error": f"{type(exc).__name__}: {exc}",
+                }
+
+        try:
+            pw_available = bool(playwright_available())
+        except Exception:  # noqa: BLE001
+            pw_available = False
+        supports_interaction = bool(getattr(self.driver, "supports_interaction", False))
+
+        if active_backend == "obscura":
+            if obscura_info.get("available"):
+                ver = obscura_info.get("version") or "버전 탐지 실패"
+                message = f"현재 활성 브라우저 백엔드는 obscura예요. 실행 파일 {obscura_info.get('path')} · Obscura {ver}."
+            else:
+                message = (
+                    "현재 활성 백엔드는 obscura로 설정됐지만 Obscura 실행 파일을 찾지 못했어요. "
+                    "`run.bat install-obscura`로 설치하거나 browser_backend를 auto/playwright/stdlib로 바꿔 주세요."
+                )
+        elif active_backend == "playwright":
+            message = "현재 활성 브라우저 백엔드는 playwright예요. Obscura 바이너리가 없어 Playwright로 동작합니다."
+        else:
+            message = (
+                "현재 활성 브라우저 백엔드는 stdlib(표준 라이브러리 읽기 전용 폴백)예요. "
+                "Obscura나 Playwright가 없어 open/extract/links만 동작합니다."
+            )
+
+        return {
+            "ok": True,
+            "action": "browser.status",
+            "active_backend": active_backend,
+            "configured_backend": configured,
+            "driver": active,
+            "backend_priority": ["obscura", "playwright", "stdlib"],
+            "supports_interaction": supports_interaction,
+            "obscura": obscura_info,
+            "playwright": {"available": pw_available},
+            "stdlib": {"available": True},
+            "message": message,
+        }
+
+    def handle_status(self, **_: Any) -> dict[str, Any]:
+        with self._lock:
+            return self.backend_status()
 
     # ---- 읽기 전용 핸들러 ------------------------------------------
 
@@ -1935,14 +2079,18 @@ _BROWSER_OPEN_DESCRIPTION = (
 )
 _BROWSER_EXTRACT_DESCRIPTION = (
     "현재 열린 웹페이지의 제목과 본문 텍스트를 읽습니다(읽기 전용, 최대 8000자). "
-    "선택자(selector)로 특정 영역만 읽기는 Playwright 드라이버에서만 동작합니다."
+    "선택자(selector)로 특정 영역만 읽기는 Playwright 및 Obscura 드라이버에서 동작합니다."
 )
 _BROWSER_LINKS_DESCRIPTION = (
     "현재 열린 웹페이지의 링크 목록(text·url)을 최대 50개 돌려줍니다(읽기 전용)."
 )
 _BROWSER_SCREENSHOT_DESCRIPTION = (
     "현재 열린 웹페이지의 스크린샷을 outputs/browser/ 폴더에 PNG로 저장합니다(읽기 전용). "
-    "Playwright 드라이버가 필요하며, 폴백 드라이버에서는 안내만 돌려줍니다."
+    "Playwright 또는 렌더링 포함 Obscura 드라이버가 필요하며, 폴백 드라이버에서는 안내만 돌려줍니다."
+)
+_BROWSER_STATUS_DESCRIPTION = (
+    "현재 활성 브라우저 백엔드(obscura/playwright/stdlib), 설정값, Obscura 실행 파일 경로·버전 탐지 여부를 "
+    "확인합니다(읽기 전용)."
 )
 _BROWSER_CLICK_DESCRIPTION = (
     "현재 웹페이지에서 CSS 선택자(selector)의 요소를 클릭합니다(고위험). "
@@ -2009,6 +2157,11 @@ _BROWSER_TYPE_PARAMETERS: dict[str, Any] = {
     },
     "required": ["selector", "text"],
 }
+_BROWSER_STATUS_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+}
 
 
 def register_browser_tools(
@@ -2060,6 +2213,16 @@ def register_browser_tools(
         replace=replace,
     )
     registry.register(
+        name=BROWSER_STATUS_TOOL_NAME,
+        description=_BROWSER_STATUS_DESCRIPTION,
+        risk_level=RISK_READ_ONLY,
+        handler=controller.handle_status,
+        timeout_s=tool_timeout,
+        tags=("browser", "web", "status", "read"),
+        parameters=_BROWSER_STATUS_PARAMETERS,
+        replace=replace,
+    )
+    registry.register(
         name=BROWSER_CLICK_TOOL_NAME,
         description=_BROWSER_CLICK_DESCRIPTION,
         risk_level=RISK_HIGH_RISK,
@@ -2092,6 +2255,7 @@ __all__ = [
     "BROWSER_OPEN_TOOL_NAME",
     "BROWSER_READ_TOOL_NAMES",
     "BROWSER_SCREENSHOT_TOOL_NAME",
+    "BROWSER_STATUS_TOOL_NAME",
     "BROWSER_TOOL_NAMES",
     "BROWSER_TYPE_TOOL_NAME",
     "BrowserController",

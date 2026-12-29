@@ -1,4 +1,24 @@
-"""aki-agent v1.11.1 — 공식 아키 초상 미니 위젯 리디자인(시계 위 원형 포트레이트 + 상태 글로우 링).
+"""aki-agent v1.12.0 — Obscura v0.3.0 초경량 브라우저 백엔드(읽기 전용 CLI 어댑터).
+
+v1.12.0 (2026-12-30):
+1) Obscura v0.3.0(Apache-2.0, h4ckf0r0day/obscura) 초경량 브라우저 백엔드 — `aki_agent/obscura_driver.py`(신규):
+   - `ObscuraBrowserDriver`: `obscura fetch <URL> --dump html --quiet --timeout <초>`로 열고 제목·본문·링크를
+     표준 HTML 파서로 추출한다. 선택자 추출은 `obscura fetch <URL> --eval <document.querySelector JS>`,
+     스크린샷은 `obscura fetch <URL> --screenshot <FILE> --quiet`(렌더 포함 빌드)을 사용한다.
+   - `find_obscura_binary()`: `tools.obscura_path` → `base_dir/tools/obscura/obscura.exe` → `PATH` 순 탐지.
+   - 드라이버 자동 선택: `tools.browser_backend`(`auto` 기본: obscura → playwright → stdlib / `obscura` /
+     `playwright` / `stdlib`). 73MB Obscura 바이너리는 `aki-agent.zip`에 번들하지 않는다.
+   - 보안: 모든 요청 전 `UrlGuard.validate()` SSRF 검사(차단 시 프로세스 0건), `shell=False` 리스트 인자,
+     Windows `CREATE_NO_WINDOW`, 타임아웃 강제, `scrubbed_env()` + `OBSCURA_ALLOW_PRIVATE_NETWORK`·프록시 제거,
+     stdout 16KB·본문 8000자·링크 50개 상한, 스크린샷 `outputs/browser/` 경로 탈출 차단.
+   - `click`/`type`은 기존 `high_risk` 승인 게이트·민감 필드 차단을 그대로 거치고, Obscura CLI 읽기 전용
+     모드에서는 명확한 한국어 안내(`status="obscura_interaction_unsupported"`)를 돌려준다.
+2) 수동 설치 헬퍼 — `aki_agent/obscura_installer.py` + `scripts/install_obscura.py` + CLI `install-obscura`:
+   - 자동 실행 0건. 사용자가 직접 실행할 때만 공식 v0.3.0 `obscura-x86_64-windows.zip` + `SHA256SUMS`를
+     내려받아 SHA-256 검증 통과 시에만 `tools/obscura/`에 안전 압축 해제한다(불일치 시 추출 0건).
+   - `browser.status` 읽기 전용 액션 + CLI `browser status`: 활성 백엔드·경로·버전 탐지 여부를 반환.
+3) 버전 1.12.0 · `CHANGELOG_v1.12.0.md` · `README.md` · `tests/test_v1120_obscura_driver.py`.
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 부활 금지.
 
 v1.11.1 (2026-12-29):
 1) 하연님이 v1.11.0 실기기 캡처의 파란 눈알 같은 임시 미니 오브(`_MiniOrb`)를 보고 "별론데", "디자인이"라고
@@ -219,4 +239,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.11.1"
+__version__ = "1.12.0"

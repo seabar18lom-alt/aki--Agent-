@@ -663,13 +663,13 @@ class TestComfyWorkerV110(unittest.TestCase):
             watcher = JobWatcher({"enabled": True, "remote_jobs_dir": str(Path(tmp) / "jobs")}, base_dir=Path(tmp))
             res = watcher.execute_job_dict({"action": "system.status", "request_id": "legacy-status-1", "payload": {}})
             self.assertEqual(res.status, "done")
-            self.assertEqual(res.result["version"], "1.11.1")
+            self.assertEqual(res.result["version"], "1.12.0")
 
     def test_v110_version_example_spec_changelog_contract(self) -> None:
         """__version__, config/agent.example.json, AkiAgent.spec, CHANGELOG_v1.3.0.md 계약을 검증한다."""
-        self.assertEqual(aki_agent.__version__, "1.11.1")
+        self.assertEqual(aki_agent.__version__, "1.12.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.11.1")
+        self.assertEqual(example["version"], "1.12.0")
         self.assertIn("comfyui", example)
         self.assertEqual(example["comfyui"]["base_url"], "http://127.0.0.1:8188")
         self.assertEqual(example["comfyui"]["timeout_sec"], 300)

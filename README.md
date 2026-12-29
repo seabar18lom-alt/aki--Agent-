@@ -1,6 +1,14 @@
-# aki-agent v1.11.1
+# aki-agent v1.12.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.12.0 핵심 변경 (Obscura v0.3.0 초경량 브라우저 백엔드 — 읽기 전용 CLI 어댑터 · 보이스 전용 유지)
+- **Obscura 드라이버 (`aki_agent/obscura_driver.py`, 신규 · 표준 라이브러리만)**: [Obscura](https://github.com/h4ckf0r0day/obscura) **v0.3.0**(`h4ckf0r0day/obscura`, **Apache-2.0**, 무료 오픈소스) CLI를 서브프로세스로 실행하는 초경량 읽기 전용 브라우저 백엔드입니다. 실제 v0.3.0에서 확인한 플래그만 사용합니다 — `obscura fetch <URL> --dump html --quiet --timeout <초>`(open: 제목·본문 8000자·링크 50개), `--eval`의 `document.querySelector`(선택자 추출), `--screenshot <FILE>`(렌더 포함 기본 빌드에서 PNG 저장). `obscura --version`은 `obscura 0.3.0`을 출력합니다.
+- **자동 선택 순서**: `config.tools.browser_backend`(`auto` 기본 / `obscura` / `playwright` / `stdlib`). `auto`는 `ObscuraBrowserDriver` → `PlaywrightBrowserDriver` → `StdlibReadOnlyDriver` 순서입니다. 탐지 순서는 `tools.obscura_path` → `base_dir/tools/obscura/obscura.exe` → `PATH`의 `obscura`입니다.
+- **수동 설치(자동 실행 없음)**: `run.bat install-obscura`(CLI `aki-agent install-obscura`) 또는 `python scripts/install_obscura.py`를 사용자가 직접 실행할 때만 공식 GitHub `v0.3.0` 릴리스의 `obscura-x86_64-windows.zip`(73,233,076 bytes)과 `SHA256SUMS`를 내려받아 **SHA-256 검증 통과 시에만** `tools/obscura/`에 압축 해제합니다. 불일치 시 압축 해제 0건이며 Zip Slip·심볼릭 링크·zip bomb도 차단합니다. **73MB 바이너리는 `aki-agent.zip`·`AkiAgent.exe`에 번들하지 않습니다(미번들).**
+- **`browser.status` 액션 + CLI `browser status`**: 현재 활성 백엔드(`obscura`/`playwright`/`stdlib`), 설정값, Obscura 바이너리 경로·버전 탐지 여부를 반환합니다.
+- **보안 유지**: 모든 URL은 프로세스 실행 전에 `UrlGuard.validate()`로 SSRF 차단(차단 시 Obscura 실행 0건). `shell=False` 리스트 인자 · Windows `CREATE_NO_WINDOW` · 타임아웃 강제 · `scrubbed_env()`에서 `OBSCURA_ALLOW_PRIVATE_NETWORK`·프록시 제거 · stdout 16KB/본문 8000자/링크 50개 상한 · 스크린샷은 `outputs/browser/`만 허용. `browser.click`·`browser.type`은 기존 `high_risk` 승인 게이트와 민감 필드 차단을 그대로 거치고, Obscura CLI 읽기 전용 모드에서는 명확한 한국어 미지원 안내(`obscura_interaction_unsupported`)를 돌려줍니다.
+- **보이스 전용 유지**: `v1.2.0` 보이스 전용 규칙 그대로 — 텍스트 대화창·`대화창 열기` 버튼 없음. 무거운 pip 패키지 추가 없음. **출처·라이선스**: Obscura 원작자 `h4ckf0r0day/obscura`, **Apache License 2.0** — 이 저장소는 바이너리를 재배포하지 않고 공식 릴리스에서 사용자가 직접 설치합니다. 자세한 내용은 `CHANGELOG_v1.12.0.md`를 참고하세요.
 
 ## v1.11.1 핵심 변경 (아키 공식 초상 미니 위젯 리디자인 — 파란 눈알 오브 퇴출 · 보이스 전용 유지)
 - **파란 눈알 오브 퇴출 → 공식 아키 초상 원형 포트레이트**: v1.11.0 실기기 캡처를 보고 하연님이 `"별론데"`, `"디자인이"`라고 지적한 평면 파란 원 + 회색 점 `_MiniOrb`를 완전히 제거했습니다. 번들 공식 아키 일러스트에서 얼굴·어깨를 정사각 크롭한 **`assets/aki_mini_avatar.png`(256×256 PNG, 약 90KB)** 를 `QPainterPath.addEllipse` 원형 마스크 + `setClipPath`로 그리고, 부드러운 드롭 섀도우를 깔았습니다. 이 파일은 `AkiAgent.spec`의 `datas`(`assets/` 트리 전체)로 `sys._MEIPASS/assets/aki_mini_avatar.png`에 번들되어 exe에서도 그대로 로드됩니다(빌드 시 파일 누락 방지 체크 포함).
@@ -108,7 +116,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.11.1.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.12.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -121,7 +129,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.12.0.md`, `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

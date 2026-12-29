@@ -1027,6 +1027,24 @@ class TrayController:
                 self._browser_controller = None
         return self._browser_controller
 
+    def browser_status_snapshot(self) -> dict[str, Any]:
+        """v1.12.0: 원격/로컬 상태 확인용 — 활성 브라우저 백엔드·Obscura 경로·버전 탐지 요약."""
+        ctrl = self.browser_controller_instance()
+        if ctrl is None:
+            return {
+                "ok": False,
+                "status": "browser_disabled",
+                "message": "tools.browser_enabled=false라 브라우저 도구가 꺼져 있어요.",
+            }
+        try:
+            return dict(ctrl.handle_status())
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "status": "error",
+                "message": f"브라우저 상태 확인 실패: {type(exc).__name__}: {exc}",
+            }
+
     def close_browser_controller(self) -> None:
         """v1.9.0: Playwright 브라우저 등 브라우저 도구 자원을 안전하게 닫는다."""
         ctrl = getattr(self, "_browser_controller", None)
@@ -1285,6 +1303,8 @@ class TrayController:
             "voice_status": self.last_voice_status,
             "badges": self.model_badges(),
             "remote_status": self.last_remote_status,
+            # v1.12.0: 원격 /api/status 및 원격 우체통 system.status의 extra.browser로 노출
+            "browser": self.browser_status_snapshot(),
         }
 
     def _remote_say(self, text: str, play: bool) -> dict[str, Any]:

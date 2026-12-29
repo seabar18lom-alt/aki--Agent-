@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.11.1",
+  "version": "1.12.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -345,7 +345,9 @@
     "browser_enabled": true,
     "browser_headless": true,
     "browser_timeout_sec": 20,
-    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다."
+    "browser_backend": "auto",
+    "obscura_path": "",
+    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다. v1.12.0: browser_backend(auto 기본: obscura → playwright → stdlib)와 obscura_path(선택, 비어 있으면 tools/obscura/obscura.exe → PATH)를 추가했다. Obscura는 Apache-2.0 오픈소스 CLI(h4ckf0r0day/obscura v0.3.0)이며 73MB 바이너리는 압축에 번들하지 않는다. 사용자가 `aki-agent install-obscura`로 공식 릴리스 SHA-256 검증 후 tools/obscura에 설치하면 auto가 자동 탐지한다. browser.status로 활성 백엔드·경로·버전을 확인한다."
   },
   "memory": {
     "enabled": true,

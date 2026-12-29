@@ -329,6 +329,20 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                     errors.append("tools.browser_timeout_sec는 1~120 사이 숫자여야 합니다.")
             except (TypeError, ValueError):
                 errors.append("tools.browser_timeout_sec는 숫자여야 합니다.")
+        # v1.12.0: Obscura 초경량 브라우저 백엔드 선택·경로 검증
+        if "browser_backend" in tools_cfg:
+            raw_bb = tools_cfg.get("browser_backend")
+            if not isinstance(raw_bb, str) or raw_bb.strip().lower() not in (
+                "auto",
+                "obscura",
+                "playwright",
+                "stdlib",
+            ):
+                errors.append(
+                    "tools.browser_backend는 auto/obscura/playwright/stdlib 중 하나여야 합니다."
+                )
+        if "obscura_path" in tools_cfg and not isinstance(tools_cfg.get("obscura_path"), str):
+            errors.append("tools.obscura_path는 문자열이어야 합니다.")
 
     # v1.11.0: 시계 위 미니 위젯·최상단 오버레이 설정 검증
     hud_cfg = cfg.raw.get("hud")

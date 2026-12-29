@@ -767,6 +767,40 @@ def cmd_skydive(args: argparse.Namespace, cfg: AgentConfig) -> int:
     return 1
 
 
+def cmd_browser(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    """v1.12.0: 브라우저 백엔드 상태 확인(`browser status`)."""
+    if getattr(args, "browser_action", "") != "status":
+        return 1
+    from aki_agent.browser_tools import build_browser_controller_from_config
+
+    controller = build_browser_controller_from_config(cfg.raw, base_dir=cfg.base_dir)
+    if controller is None:
+        print(json.dumps({"ok": False, "status": "browser_disabled", "message": "tools.browser_enabled=false라 브라우저 도구가 꺼져 있어요."}, ensure_ascii=False, indent=2))
+        return 1
+    try:
+        result = controller.handle_status()
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
+    finally:
+        controller.close()
+
+
+def cmd_install_obscura(args: argparse.Namespace, cfg: AgentConfig) -> int:
+    """v1.12.0: 사용자가 직접 실행할 때만 Obscura v0.3.0을 SHA-256 검증 후 수동 설치한다."""
+    from aki_agent.obscura_installer import ObscuraInstallError, install_obscura
+
+    dest = Path(args.dest).expanduser().resolve() if getattr(args, "dest", None) else (cfg.base_dir / "tools" / "obscura")
+    try:
+        result = install_obscura(dest)
+    except ObscuraInstallError as exc:
+        print(f"[오류] {exc}")
+        return 1
+    print(f"Obscura v{result['version']} 설치 완료: {result['path']}")
+    print(f"SHA-256: {result['sha256']} · zip {result['bytes']:,} bytes · 파일 {len(result['files'])}개")
+    print("`aki-agent browser status`로 탐지 상태를 확인할 수 있어요.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     from aki_agent import __version__
 
@@ -896,6 +930,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sky_open = sky_sub.add_parser("open", help="Win+R로 앱 이름·URL 열기")
     p_sky_open.add_argument("target")
 
+    # v1.12.0: Obscura 초경량 브라우저 백엔드 상태 확인·수동 설치
+    p_browser = sub.add_parser("browser", help="브라우저 백엔드 상태 확인(obscura/playwright/stdlib)")
+    browser_sub = p_browser.add_subparsers(dest="browser_action", required=True)
+    browser_sub.add_parser("status", help="현재 활성 백엔드·Obscura 경로·버전 탐지 여부를 JSON으로 확인")
+    p_inst = sub.add_parser(
+        "install-obscura",
+        help="Obscura v0.3.0 공식 Windows zip+SHA256SUMS를 수동 다운로드·검증 후 tools/obscura에 설치(자동 실행 없음)",
+    )
+    p_inst.add_argument("--dest", default=None, help="설치 폴더(기본: 실행 폴더/tools/obscura)")
+
     return parser
 
 
@@ -935,6 +979,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_remote_api(args, cfg)
         if args.command == "skydive":
             return cmd_skydive(args, cfg)
+        if args.command == "browser":
+            return cmd_browser(args, cfg)
+        if args.command == "install-obscura":
+            return cmd_install_obscura(args, cfg)
     except Exception as exc:
         print(f"[오류] {exc}")
         return 1

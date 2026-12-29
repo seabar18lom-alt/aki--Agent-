@@ -29,6 +29,8 @@ workspace/*
 pending_actions.json
 upload_ledger.json
 api_usage.json
+# v1.12.0: 선택 설치한 Obscura 바이너리(73MB)는 저장소·배포 zip에 넣지 않는다
+tools/obscura/
 
 # Python / venv / caches
 .venv/
