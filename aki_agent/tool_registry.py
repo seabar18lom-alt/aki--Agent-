@@ -749,9 +749,6 @@ class SafeDirectoryLister:
         if raw:
             if any(part == ".." for part in p.parts):
                 raise PermissionError(f"상위 폴더(..)로 빠져나가는 경로는 차단됩니다: {raw}")
-            for part in p.parts:
-                if self._bad_part(part):
-                    raise PermissionError(f"민감한 파일/폴더 경로는 차단됩니다: {part}")
 
         candidates: list[Path] = []
         if not raw:
@@ -770,6 +767,7 @@ class SafeDirectoryLister:
 
         chosen: Path | None = None
         chosen_rel: Path | None = None
+        sensitive_hit = ""
         for cand in candidates:
             resolved = cand.resolve(strict=False)
             rel = self._relative_to_root(resolved)
@@ -777,7 +775,9 @@ class SafeDirectoryLister:
                 continue
             bad = self._sensitive_part(rel)
             if bad:
-                raise PermissionError(f"민감한 파일/폴더 경로는 차단됩니다: {bad}")
+                if not sensitive_hit:
+                    sensitive_hit = bad
+                continue
             if chosen is None:
                 chosen = resolved
                 chosen_rel = rel
@@ -786,6 +786,8 @@ class SafeDirectoryLister:
                 chosen_rel = rel
                 break
         if chosen is None or chosen_rel is None:
+            if sensitive_hit:
+                raise PermissionError(f"민감한 파일/폴더 경로는 차단됩니다: {sensitive_hit}")
             raise PermissionError(f"허용된 폴더(allowed_roots) 밖에는 접근할 수 없어요: {raw}")
         if not chosen.exists():
             raise FileNotFoundError(f"폴더를 찾지 못했어요: {raw or '.'}")
@@ -802,8 +804,10 @@ class SafeDirectoryLister:
             if self._bad_part(child.name):
                 continue
             try:
-                if child.is_symlink() and self._relative_to_root(child.resolve(strict=False)) is None:
-                    continue
+                if child.is_symlink():
+                    target_rel = self._relative_to_root(child.resolve(strict=False))
+                    if target_rel is None or self._sensitive_part(target_rel):
+                        continue
                 is_dir = child.is_dir()
                 size = 0 if is_dir else int(child.stat().st_size)
             except OSError:
