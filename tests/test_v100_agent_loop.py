@@ -771,9 +771,9 @@ class TestFastPathRegressionAndConfigCompatibility(unittest.TestCase):
             self.assertEqual(cfg.agent_loop["max_steps"], 8)
 
     def test_f4_v100_version_example_changelog_and_spec_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.8.0")
+        self.assertEqual(aki_agent.__version__, "1.9.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.8.0")
+        self.assertEqual(example["version"], "1.9.0")
         self.assertEqual(example["agent_loop"]["enabled"], True)
         self.assertEqual(example["agent_loop"]["max_steps"], 8)
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.0.0.md").is_file())

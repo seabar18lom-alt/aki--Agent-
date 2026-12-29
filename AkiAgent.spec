@@ -60,6 +60,7 @@ hiddenimports = [
     "aki_agent.reminder_scheduler",
     "aki_agent.file_tools",
     "aki_agent.shell_tool",
+    "aki_agent.browser_tools",
     "PySide6.QtMultimedia",
     "edge_tts",
 ] + sr_hidden

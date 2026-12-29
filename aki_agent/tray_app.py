@@ -571,6 +571,9 @@ class TrayController:
         self.reminder_notify_hook: Callable[[str, str], Any] | None = None
         self.last_reminder_fired: dict[str, Any] | None = None
         self._last_reminder_tts_thread: threading.Thread | None = None
+        # v1.9.0: 브라우저 도구 컨트롤러(지연 생성 — tools.browser_enabled=false/생성 실패 시 None)
+        self._browser_controller: Any | None = None
+        self._browser_controller_ready: bool = False
 
     # --- v1.7.0 장기 기억·리마인더 -------------------------------------
     def memory_store_instance(self) -> Any | None:
@@ -738,6 +741,33 @@ class TrayController:
         except Exception:
             return None
 
+    def browser_controller_instance(self) -> Any | None:
+        """v1.9.0: 설정(`tools.browser_enabled`)으로 BrowserController를 지연 생성해 캐시한다. 비활성·실패 시 None."""
+        if not self._browser_controller_ready:
+            self._browser_controller_ready = True
+            try:
+                from aki_agent.browser_tools import build_browser_controller_from_config
+
+                self._browser_controller = build_browser_controller_from_config(
+                    self.cfg.raw,
+                    base_dir=self.base_dir,
+                    appearance_bridge=self.appearance_bridge,
+                )
+            except Exception as exc:  # noqa: BLE001 - 브라우저 컨트롤러 실패가 트레이를 막지 않는다
+                logger.warning("[브라우저] 컨트롤러 생성 실패: %s", exc)
+                self._browser_controller = None
+        return self._browser_controller
+
+    def close_browser_controller(self) -> None:
+        """v1.9.0: Playwright 브라우저 등 브라우저 도구 자원을 안전하게 닫는다."""
+        ctrl = getattr(self, "_browser_controller", None)
+        if ctrl is None:
+            return
+        try:
+            ctrl.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[브라우저] 종료 실패: %s", exc)
+
     def pilot_status_snapshot(self) -> dict[str, Any]:
         """v1.5.0: 트레이/HUD·원격 `pilot.status`용 읽기 전용 Pilot 상태 스냅샷."""
         engine = getattr(self, "pilot_engine", None)
@@ -810,6 +840,8 @@ class TrayController:
                 switch_model=self._tool_switch_model,
                 memory_store=memory_store,
                 reminder_scheduler=reminder_scheduler,
+                appearance_bridge=self.appearance_bridge,
+                browser_controller=self.browser_controller_instance(),
             )
         except Exception as exc:  # noqa: BLE001 - 레지스트리 생성 실패가 대화를 막지 않는다
             logger.warning("[도구] 기본 레지스트리 생성 실패 → 일반 채팅만 사용: %s", exc)
@@ -1666,6 +1698,7 @@ class TrayController:
         self.close_wake_event_logger()
         self.stop_remote_services()
         self.stop_reminder_scheduler()
+        self.close_browser_controller()
         self.playback.stop()
         if self.server.stop_on_exit:
             return self.server.stop()

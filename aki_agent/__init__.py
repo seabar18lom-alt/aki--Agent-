@@ -1,4 +1,32 @@
-"""aki-agent v1.8.0 — 파일 검색·읽기 + 안전한 CMD/PowerShell.
+"""aki-agent v1.9.0 — Playwright 브라우저 자동화 도구(browser.*).
+
+v1.9.0:
+1) 브라우저 드라이버 추상화 — `aki_agent/browser_tools.py`:
+   - `PlaywrightBrowserDriver`: `playwright.sync_api`가 설치돼 있으면 쓰는 선택적 어댑터(importlib 지연 import,
+     requirements.txt에 playwright를 추가하지 않음). 브라우저는 첫 동작 때 지연 기동(헤드리스 기본), 타임아웃,
+     안전한 종료. Playwright sync API 스레드 제약을 피하려고 전용 워커 스레드 1개에서 직렬 실행한다.
+   - `StdlibReadOnlyDriver`(폴백): Playwright 미설치 시 `urllib` + `html.parser`로 `browser.open`·`browser.extract`·
+     `browser.links`를 읽기 전용 수행(제목·본문 텍스트·링크 추출, 원문 16KB·텍스트 8000자·링크 50개 상한).
+     `browser.click`·`browser.type`·`browser.screenshot`은 Playwright 필요 안내(`status="playwright_required"`)를 반환.
+   - `FakeBrowserDriver`: 테스트·주입용 인메모리 드라이버.
+2) SSRF·보안 가드(전부 필수 · 실패 폐쇄):
+   - `http://`·`https://`만 허용(`file:`·`javascript:`·`data:`·`ftp:` 즉시 차단).
+   - `localhost`·`127.0.0.0/8`·`10.0.0.0/8`·`172.16.0.0/12`·`192.168.0.0/16`·`169.254.0.0/16`·`::1`·`fc00::/7`·
+     `fe80::/10` 외 멀티캐스트/예약/CGNAT/IPv4-mapped IPv6까지 차단. DNS 해석 결과가 하나라도 비공개면 거부,
+     해석 실패도 거부(주입 가능 resolver).
+   - 리다이렉트 3xx 매 hop 재검증(`SafeRedirectHandler` + Playwright `context.route('**/*')`), 최대 5회.
+   - `browser.type` 민감 필드(`type="password"`, name/label/placeholder/autocomplete/aria-label/selector에
+     비밀번호·PIN·CVC·카드·OTP·주민번호·계좌번호·시크릿) 차단 — 승인 후에도 재검사해 무조건 차단.
+   - 본문 8000자·원문 16KB·링크 50개 상한, 스크린샷은 `outputs/browser/`에 저장.
+3) `ToolRegistry`·`RiskPolicy` 등록 & `tool_loop` 배선:
+   - 읽기 전용(자동 허용): `browser.open`, `browser.extract`, `browser.links`, `browser.screenshot`.
+   - 고위험·승인 필수: `browser.click`, `browser.type` → `RiskPolicy`·`ApprovalQueue` 승인 게이트(자동 실행 0건),
+     승인 후 `BrowserController.execute_approved(queue, action_id)` 또는 `registry.run_approved()`로만 실행.
+   - `build_assistant_tool_registry` 자동 등록, `TrayController._default_brain` 연결 + `AppearanceBridge` working→idle.
+   - 설정: `tools.browser_enabled`(기본 true), `tools.browser_headless`(기본 true), `tools.browser_timeout_sec`(기본 20, 1~120).
+4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 부활 금지. 오픈울트론 원본 코드 복사 없음.
+
+v1.8.0 — 파일 검색·읽기 + 안전한 CMD/PowerShell.
 
 v1.8.0:
 1) 파일 검색·본문 읽기 — `aki_agent/file_tools.py` (읽기 전용, 표준 라이브러리만):
@@ -119,4 +147,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"

@@ -1,6 +1,12 @@
-# aki-agent v1.8.0
+# aki-agent v1.9.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, 파일 검색·읽기와 안전한 CMD/PowerShell, 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.9.0 핵심 변경 (Playwright 브라우저 자동화 도구 `browser.*` — 보이스 전용 유지)
+- **브라우저 드라이버 추상화 (`aki_agent/browser_tools.py`)**: ① **`PlaywrightBrowserDriver`** — `playwright.sync_api`가 설치돼 있으면 쓰는 **선택적 어댑터**(importlib 지연 import, `requirements.txt`에 playwright를 넣지 않아 exe 용량 영향 없음). Chromium은 첫 동작 때 **지연 기동**(헤드리스 기본), 타임아웃, 안전한 `close()`를 지원하고, Playwright sync API의 스레드 제약을 피하려고 전용 워커 스레드 1개에서 모든 호출을 직렬 실행합니다. ② **`StdlibReadOnlyDriver`(폴백)** — Playwright 미설치 시 `urllib` + `html.parser`만으로 `browser.open`·`browser.extract`·`browser.links`를 읽기 전용 수행합니다(제목·본문 텍스트·링크 목록, 원문 16KB·텍스트 8000자·링크 50개 상한). `browser.click`·`browser.type`·`browser.screenshot`은 Playwright가 필요하다는 명확한 한국어 안내(`status="playwright_required"`)를 돌려줍니다. ③ 테스트용 **`FakeBrowserDriver`** 주입 가능.
+- **SSRF · 보안 가드(전부 필수 · 실패 폐쇄)**: `http://`·`https://`만 허용하고 `file:`·`javascript:`·`data:`·`ftp:`는 즉시 차단합니다. `localhost`·`127.0.0.0/8`·`10.0.0.0/8`·`172.16.0.0/12`·`192.168.0.0/16`·`169.254.0.0/16`·`::1`·`fc00::/7`·`fe80::/10` 외 멀티캐스트/예약/CGNAT/IPv4-mapped IPv6까지 차단하고, **DNS 해석 결과가 하나라도 비공개거나 해석에 실패하면 거부**합니다(주입 가능 resolver). **리다이렉트 3xx는 매 hop마다 같은 SSRF 검사를 재검증**합니다(표준 폴백은 `SafeRedirectHandler`, Playwright는 `context.route("**/*")`, 최대 5회). **`browser.type`은 비밀번호·PIN·CVC·카드·OTP·주민번호·계좌번호·시크릿 필드(`type=\"password\"` 또는 name/label/placeholder/autocomplete/aria-label/selector에 민감 키워드)를 승인 후에도 무조건 차단**합니다. 스크린샷은 `outputs/browser/`에만 저장합니다.
+- **도구 등록과 승인 게이트**: 읽기 전용(자동 허용) **`browser.open`·`browser.extract`·`browser.links`·`browser.screenshot`**, 고위험·승인 필수 **`browser.click`·`browser.type`**은 `RiskPolicy`·`ApprovalQueue`를 거쳐 자동 실행 0건으로 동작하며 승인 후 `BrowserController.execute_approved(queue, action_id)`(또는 `registry.run_approved()`)로만 실행합니다. `build_assistant_tool_registry`가 자동 등록하고 `TrayController._default_brain`이 `AppearanceBridge`(동작 중 `working` → 끝나면 `idle`)와 함께 연결합니다. 설정은 `tools.browser_enabled`(기본 `true`)·`tools.browser_headless`(기본 `true`)·`tools.browser_timeout_sec`(1~120, 기본 20)입니다.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다. 한계(솔직히): 표준 라이브러리 폴백의 DNS 검증과 실제 연결 사이에 DNS가 바뀌는 리바인딩(TOCTOU)은 완전히 막지 못하며, 실제 웹페이지 대상 Playwright 동작은 실기기/네트워크 환경에서 확인이 필요합니다. 자세한 내용은 `CHANGELOG_v1.9.0.md`를 참고하세요.
 
 ## v1.8.0 핵심 변경 (파일 검색·읽기 + 안전한 CMD/PowerShell — 보이스 전용 유지)
 - **파일 검색·본문 읽기 (`aki_agent/file_tools.py`)**: `file.search`(읽기 전용)가 허용 루트(`tools.file_roots`, 비어 있으면 사용자 홈 `Path.home()`) 안에서 파일 이름(`query`)·확장자(`ext`)·본문 키워드(`content`)로 재귀 검색합니다. 결과 상한 기본 50건(최대 100)·시간/탐색 상한이 있고 `node_modules`·`.git`·`__pycache__`·`.venv`·`AppData` 같은 무거운 폴더는 건너뜁니다. `file.read`(읽기 전용)는 텍스트 파일을 앞/지정 줄 범위에서 `max_lines`(기본 200·최대 500줄)·`max_bytes`(기본 32KB·최대 64KB) 상한으로 읽으며 UTF-8/CP949 폴백 디코딩과 바이너리 거부를 지원합니다. `..`·심볼릭 링크 탈출, 허용 루트 밖 경로, 민감 파일(`.env`·`id_rsa*`·`*.pem`·`*.pfx`·`*.kdbx`·`credentials*`·`token.json`·`client_secrets*`·`agent.json`·`voice_profile.json`·`pending_actions.json`·`aki_memory.db` 등)과 민감 폴더(`.ssh`·`.gnupg`·`.aws` 등)는 모두 차단/숨김합니다.
@@ -82,7 +88,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.8.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.9.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`·`data/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -95,7 +101,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

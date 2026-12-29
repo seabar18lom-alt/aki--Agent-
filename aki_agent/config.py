@@ -308,6 +308,21 @@ def validate_config(cfg: AgentConfig) -> list[str]:
                 roots_t = [roots_t]
             if not isinstance(roots_t, list) or any(not str(r or "").strip() for r in roots_t):
                 errors.append("tools.file_roots는 비어 있지 않은 문자열 배열이어야 합니다.")
+        # v1.9.0: Playwright 브라우저 도구(browser.*) 설정 검증
+        if "browser_enabled" in tools_cfg and not isinstance(tools_cfg.get("browser_enabled"), bool):
+            errors.append("tools.browser_enabled는 true/false여야 합니다.")
+        if "browser_headless" in tools_cfg and not isinstance(tools_cfg.get("browser_headless"), bool):
+            errors.append("tools.browser_headless는 true/false여야 합니다.")
+        if "browser_timeout_sec" in tools_cfg:
+            raw_bt = tools_cfg.get("browser_timeout_sec")
+            try:
+                if isinstance(raw_bt, bool):
+                    raise ValueError
+                bt_val = float(raw_bt)
+                if not (1.0 <= bt_val <= 120.0):
+                    errors.append("tools.browser_timeout_sec는 1~120 사이 숫자여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("tools.browser_timeout_sec는 숫자여야 합니다.")
 
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):

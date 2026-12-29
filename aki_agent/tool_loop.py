@@ -1023,14 +1023,18 @@ def build_assistant_tool_registry(
     reminder_scheduler: Any | None = None,
     file_tools: Any | None = None,
     shell_executor: Any | None = None,
+    appearance_bridge: Any | None = None,
+    browser_controller: Any | None = None,
 ) -> ToolRegistry:
-    """AgentConfig(또는 raw dict)로 v1.8.0 기본 비서 도구 레지스트리를 만든다.
+    """AgentConfig(또는 raw dict)로 v1.9.0 기본 비서 도구 레지스트리를 만든다.
 
     - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`,
-      `file.search`, `file.read`, `shell.read`, `memory.search`, `reminder.list`
+      `file.search`, `file.read`, `shell.read`, `memory.search`, `reminder.list`,
+      `browser.open`, `browser.extract`, `browser.links`, `browser.screenshot`
     - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시),
       `memory.save`(기억 저장소 연결 시), `reminder.add`(리마인더 스케줄러 연결 시)
-    - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`, `shell.exec`(사용자 승인 후에만 실행)
+    - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`, `shell.exec`, `browser.click`,
+      `browser.type`(사용자 승인 후에만 실행)
     """
     if isinstance(cfg, Mapping):
         raw: Mapping[str, Any] = cfg
@@ -1114,6 +1118,21 @@ def build_assistant_tool_registry(
                 register_shell_tools(registry, shell_executor)
         except Exception as exc:  # noqa: BLE001 - 셸 도구 생성 실패가 다른 도구를 막지 않는다
             logger.warning("[도구] 셸 도구 등록 실패: %s", exc)
+    # v1.9.0: Playwright 브라우저 도구(browser.*) — 선택적 Playwright 어댑터 + 표준 라이브러리 읽기 전용 폴백
+    if bool(tools_cfg.get("browser_enabled", True)):
+        try:
+            from aki_agent.browser_tools import register_browser_tools, resolve_browser_controller
+
+            if browser_controller is None:
+                browser_controller = resolve_browser_controller(
+                    raw,
+                    base_dir=root,
+                    appearance_bridge=appearance_bridge,
+                )
+            if browser_controller is not None:
+                register_browser_tools(registry, browser_controller)
+        except Exception as exc:  # noqa: BLE001 - 브라우저 도구 생성 실패가 다른 도구를 막지 않는다
+            logger.warning("[도구] 브라우저 도구 등록 실패: %s", exc)
     return registry
 
 
