@@ -106,6 +106,12 @@ class AgentConfig:
     def comfyui(self) -> dict[str, Any]:
         return self.raw.get("comfyui", {})
 
+    @property
+    def tools(self) -> dict[str, Any]:
+        """v1.3.0: 도구 레지스트리 설정(예: disabled 목록). 없으면 빈 dict."""
+        val = self.raw.get("tools", {})
+        return val if isinstance(val, dict) else {}
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 

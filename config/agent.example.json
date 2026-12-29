@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "paths": {
     "memory_dir": "memory",
     "watch_dir": "inputs/songs",
@@ -17,6 +17,13 @@
     "ollama_host": "http://127.0.0.1:11434",
     "ollama_model": "qwen2.5:7b",
     "ollama_timeout_sec": 60,
+    "instant_router": {
+      "enabled": true,
+      "system_stats_cache_ttl_sec": 2.0,
+      "nvidia_smi_timeout_sec": 2.0,
+      "ollama_list_timeout_sec": 0.8,
+      "note": "v1.3.0: LLM 호출 없이 짧은 시각·날짜·CPU/RAM/GPU/VRAM·현재 Ollama 모델 질문을 즉답한다. 매칭되지 않거나 오류가 나면 기존 Ollama/Gemini 흐름으로 폴백한다."
+    },
     "hybrid": {
       "enabled": true,
       "escalate_on_complex": true,
@@ -283,6 +290,10 @@
   "progress": {
     "enabled": true,
     "note": "업데이트·서버 기동·PC 조작 진행률을 트레이 툴팁과 미니 진행 카드에 실제 측정값(바이트/단계)으로만 표시한다. false면 표시하지 않는다."
+  },
+  "tools": {
+    "disabled": [],
+    "note": "v1.3.0: 도구 레지스트리(ToolRegistry)에서 끌 도구 이름 목록. 읽기 전용 도구는 자동 허용, high_risk·외부 연락·삭제·결제성 도구는 승인 없이 자동 실행하지 않는다."
   },
   "youtube": {
     "expected_channel_id": "UC0ddYeG_lC9uwZ_mRhClB-g",

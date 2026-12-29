@@ -1,5 +1,7 @@
-"""aki-agent v1.2.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
+"""aki-agent v1.3.0 시스템 트레이 앱 + 설정 UI + 자동 업데이트 + '아키야' 호출 팝업 연동 (보이스 전용).
 
+v1.3.0: 트레이 `🧠 Ollama 모델 전환` 서브메뉴·설정 창 `하이브리드 LLM` 탭에 설치된 Ollama 모델 원클릭
+전환과 12GB VRAM 경고를 추가했습니다(텍스트 대화창 없음 — 보이스 전용 유지).
 v1.2.0: 텍스트 대화창(`chat_dlg`)·트레이 `대화 창 열기` 메뉴·팝업 `대화창 열기` 버튼 연동을 제거했습니다.
 호출어 대화는 음성(호출어 → 응답 멘트 → STT 질문 → 두뇌 응답 → TTS)으로만 진행합니다.
 원격 API(`/api/chat`)와 폰 리모컨 핸들러는 UI가 아니므로 그대로 유지합니다.
@@ -27,8 +29,15 @@ from typing import Any, Callable
 from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent.approval import ApprovalQueue
 from aki_agent.brain import Brain, BrainError, DailyCostTracker, LocalMemory
-from aki_agent.config import AgentConfig, load_config
+from aki_agent.config import AgentConfig, ConfigError, load_config
 from aki_agent.gpt_sovits_server import GPTSoVITSServerManager, ServerStatus, apply_weights, discover_gpt_sovits_dirs
+from aki_agent.ollama_models import (
+    OllamaModelInfo,
+    list_ollama_models,
+    needs_vram_warning,
+    save_ollama_model,
+    vram_warning_ko,
+)
 from aki_agent.job_watcher import JobWatcher
 from aki_agent.progress import (
     STATE_BUSY,
@@ -871,6 +880,35 @@ class TrayController:
     def model_badges(self) -> dict[str, str]:
         return format_model_badges(self.cfg, self.last_voice_status)
 
+    # --- v1.3.0: Ollama 모델 원클릭 전환(7b ↔ 14b 등) ---
+
+    def current_ollama_model(self) -> str:
+        """현재 설정의 Ollama 모델명."""
+        brain = self.cfg.brain if isinstance(self.cfg.brain, dict) else {}
+        return str(brain.get("ollama_model", "qwen2.5:7b") or "qwen2.5:7b")
+
+    def list_ollama_models(self, *, timeout_s: float = 1.5) -> tuple[list[OllamaModelInfo], str]:
+        """로컬 Ollama(API → `ollama list` 폴백)에 설치된 모델 목록과 상태 메시지."""
+        brain = self.cfg.brain if isinstance(self.cfg.brain, dict) else {}
+        host = str(brain.get("ollama_host", "http://127.0.0.1:11434") or "http://127.0.0.1:11434")
+        try:
+            return list_ollama_models(host, timeout_s=timeout_s)
+        except Exception as exc:  # noqa: BLE001 - 목록 조회 실패로 UI가 죽지 않는다
+            return [], f"Ollama 모델 목록을 읽지 못했어요: {exc}"
+
+    def switch_ollama_model(self, model_name: str) -> tuple[bool, str]:
+        """config/agent.json의 brain.ollama_model만 교체·저장하고 즉시 반영한다(다른 설정 보존)."""
+        try:
+            save_ollama_model(self.base_dir, model_name)
+        except (ValueError, ConfigError, OSError) as exc:
+            return False, f"Ollama 모델 전환 실패: {exc}"
+        self.reload_config()
+        current = self.current_ollama_model()
+        msg = f"Ollama 모델을 '{current}'(으)로 바꿨어요. 다음 대화부터 바로 적용됩니다."
+        if needs_vram_warning(current):
+            msg += "\n" + vram_warning_ko(current)
+        return True, msg
+
     def tooltip_text(self) -> str:
         base = f"aki-agent v{self.app_version}\n{format_status_summary(self.cfg, self.last_voice_status)}"
         # v0.8.0: 실제 측정 기반 작업 진행률(작업 중일 때만 표시, 유휴면 없음)
@@ -1676,6 +1714,63 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         ed_ollama_host = QLineEdit(st.ollama_host or "http://127.0.0.1:11434")
         ed_ollama_model = QLineEdit(st.ollama_model or "qwen2.5:7b")
+
+        # v1.3.0: 설치된 Ollama 모델 원클릭 선택 + 12GB VRAM 경고
+        cmb_ollama_pick = QComboBox()
+        btn_ollama_refresh = QPushButton("🔄 새로고침")
+        lbl_ollama_warn = QLabel("")
+        lbl_ollama_warn.setWordWrap(True)
+        lbl_ollama_warn.setStyleSheet(
+            "background-color:#FEF3C7; color:#92400E; border:1px solid #F59E0B; "
+            "border-radius:6px; padding:6px 8px; font-size:11px; font-weight:bold;"
+        )
+        lbl_ollama_warn.setVisible(False)
+
+        def _update_ollama_warn():
+            name = ed_ollama_model.text().strip() or "qwen2.5:7b"
+            if needs_vram_warning(name):
+                lbl_ollama_warn.setText(vram_warning_ko(name))
+                lbl_ollama_warn.setVisible(True)
+            else:
+                lbl_ollama_warn.setText("")
+                lbl_ollama_warn.setVisible(False)
+
+        def _refresh_ollama_choices():
+            models, status = controller.list_ollama_models()
+            current = ed_ollama_model.text().strip() or "qwen2.5:7b"
+            cmb_ollama_pick.blockSignals(True)
+            cmb_ollama_pick.clear()
+            cmb_ollama_pick.addItem("(설치된 모델 선택)", "")
+            names: list[str] = []
+            for m in models:
+                label = m.name + (f" · {m.size_text}" if m.size_text else "")
+                if needs_vram_warning(m):
+                    label += " ⚠"
+                cmb_ollama_pick.addItem(label, m.name)
+                names.append(m.name)
+            if current not in names:
+                cmb_ollama_pick.addItem(f"{current} (현재 설정)", current)
+            idx = cmb_ollama_pick.findData(current)
+            if idx >= 0:
+                cmb_ollama_pick.setCurrentIndex(idx)
+            cmb_ollama_pick.blockSignals(False)
+            cmb_ollama_pick.setToolTip(status)
+
+        def _on_pick_ollama_model():
+            name = str(cmb_ollama_pick.currentData() or "").strip()
+            if name and name != ed_ollama_model.text().strip():
+                ed_ollama_model.setText(name)
+            _update_ollama_warn()
+
+        cmb_ollama_pick.currentIndexChanged.connect(lambda _idx: _on_pick_ollama_model())
+        btn_ollama_refresh.clicked.connect(lambda: _refresh_ollama_choices())
+        ed_ollama_model.textChanged.connect(lambda _text: _update_ollama_warn())
+        _refresh_ollama_choices()
+        _update_ollama_warn()
+        row_ollama_pick = QHBoxLayout()
+        row_ollama_pick.addWidget(cmb_ollama_pick)
+        row_ollama_pick.addWidget(btn_ollama_refresh)
+
         cb_hybrid = QCheckBox("복합 요청 시 외부 API 자동 에스컬레이션 (hybrid.enabled)")
         cb_hybrid.setChecked(True if st.hybrid_enabled is None else bool(st.hybrid_enabled))
         cb_fb_en = QCheckBox("외부 API 폴백/에스컬레이션 사용 (fallback_api.enabled)")
@@ -1693,6 +1788,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         llm_form.addRow("Ollama 엔드포인트", ed_ollama_host)
         llm_form.addRow("Ollama 모델", ed_ollama_model)
+        llm_form.addRow("설치된 모델 (원클릭)", row_ollama_pick)
+        llm_form.addRow(lbl_ollama_warn)
         llm_form.addRow(cb_hybrid)
         llm_form.addRow(cb_fb_en)
         llm_form.addRow("Gemini/외부 API URL", ed_fb_url)
@@ -1974,8 +2071,44 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_test = QAction("목소리 테스트", menu)
     act_env = QAction("환경 점검", menu)
     act_upd = QAction("업데이트 확인", menu)
+    ollama_menu = QMenu("🧠 Ollama 모델 전환", menu)
     act_cfg = QAction("설정", menu)
     act_quit = QAction("종료", menu)
+
+    def _on_pick_ollama_runtime(model_name: str):
+        ok, msg = controller.switch_ollama_model(model_name)
+        _refresh_status_views()
+        tray.showMessage("aki-agent Ollama 모델", msg, icon, 9000 if ok else 6000)
+
+    def _refresh_ollama_menu():
+        ollama_menu.clear()
+        models, status = controller.list_ollama_models()
+        current = controller.current_ollama_model()
+        if models:
+            for m in models:
+                label = ("✓ " if m.name == current else "   ") + m.name
+                if m.size_text:
+                    label += f" ({m.size_text})"
+                if needs_vram_warning(m):
+                    label += " ⚠12GB"
+                act_m = QAction(label, ollama_menu)
+                act_m.setCheckable(True)
+                act_m.setChecked(m.name == current)
+                act_m.triggered.connect(lambda _checked=False, name=m.name: _on_pick_ollama_runtime(name))
+                if needs_vram_warning(m):
+                    act_m.setToolTip(vram_warning_ko(m))
+                ollama_menu.addAction(act_m)
+        else:
+            act_none = QAction("Ollama에서 모델 목록을 읽을 수 없어요", ollama_menu)
+            act_none.setEnabled(False)
+            act_none.setToolTip(status)
+            ollama_menu.addAction(act_none)
+        ollama_menu.addSeparator()
+        act_refresh = QAction("🔄 모델 목록 새로고침", ollama_menu)
+        act_refresh.triggered.connect(_refresh_ollama_menu)
+        ollama_menu.addAction(act_refresh)
+
+    ollama_menu.aboutToShow.connect(_refresh_ollama_menu)
 
     def _on_toggle_wake(checked: bool):
         controller.set_wake_word_enabled(bool(checked))
@@ -1998,6 +2131,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     menu.addAction(act_test)
     menu.addAction(act_env)
     menu.addAction(act_upd)
+    menu.addMenu(ollama_menu)
     menu.addAction(act_cfg)
     menu.addSeparator()
     menu.addAction(act_quit)

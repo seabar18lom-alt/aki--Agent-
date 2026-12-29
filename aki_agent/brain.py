@@ -7,6 +7,11 @@ v0.3 하이브리드 라우팅:
 - 키가 없거나, 상한 초과이거나, 호출 실패 시 -> 로컬 Ollama로 매끄럽게 유지/폴백
 - 민감 정보 패턴(API 키·토큰·비밀번호·주민번호/카드번호 모양)이 대화에 있으면
   외부 API로 절대 보내지 않고 로컬 Ollama로 강제 유지한다.
+
+v1.3.0 즉답 라우터 연계:
+- `brain.instant_router` 설정이 있으면(예시 설정 기본 ON) Skydive PC 제어 다음, LLM 앞에서
+  짧은 시각·날짜·시스템 상태·현재 Ollama 모델 질문을 LLM 호출 없이 즉답한다(provider="instant").
+- 매칭되지 않거나 즉답 라우터에 오류가 나면 기존 LLM 흐름으로 그대로 폴백한다.
 """
 
 from __future__ import annotations
@@ -286,6 +291,7 @@ class Brain:
         http_post: Callable[..., Any] | None = None,
         now_provider: Callable[[], datetime] | None = None,
         skydive_handler: Callable[[str], Any] | None = None,
+        instant_router: Any | None = None,
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
@@ -295,6 +301,20 @@ class Brain:
         self._now_provider = now_provider
         # v0.8.0: PC 조작(Skydive) 요청이면 LLM을 거치지 않고 skydive.SkydiveBridge.handle_text로 넘긴다.
         self._skydive_handler = skydive_handler
+        # v1.3.0: 즉답 라우터(설정 `brain.instant_router`가 있을 때만 켜짐 — 직접 생성한 Brain 테스트는 영향 없음)
+        self._instant_router = instant_router
+        if self._instant_router is None:
+            ir_cfg = self.cfg.get("instant_router") if isinstance(self.cfg, dict) else None
+            if isinstance(ir_cfg, dict) and bool(ir_cfg.get("enabled", True)):
+                try:
+                    from aki_agent.instant_router import build_instant_router_from_config
+
+                    self._instant_router = build_instant_router_from_config(
+                        self.cfg, now_provider=self._now_provider
+                    )
+                except Exception as exc:  # noqa: BLE001 - 즉답 라우터 생성 실패는 대화를 막지 않는다
+                    logger.warning("[즉답] 라우터 초기화 실패 → 일반 LLM 흐름만 사용: %s", exc)
+                    self._instant_router = None
 
     def _current_datetime(self) -> datetime:
         """매 요청 시각(테스트에서는 now_provider로 고정 주입 가능)."""
@@ -596,10 +616,42 @@ class Brain:
             routing_reason="skydive",
         )
 
+    def _try_instant(self, user_text: str) -> BrainReply | None:
+        """v1.3.0: 짧은 시각·날짜·시스템 상태·모델 질문이면 LLM 없이 즉답한다(실패 시 None → LLM 폴백)."""
+        router = self._instant_router
+        if router is None:
+            return None
+        try:
+            ans = router.route(user_text)
+        except Exception as exc:  # noqa: BLE001 - 즉답 경로 오류는 LLM으로 폴백
+            logger.warning("[즉답] 라우터 오류 → 일반 LLM 흐름으로 폴백: %s", exc)
+            return None
+        if ans is None:
+            return None
+        text = str(getattr(ans, "text", ans) or "").strip()
+        if not text:
+            return None
+        intent = str(getattr(ans, "intent", "instant") or "instant")
+        self.memory.append("user", user_text)
+        self.memory.append("assistant", text)
+        self.memory.maybe_summarize()
+        return BrainReply(
+            text=text,
+            provider="instant",
+            model=intent,
+            estimated_cost_usd=0.0,
+            used_fallback=False,
+            escalated=False,
+            routing_reason=f"instant:{intent}",
+        )
+
     def chat(self, user_text: str) -> BrainReply:
         sky = self._try_skydive(user_text)
         if sky is not None:
             return sky
+        instant = self._try_instant(user_text)
+        if instant is not None:
+            return instant
         messages = self._build_messages(user_text)
         fb = self._fallback_cfg()
         fb_enabled = bool(fb.get("enabled", False))

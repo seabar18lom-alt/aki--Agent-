@@ -1,6 +1,13 @@
-# aki-agent v1.2.0
+# aki-agent v1.3.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어), 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.3.0 핵심 변경 (오픈울트론 강점 흡수 — 보이스 전용 유지)
+- **도구 레지스트리 + 위험 정책** (`aki_agent/tool_registry.py`): 도구 메타데이터(`read_only` / `local_write` / `high_risk`)를 등록하고, 고위험·외부 연락·삭제·결제·전원 패턴은 승인 없이 자동 실행하지 않습니다(승인 큐 `tool_call` 연계, 타임아웃·예외는 안전한 결과로 반환).
+- **LLM 없는 즉답 라우터** (`aki_agent/instant_router.py`, `aki_agent/system_stats.py`): `지금 몇 시야?`, `오늘 무슨 요일`, `CPU/GPU/VRAM 상태`, `지금 무슨 모델 쓰고 있어?` 같은 짧은 질문을 LLM 호출 없이 바로 답합니다. `psutil`/`nvidia-smi`가 없어도 표준 라이브러리 폴백과 사유 안내로 안전하게 동작하고, 매칭되지 않거나 오류가 나면 기존 Ollama/Gemini 흐름으로 폴백합니다.
+- **Ollama 모델 원클릭 전환** (`aki_agent/ollama_models.py`): 트레이 `🧠 Ollama 모델 전환` 서브메뉴와 설정 창 `하이브리드 LLM` 탭에서 설치된 모델(`/api/tags` → `ollama list` 폴백)을 골라 `brain.ollama_model`만 즉시 교체·저장합니다. 14b 이상 또는 8GB 초과 모델은 RTX 3060 12GB 실측 근거(14b 여유 79 MiB·약 31 tok/s vs 7b 여유 3,816 MiB·약 61 tok/s)로 경고합니다.
+- **보이스 전용 유지**: 텍스트 대화창·`대화창 열기` 버튼은 v1.2.0 그대로 없습니다.
+- 자세한 변경 사항은 `CHANGELOG_v1.3.0.md`를 참고하세요.
 
 ## v1.2.0 핵심 변경 (보이스 전용 전환)
 - **텍스트 대화창 제거**: 호출 팝업의 `대화창 열기` 버튼, 트레이 메뉴 `대화 창 열기`, 텍스트 대화창(`chat_dlg`)을 없앴습니다. 아키와의 호출어 대화는 **음성으로만** 진행합니다(호출어 → 응답 멘트 → STT 질문 → 두뇌 응답 → TTS).
@@ -38,7 +45,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - 자세한 변경 사항은 `CHANGELOG_v0.7.0.md`를 참고하세요.
 
 ## 실행 방법 3줄 요약
-1. `aki-agent-1.2.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
+1. `aki-agent-1.3.0.zip`을 기존 `aki-agent` 폴더에 덮어쓰기로 풉니다(`config/agent.json`·`memory/`·`outputs/`는 유지됨). 처음이라면 `install.bat`을 실행합니다. 압축 안 `dist\`에는 `AkiAgent.exe`와 `AkiAgentLauncher.exe` 두 파일이 있습니다.
 2. **바로가기를 `dist\AkiAgentLauncher.exe`로 바꿉니다**(기존 `AkiAgent.exe` 바로가기를 지우고 새로 만들거나, `AkiAgentLauncher.exe`를 직접 실행). 이제 켤 때마다 앱이 뜨기 전에 런처가 업데이트를 먼저 확인·적용합니다.
 3. **`AkiAgentLauncher.exe`** 하나만 실행하면 콘솔 창 없이 트레이에 올라옵니다. (소스에서 직접 실행할 때만 `run.bat` 사용)
 
@@ -51,7 +58,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

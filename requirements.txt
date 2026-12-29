@@ -10,6 +10,9 @@ SpeechRecognition>=3.10.0,<4.0.0
 # HTTP client (Ollama local API, GPT-SoVITS server, optional fallback API)
 requests>=2.31.0,<3.0.0
 
+# v1.3.0: read-only CPU/RAM stats for the instant router (optional — stdlib fallback exists)
+psutil>=5.9.0,<8.0.0
+
 # YouTube Data API v3 & OAuth 2.0
 google-api-python-client>=2.120.0,<3.0.0
 google-auth>=2.29.0,<3.0.0
