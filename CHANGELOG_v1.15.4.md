@@ -41,6 +41,7 @@
 - **중국어로 답하던 문제**: 시스템 프롬프트와 tool-loop 안내에 `항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요` 규칙을 명시했습니다.
 - **`aki_agent/cli.py` `cmd_remote_api`의 `ApprovalRunner`에 `shell_executor`·`config`·`base_dir` 연결**: 트레이 `_build_approval_runner`와 동일하게
   승인된 `shell.exec` 등이 CLI 리모트 API 모드에서도 실제로 실행되도록 했습니다.
+- **Windows CI 간헐 실패 수정 (`aki_agent/remote_api.py` `one_time_pin_remaining`)**: 부동소수점 monotonic 오차로 남은 TTL이 발급값을 아주 조금 넘는 값(`300.00000000000006`)을 돌려주지 않도록 `_one_time_pin_ttl` 상한으로 클램프했습니다.
 
 ## 5. 버전 범프 & 테스트
 - 버전 `1.15.4` 일관 갱신: `aki_agent/__init__.py`(`__version__`·docstring), `config/agent.example.json`,

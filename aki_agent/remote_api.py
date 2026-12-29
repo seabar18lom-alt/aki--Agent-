@@ -564,6 +564,7 @@ class RemoteAPIServer:
         # v1.15.2: 5분 1회용 PIN 슬롯 — 메모리에만 보관(디스크·로그·설정 저장 안 함)
         self._one_time_pin: str = ""
         self._one_time_pin_expires: float = 0.0
+        self._one_time_pin_ttl: float = 0.0
         self._one_time_pin_consumed_callback = one_time_pin_consumed_callback
         self._last_capture_path: Path | None = None
 
@@ -629,6 +630,7 @@ class RemoteAPIServer:
         with self._session_lock:
             self._one_time_pin = pin
             self._one_time_pin_expires = expires
+            self._one_time_pin_ttl = ttl
         return {"pin": pin, "ttl_sec": ttl, "expires_in_sec": ttl}
 
     def one_time_pin_remaining(self) -> float:
@@ -640,7 +642,12 @@ class RemoteAPIServer:
             if remaining <= 0:
                 self._one_time_pin = ""
                 self._one_time_pin_expires = 0.0
+                self._one_time_pin_ttl = 0.0
                 return 0.0
+            # v1.15.4: 부동소수점 monotonic 오차로 발급 TTL을 아주 조금 넘는 값(300.00000000000006)이
+            # 돌아오지 않도록 TTL 상한으로 클램프한다(Windows CI에서 간헐 실패하던 원인).
+            if self._one_time_pin_ttl > 0:
+                remaining = min(remaining, self._one_time_pin_ttl)
             return float(remaining)
 
     def has_active_one_time_pin(self) -> bool:
@@ -660,10 +667,12 @@ class RemoteAPIServer:
             if now >= expires:
                 self._one_time_pin = ""
                 self._one_time_pin_expires = 0.0
+                self._one_time_pin_ttl = 0.0
                 return False
             if _constant_time_token_ok(cand, pin):
                 self._one_time_pin = ""
                 self._one_time_pin_expires = 0.0
+                self._one_time_pin_ttl = 0.0
                 consumed = True
             else:
                 consumed = False
@@ -680,6 +689,7 @@ class RemoteAPIServer:
         with self._session_lock:
             self._one_time_pin = ""
             self._one_time_pin_expires = 0.0
+            self._one_time_pin_ttl = 0.0
 
     def _prune_sessions_locked(self) -> None:
         now = time.monotonic()
