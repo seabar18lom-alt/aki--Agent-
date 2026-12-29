@@ -1,4 +1,15 @@
-"""aki-agent v1.15.0 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
+"""aki-agent v1.15.1 — 업스케일 초상 교체 + Agent Factory 폴더 열기 버튼 잘림 보정.
+
+v1.15.1 (2026-12-30):
+1) 업스케일 공식 아키 초상 교체 — `assets/aki_mini_avatar.png`:
+   - `downloads/aki-portrait-upscaled-cutout.png`(1024×1024 RGBA 투명 배경)에서 얼굴·상반신 중앙 크롭(720×720,
+     귀·머리장식·리본 미절단) 후 LANCZOS 축소한 **512×512 RGBA PNG**(약 305KB).
+   - HUD·전신 로비·미니 위젯·Agent Factory 미리보기·PWA 아이콘(`/aki-avatar.png`)이 모두 이 파일을 공유한다.
+2) Agent Factory 5단계 `📂 폴더 열기` 버튼 글자 상하 잘림 보정 — `aki_agent/factory_window.py`:
+   - 전용 `openFolderButton` 스타일(패딩 9px 16px) + `minimumHeight(36)` + 세로 Fixed 정책.
+   - `_show_result`에서 텍스트 갱신 후 패널 `updateGeometry()/adjustSize()`와 상위 레이아웃 `activate()`로
+     숨김 시점의 낡은 높이(버튼 21px 압착)가 남지 않게 했다.
+3) 버전 1.15.1 · `CHANGELOG_v1.15.1.md` · `tests/test_v1151_upscaled_portrait_and_factory_button.py`.
 
 v1.15.0 (2026-12-30):
 1) 모바일 우선 나전칠기(자개) 반투명 홀로그램 PWA 리모컨 (`web/`):
@@ -325,4 +336,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.15.0"
+__version__ = "1.15.1"

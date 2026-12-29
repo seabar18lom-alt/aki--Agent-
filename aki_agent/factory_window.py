@@ -166,9 +166,22 @@ def build_factory_stylesheet() -> str:
         background-color: rgba(14, 44, 58, 150);
         border: 1px solid rgba(92, 225, 230, 90);
         border-radius: 11px;
-        padding: 7px 13px;
+        padding: 8px 14px;
         font-size: 12px;
         font-weight: bold;
+    }
+    QPushButton#openFolderButton {
+        color: #E6FBFF;
+        background-color: rgba(14, 44, 58, 170);
+        border: 1px solid rgba(126, 231, 200, 150);
+        border-radius: 11px;
+        padding: 9px 16px;
+        font-size: 12px;
+        font-weight: bold;
+    }
+    QPushButton#openFolderButton:hover {
+        border: 1px solid rgba(244, 168, 199, 200);
+        background-color: rgba(20, 60, 78, 190);
     }
     QPushButton#factoryButton:hover {
         border: 1px solid rgba(244, 168, 199, 190);
@@ -1044,7 +1057,11 @@ def create_factory_window(
             row = QHBoxLayout()
             row.setSpacing(8)
             self.btn_open_folder = QPushButton("📂 폴더 열기")
-            self.btn_open_folder.setObjectName("factoryButton")
+            self.btn_open_folder.setObjectName("openFolderButton")
+            # v1.15.1: 결과 카드가 열릴 때 버튼이 21px로 압착돼 글자가 상하로 잘리던 문제 보정.
+            # 여유 있는 최소 높이 + 고정 세로 정책으로 글자 위아래 패딩을 항상 보장한다.
+            self.btn_open_folder.setMinimumHeight(36)
+            self.btn_open_folder.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             self.btn_open_folder.clicked.connect(lambda _checked=False: self.open_output_folder())
             self.result_files_label = QLabel("")
             self.result_files_label.setObjectName("hintLabel")
@@ -1430,6 +1447,13 @@ def create_factory_window(
                 self.result_zip_label.setText("zip 압축은 만들지 않았어요.")
             files = result.get("files", [])
             self.result_files_label.setText(f"파일 {len(files)}개 · manifest.json SHA-256은 위 해시와 일치해요")
+            # v1.15.1: 숨겨져 있던 결과 카드가 텍스트를 받은 뒤 낡은 레이아웃 높이로 남아
+            # 하위 버튼이 압착되지 않도록 패널과 상위 페이지 레이아웃을 즉시 다시 계산한다.
+            self.result_panel.updateGeometry()
+            self.result_panel.adjustSize()
+            page_parent = self.result_panel.parentWidget()
+            if page_parent is not None and page_parent.layout() is not None:
+                page_parent.layout().activate()
 
         def open_output_folder(self) -> bool:
             target = self.last_result.get("package_dir") if self.last_result else str(self.output_dir)

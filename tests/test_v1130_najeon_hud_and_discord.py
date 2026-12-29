@@ -50,9 +50,9 @@ class TestV1130Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.15.0")
+        self.assertEqual(aki_agent.__version__, "1.15.1")
         example = _example()
-        self.assertEqual(example["version"], "1.15.0")
+        self.assertEqual(example["version"], "1.15.1")
         self.assertEqual(example["persona_tone"], "default")
         dp = example["discord_proxy"]
         self.assertIs(dp["enabled"], False)
@@ -91,7 +91,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.15.0", readme)
+        self.assertIn("# aki-agent v1.15.1", readme)
         self.assertIn("v1.13.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다(기존 계약 테스트).
@@ -294,7 +294,7 @@ class TestConfigV1130(unittest.TestCase):
                 ):
                     self.assertIn(key, snap, key)
                 self.assertEqual(snap["persona_tone"], "friendly")
-                self.assertEqual(snap["version"], "1.15.0")
+                self.assertEqual(snap["version"], "1.15.1")
                 self.assertIn("is_virtual_mic", snap["wake"])
                 self.assertIn("mic_warning", snap["wake"])
             finally:
@@ -978,7 +978,7 @@ def _full_snapshot() -> dict:
             {"action_id": "act-1", "summary": "파일 덮어쓰기 승인 요청", "kind_label": "파일 쓰기", "risk_level": "high_risk"}
         ],
         "recent_logs": ["[12:00:01] wake start", "[12:00:05] wake hit 아키야"],
-        "version": "1.15.0",
+        "version": "1.15.1",
     }
 
 
@@ -1257,26 +1257,26 @@ class TestNajeonHudQt(unittest.TestCase):
             return {
                 "ok": True,
                 "has_update": True,
-                "latest_version": "1.15.1",
-                "current_version": "1.15.0",
-                "message": "새 버전 1.15.1 사용 가능",
-                "notes": "## v1.15.1\n- 버그 수정",
+                "latest_version": "1.15.2",
+                "current_version": "1.15.1",
+                "message": "새 버전 1.15.2 사용 가능",
+                "notes": "## v1.15.2\n- 버그 수정",
             }
 
         def _perform():
             calls["perform"] += 1
-            return {"ok": True, "message": "1.15.1 업데이트를 시작합니다."}
+            return {"ok": True, "message": "1.15.2 업데이트를 시작합니다."}
 
         win = self._make(actions={"check_update": _check, "perform_update": _perform})
         try:
             win.show_tab("update")
             self.app.processEvents()
-            self.assertIn("1.15.0", win.update_current_label.text())
+            self.assertIn("1.15.1", win.update_current_label.text())
             self.assertFalse(win.btn_perform_update.isEnabled())
             win.btn_check_update.click()
-            self.assertTrue(_qt_wait(lambda: win.last_update_result.get("latest_version") == "1.15.1", self.app))
+            self.assertTrue(_qt_wait(lambda: win.last_update_result.get("latest_version") == "1.15.2", self.app))
             self.assertTrue(win.btn_perform_update.isEnabled())
-            self.assertIn("1.15.1", win.update_release_label.text())
+            self.assertIn("1.15.2", win.update_release_label.text())
             self.assertIn("버그 수정", win.update_changelog_label.text())
             win.btn_perform_update.click()
             self.assertTrue(_qt_wait(lambda: calls["perform"] == 1, self.app))
@@ -1287,7 +1287,7 @@ class TestNajeonHudQt(unittest.TestCase):
             win._actions["check_update"] = lambda: {
                 "ok": True,
                 "has_update": False,
-                "message": "현재 최신 버전(v1.15.0)입니다.",
+                "message": "현재 최신 버전(v1.15.1)입니다.",
                 "notes": "",
             }
             win.btn_check_update.click()

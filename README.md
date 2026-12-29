@@ -1,6 +1,11 @@
-# aki-agent v1.15.0
+# aki-agent v1.15.1
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 PWA 리모컨(Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.15.1 핵심 변경 (✨ 업스케일 초상 교체 · 📂 폴더 열기 버튼 잘림 보정 · 보이스 전용 유지)
+- **업스케일 공식 아키 초상 교체 (`assets/aki_mini_avatar.png`)**: 투명 배경 1024×1024 RGBA 업스케일 원본(`downloads/aki-portrait-upscaled-cutout.png`)에서 얼굴·상반신을 중앙 크롭(720×720 — 귀·머리장식·리본 미절단)해 LANCZOS로 축소한 **512×512 RGBA PNG(약 305KB)**로 교체했습니다. HUD 홈·전신 로비·미니 위젯(72px 원형)·Agent Factory 2단계 미리보기·모바일 PWA 아이콘(`/aki-avatar.png` → `assets/aki_mini_avatar.png`)이 같은 파일을 공유하므로 HiDPI에서도 선명하고, 기존 투명 배경·나전칠기 홀로그램 링·PWA 아이콘 경로는 그대로 유지됩니다. `AkiAgent.spec`의 `assets/` 트리 번들도 그대로 포함됩니다.
+- **Agent Factory 5단계 `📂 폴더 열기` 버튼 글자 상하 잘림 보정 (`aki_agent/factory_window.py`)**: 결과 카드가 숨겨져 있던 동안의 낡은 높이(버튼 21px)로 하위 버튼이 압착돼 생기던 잘림을 전용 `openFolderButton` 스타일(패딩 9px 16px)·`minimumHeight(36)`·고정 세로 정책으로 고치고, `_show_result`에서 텍스트 갱신 뒤 패널 `updateGeometry()/adjustSize()`와 상위 레이아웃 `activate()`로 즉시 높이를 다시 계산하도록 했습니다.
+- **검증**: 신규 `tests/test_v1151_upscaled_portrait_and_factory_button.py` — 초상 512×512 RGBA·투명 테두리·번들/스펙/PWA 경로 유지, 오프스크린 Qt에서 `📂 폴더 열기` 버튼 렌더 높이 ≥ 36px 및 잘림 없음. v1.2.0 보이스 전용 규칙과 Obscura 미번들 유지는 그대로입니다. 자세한 내용은 `CHANGELOG_v1.15.1.md`를 참고하세요.
 
 ## v1.15.0 핵심 변경 (📱 폰 아키 나전칠기 리모컨 — Tailscale + PWA 홈화면 설치 · 보이스 전용 유지)
 - **나전칠기(자개) 반투명 홀로그램 모바일 PWA (`web/`)**: Android 폰 브라우저에서 **홈 화면에 추가(PWA)**해 바로 쓸 수 있는 모바일 우선 리모컨입니다. `manifest.json`(및 호환 `manifest.webmanifest`) + 오프라인 정적 셸 `sw.js` + 공식 아키 초상 아이콘(`/aki-avatar.png` → `assets/aki_mini_avatar.png`)을 포함합니다. 딥 네이비-청록 반투명 옻칠 유리 + 자개빛 그라데이션(`#5CE1E6 → #B692F6 → #7EE7C8 → #F4A8C7`) + 은은한 한국 전통 창살/뇌문 코너 브래킷으로 PC `v1.13.0` HUD와 통일했습니다.
