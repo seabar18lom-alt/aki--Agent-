@@ -136,6 +136,18 @@ class AgentConfig:
         val = self.raw.get("hud", {})
         return val if isinstance(val, dict) else {}
 
+    @property
+    def discord_proxy(self) -> dict[str, Any]:
+        """v1.13.0: 디코 대리 모드 설정(오디오 입출력만·기본 OFF). 없으면 빈 dict."""
+        val = self.raw.get("discord_proxy", {})
+        return val if isinstance(val, dict) else {}
+
+    @property
+    def persona_tone(self) -> str:
+        """v1.13.0: 대화 분위기 프리셋(default / friendly / night)."""
+        val = str(self.raw.get("persona_tone", "default") or "default").strip().lower()
+        return val if val in ("default", "friendly", "night") else "default"
+
     def path(self, key: str, default: str) -> Path:
         return resolve_path(self.paths.get(key, default), self.base_dir)
 
@@ -377,6 +389,43 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             raw_pv = hud_cfg.get("position_version")
             if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
                 errors.append("hud.position_version은 0 이상의 정수여야 합니다.")
+
+    # v1.13.0: 대화 분위기 프리셋(persona_tone) + 디코 대리 모드(discord_proxy.*) 설정 검증
+    if "persona_tone" in cfg.raw:
+        raw_tone = cfg.raw.get("persona_tone")
+        if not isinstance(raw_tone, str) or raw_tone.strip().lower() not in ("default", "friendly", "night"):
+            errors.append("persona_tone은 default/friendly/night 중 하나여야 합니다.")
+    dp_cfg = cfg.raw.get("discord_proxy")
+    if isinstance(dp_cfg, dict) and dp_cfg:
+        if "enabled" in dp_cfg and not isinstance(dp_cfg.get("enabled"), bool):
+            errors.append("discord_proxy.enabled는 true/false여야 합니다.")
+        for key, max_chars in (("wake_word", 40), ("llm_model", 120), ("tts_profile", 40)):
+            if key in dp_cfg:
+                val = dp_cfg.get(key)
+                if not isinstance(val, str) or not val.strip():
+                    errors.append(f"discord_proxy.{key}는 비어 있지 않은 문자열이어야 합니다.")
+                elif len(val) > max_chars:
+                    errors.append(f"discord_proxy.{key}는 {max_chars}자 이하여야 합니다.")
+        if "stt_backend" in dp_cfg:
+            raw_sb = dp_cfg.get("stt_backend")
+            if not isinstance(raw_sb, str) or raw_sb.strip().lower().replace("-", "_") not in (
+                "auto",
+                "speech_recognition",
+                "faster_whisper",
+            ):
+                errors.append("discord_proxy.stt_backend는 auto/speech_recognition/faster_whisper 중 하나여야 합니다.")
+        for key in ("listen_device", "speak_device"):
+            if key in dp_cfg and not isinstance(dp_cfg.get(key), str):
+                errors.append(f"discord_proxy.{key}는 문자열이어야 합니다.")
+        if "sample_rate" in dp_cfg:
+            raw_sr = dp_cfg.get("sample_rate")
+            try:
+                if isinstance(raw_sr, bool) or not isinstance(raw_sr, int):
+                    raise ValueError
+                if not (8000 <= int(raw_sr) <= 48000):
+                    errors.append("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
+            except (TypeError, ValueError):
+                errors.append("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
 
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
@@ -744,4 +793,143 @@ def update_hud_config(
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(str(tmp), str(target))
+    return changes
+
+
+def _edit_json_target(
+    base_dir: str | Path | None,
+    config_path: str | Path | None,
+) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """v1.13.0: `config/agent.json`(없으면 example 기초)을 읽어 편집 대상을 돌려준다."""
+    root = Path(base_dir).resolve() if base_dir else Path(__file__).resolve().parent.parent
+    example_path = root / "config" / "agent.example.json"
+    if not example_path.exists():
+        pkg_example = Path(__file__).resolve().parent.parent / "config" / "agent.example.json"
+        if pkg_example.exists():
+            example_path = pkg_example
+    example_data: dict[str, Any] = _read_json(example_path) if example_path.exists() else {}
+    target = resolve_path(config_path, root) if config_path is not None else (root / "config" / "agent.json")
+    data: dict[str, Any] = _read_json(target) if target.exists() else dict(example_data)
+    return target, data, example_data
+
+
+def _write_json_atomic(target: Path, data: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(target))
+
+
+def update_persona_tone(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    tone: str,
+) -> str:
+    """v1.13.0: `config/agent.json`의 최상위 `persona_tone`만 바꿔 저장한다(default/friendly/night)."""
+    clean = str(tone or "").strip().lower()
+    if clean not in ("default", "friendly", "night"):
+        raise ConfigError("persona_tone은 default/friendly/night 중 하나여야 합니다.")
+    target, data, example_data = _edit_json_target(base_dir, config_path)
+    data["persona_tone"] = clean
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+    _write_json_atomic(target, data)
+    return clean
+
+
+def update_discord_proxy_config(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    enabled: bool | None = None,
+    wake_word: str | None = None,
+    llm_model: str | None = None,
+    stt_backend: str | None = None,
+    listen_device: str | None = None,
+    speak_device: str | None = None,
+    sample_rate: int | None = None,
+) -> dict[str, Any]:
+    """v1.13.0: `config/agent.json`의 `discord_proxy` 섹션만 안전하게 바꿔 저장한다(다른 키 보존)."""
+    target, data, example_data = _edit_json_target(base_dir, config_path)
+    dp = data.get("discord_proxy")
+    if not isinstance(dp, dict):
+        dp = {}
+        data["discord_proxy"] = dp
+    changes: dict[str, Any] = {}
+    if enabled is not None:
+        dp["enabled"] = bool(enabled)
+        changes["enabled"] = bool(enabled)
+    if wake_word is not None:
+        val = str(wake_word).strip()[:40]
+        if not val:
+            raise ConfigError("discord_proxy.wake_word는 비어 있을 수 없습니다.")
+        dp["wake_word"] = val
+        changes["wake_word"] = val
+    if llm_model is not None:
+        val = str(llm_model).strip()[:120] or "qwen2.5:7b"
+        dp["llm_model"] = val
+        changes["llm_model"] = val
+    if stt_backend is not None:
+        sb = str(stt_backend).strip().lower().replace("-", "_")
+        if sb not in ("auto", "speech_recognition", "faster_whisper"):
+            raise ConfigError("discord_proxy.stt_backend는 auto/speech_recognition/faster_whisper 중 하나여야 합니다.")
+        dp["stt_backend"] = sb
+        changes["stt_backend"] = sb
+    if listen_device is not None:
+        val = str(listen_device).strip()[:200]
+        dp["listen_device"] = val
+        changes["listen_device"] = val
+    if speak_device is not None:
+        val = str(speak_device).strip()[:200]
+        dp["speak_device"] = val
+        changes["speak_device"] = val
+    if sample_rate is not None:
+        try:
+            sr = int(sample_rate)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.") from exc
+        if not (8000 <= sr <= 48000):
+            raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
+        dp["sample_rate"] = sr
+        changes["sample_rate"] = sr
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+    _write_json_atomic(target, data)
+    return changes
+
+
+def update_agent_preferences(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    concise_mode: bool | None = None,
+    browser_backend: str | None = None,
+) -> dict[str, Any]:
+    """v1.13.0: `brain.concise_mode` · `tools.browser_backend` 같은 단일 환경설정 값을 안전하게 저장한다."""
+    target, data, example_data = _edit_json_target(base_dir, config_path)
+    changes: dict[str, Any] = {}
+    if concise_mode is not None:
+        brain = data.get("brain")
+        if not isinstance(brain, dict):
+            brain = {}
+            data["brain"] = brain
+        brain["concise_mode"] = bool(concise_mode)
+        changes["concise_mode"] = bool(concise_mode)
+    if browser_backend is not None:
+        bb = str(browser_backend).strip().lower()
+        if bb not in ("auto", "obscura", "playwright", "stdlib"):
+            raise ConfigError("tools.browser_backend는 auto/obscura/playwright/stdlib 중 하나여야 합니다.")
+        tools = data.get("tools")
+        if not isinstance(tools, dict):
+            tools = {}
+            data["tools"] = tools
+        tools["browser_backend"] = bb
+        changes["browser_backend"] = bb
+    new_version = str(example_data.get("version") or "").strip()
+    if new_version:
+        data["version"] = new_version
+    _write_json_atomic(target, data)
     return changes

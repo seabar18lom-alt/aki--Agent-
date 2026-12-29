@@ -1,6 +1,13 @@
-# aki-agent v1.12.1
+# aki-agent v1.13.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행)**를 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.13.0 핵심 변경 (나전칠기 홀로그램 통합 HUD · 전신 로비 모드 · 디코 대리 모드 · 보이스 전용 유지)
+- **나전칠기(자개) 반투명 홀로그램 통합 HUD (`aki_agent/hud_window.py`)**: 기존 흰 제목줄·파란 눈알 플레이스홀더·딱딱한 목록을 전부 폐기하고 **프레임리스 반투명 딥 네이비-청록 옻칠 유리**(alpha 74~78%, 둥근 모서리 22px, 드래그 이동, 우상단 `− / ×`)로 다시 그렸습니다. **나전 무지개 그라데이션**(`#5CE1E6 → #B692F6 → #7EE7C8 → #F4A8C7`)의 한국 전통 문양(아자살/뇌문 코너 브래킷 + 창살 격자 결 + 얇은 홀로그램 스캔라인, 12~16% 투명도) + **공식 은발 한복 아키 초상**(`assets/aki_mini_avatar.png`) + 상태별 홀로 링(`대기` 아이스블루 · `작업` 앰버 · `대화` 민트).
+- **왼쪽 구석 사이드 레일 5개 탭**: `🏠 홈`(초상 + CPU·RAM·VRAM·GPU 자개 글로우 게이지 + Ollama/호출어/Voice ID/Pilot/Browser 상태 칩 + `🎧 디코 대리 모드 ON/OFF` + `🛑 긴급 정지`) · `🎙️ 음성`(마이크 장치 선택·가상 마이크 경고·호출어 재시작·Voice ID 3문장 등록) · `⚙️ 설정`(Ollama `7b ↔ 14b`·브라우저 백엔드 `auto/obscura/playwright`·`📍 위젯 위치 초기화 (화면 위 가운데)`·간결 모드·대화 분위기 프리셋 `기본 비서 / 친근(반말·장난) / 야간(잔잔)`) · `🔄 업데이트`(현재 버전·최신 릴리스 확인·원클릭 업데이트·체인지로그 요약) · `📜 로그·승인`(대기 중 승인 승인/거부 버튼 + 최근 작업·호출어 로그). 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지).
+- **전신 상호작용 로비 모드 (건전한 기본 반응만)**: 홈의 아키 초상을 클릭하면 사이드 버튼·게이지·하단 바를 숨기고 아키만 크게 표시합니다. 건전한 클릭 히트존 4개 — `머리(head_pat)` / `볼(cheek_poke)` / `어깨(shoulder_tap)` / `손(wave)` → 상태 전환(`happy/surprised/shy/talking`) + 짧은 말풍선 반응 + 선택한 분위기 프리셋(`기본 / 친근 / 야간`) 대사. `Esc` 키나 우상단 `↩ 복귀` 버튼으로 즉시 통합 HUD로 돌아옵니다. **성적/NSFW 모드나 숨겨진 성인 터치 토글은 없습니다.**
+- **디코 대리 모드 (`aki_agent/discord_proxy.py`, 신규 · 기본 OFF · 토글 1개 · 안전 샌드박스)**: 디스코드 API·셀프봇 토큰을 **절대 건드리지 않고** 오디오 입출력(루프백/스테레오 믹스 듣기 + `VB-Cable` 가상 마이크 송출)만 연결합니다. 상태 표시(`대기/흘려듣기/응답 중/장치 미설치`), 디코 듣기·송출 오디오 장치 선택, VB-Cable 미설치 시 친절한 설치 안내. **"아키야" 호출어가 들릴 때만 STT → LLM(`qwen2.5:7b`) → TTS(`v3`)로 송출하고 평소 대화는 저장·LLM 전송 0건.** 디코에서 들어온 요청은 **대화·일상 질문 전용 샌드박스** — `file.*`·`shell.*`·`pilot.*`·`approval.*`·`agent.*`·`browser.*` 등 고위험 도구를 하드 차단(기본 거부 allowlist)합니다.
+- **설정 검증·문서·테스트**: `persona_tone`(default/friendly/night)과 `discord_proxy.*` 검증(`aki_agent/config.py`), 시스템 프롬프트 분위기 규칙(`aki_agent/brain.py`), `tests/test_v1130_najeon_hud_and_discord.py` 신규. **한계(솔직히)**: 실제 Windows `VB-Cable` 루프백 실음성 왕복과 반투명 DWM 블러는 실기기 확인이 필요합니다. 자세한 내용은 `CHANGELOG_v1.13.0.md`를 참고하세요.
 
 ## v1.12.1 핵심 변경 (미니 위젯 화면 위 가운데 · 진행 카드 비중첩 · 가상 마이크 경고 · 보이스 전용 유지)
 - **아키 미니 위젯 기본 위치 → 화면 위 가운데 (`top_center`)**: 하연님 확정 `"화면 위 가운데가 좋을거같아"`(2026-12-30 01:01 KST)에 따라 `aki_agent/mini_widget.py`의 기본 좌표를 주 모니터 `availableGeometry` 기준 **가로 중앙 · 상단 12px**으로 옮겼습니다(2560×1080 → `(1232, 12)`, 1920×1040 → `(912, 12)`). v1.11.x의 **우하단 자동 좌표**로 저장돼 있던 설정은 `position_version`(2)으로 업데이트 후 **처음 한 번만** 위 가운데로 이전하고 저장 좌표를 비우며, 사용자가 드래그한 좌표는 그대로 보존합니다. 트레이 메뉴·미니 위젯 우클릭 메뉴에 **`📍 위젯 위치 초기화 (화면 위 가운데)`** 추가.
@@ -135,7 +142,7 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **폴백 원인 한국어 표시**: `edge_tts`로 폴백될 때 원인을 한국어로 요약해 트레이 툴팁·알림·호출 팝업에 표시합니다.
 
 ## 주요 문서
-- `CHANGELOG_v1.12.1.md`, `CHANGELOG_v1.12.0.md`, `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
+- `CHANGELOG_v1.13.0.md`, `CHANGELOG_v1.12.1.md`, `CHANGELOG_v1.12.0.md`, `CHANGELOG_v1.11.1.md`, `CHANGELOG_v1.11.0.md`, `CHANGELOG_v1.10.0.md`, `CHANGELOG_v1.9.0.md`, `CHANGELOG_v1.8.0.md`, `CHANGELOG_v1.7.0.md`, `CHANGELOG_v1.6.0.md`, `CHANGELOG_v1.5.0.md`, `CHANGELOG_v1.4.0.md`, `CHANGELOG_v1.3.0.md`, `CHANGELOG_v1.2.0.md`, `CHANGELOG_v1.1.0.md`, `CHANGELOG_v0.8.0.md`, `CHANGELOG_v0.7.3.md`, `CHANGELOG_v0.7.2.md`, `CHANGELOG_v0.7.1.md`, `CHANGELOG_v0.7.0.md`, `CHANGELOG_v0.4.2.md`, `CHANGELOG_v0.4.1.md`, `CHANGELOG_v0.4.md`, `UPGRADE_v0.3.md`
 - GPT-SoVITS 한국어 패치 안내(`korean.py` · `start_api_v2.bat`): `docs/GPT_SOVITS_KOREAN_PATCH.md`
 - 확정 레퍼런스 및 v3 가중치 안내: `assets/aki_ref_10s_README.md`
 

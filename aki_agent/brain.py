@@ -241,11 +241,26 @@ def format_current_datetime_ko(now: datetime | None = None) -> str:
     )
 
 
+# v1.13.0: 대화 분위기 프리셋(persona_tone) — 시스템 프롬프트에 한 줄로 추가한다.
+PERSONA_TONE_RULES: dict[str, str] = {
+    "default": "대화 분위기: 기본 비서 — 차분하고 친근한 존댓말('~해요'체)로 간결하고 실속 있게 답하세요.",
+    "friendly": "대화 분위기: 친근(반말·장난) — 하연님과는 편하게 반말로, 가벼운 장난을 살짝 섞어 답하세요(무례하거나 선을 넘는 말은 금지).",
+    "night": "대화 분위기: 야간(잔잔) — 밤 시간대에 맞게 조용하고 차분한 말투로, 짧고 부드럽게 답하세요.",
+}
+VALID_PERSONA_TONES: tuple[str, ...] = ("default", "friendly", "night")
+
+
+def safe_persona_tone(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in PERSONA_TONE_RULES else "default"
+
+
 def build_system_prompt(
     persona: dict[str, Any],
     now: datetime | None = None,
     *,
     concise_mode: bool = False,
+    persona_tone: str = "default",
 ) -> str:
     """aki-character-bible.md [확정] 사실 + 안전 가드를 반영해 시스템 프롬프트를 구성한다.
 
@@ -274,6 +289,7 @@ def build_system_prompt(
         "역할: 유튜브 노래 영상 렌더링 보조, 승인 기반 업로드·댓글 관리, 음성 대화와 작업 알림, "
         "허용된 로컬 폴더(workspace 등)의 파일 목록·읽기·검색·정리.",
         f"말투와 응답 원칙: {style}",
+        PERSONA_TONE_RULES[safe_persona_tone(persona_tone)],
     ]
     if concise_mode:
         lines.append(DEFAULT_CONCISE_MODE_RULE)
@@ -314,6 +330,7 @@ class Brain:
         approval_queue: Any | None = None,
         tool_loop_client: Any | None = None,
         memory_store: Any | None = None,
+        persona_tone: str = "default",
     ) -> None:
         self.cfg = brain_cfg or {}
         self.persona = persona or {}
@@ -325,6 +342,8 @@ class Brain:
         self._skydive_handler = skydive_handler
         # v1.6.0: 간결 답변 모드(기본 false)
         self._concise_mode = bool(self.cfg.get("concise_mode", False)) if isinstance(self.cfg, dict) else False
+        # v1.13.0: 대화 분위기 프리셋(default / friendly / night)
+        self._persona_tone = safe_persona_tone(persona_tone)
         # v1.6.0: LLM tool-call 루프용 도구 레지스트리·승인 큐·클라이언트(테스트 주입 가능)
         self._tool_registry = tool_registry
         self._approval_queue = approval_queue
@@ -356,7 +375,10 @@ class Brain:
             {
                 "role": "system",
                 "content": build_system_prompt(
-                    self.persona, now=self._current_datetime(), concise_mode=self._concise_mode
+                    self.persona,
+                    now=self._current_datetime(),
+                    concise_mode=self._concise_mode,
+                    persona_tone=self._persona_tone,
                 ),
             }
         ]
