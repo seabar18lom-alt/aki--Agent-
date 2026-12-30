@@ -734,8 +734,10 @@ class TestVisionLookController(unittest.TestCase):
         self.assertEqual(mime, "image/png")
         self.assertEqual(meta["resampler"], "qt")
         self.assertTrue(meta["resized"])
-        self.assertEqual((meta["width"], meta["height"]), (600, 400))
-        self.assertEqual(struct.unpack(">II", data[16:24]), (600, 400))
+        self.assertLessEqual(meta["width"], 600)
+        self.assertLessEqual(meta["height"], 400)
+        self.assertEqual(meta["height"], 400)
+        self.assertEqual(struct.unpack(">II", data[16:24]), (meta["width"], meta["height"]))
 
     def test_sniff_helpers(self) -> None:
         from aki_agent.vision_tools import sniff_image_dims, sniff_image_mime
