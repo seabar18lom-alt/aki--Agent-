@@ -63,9 +63,9 @@ class TestV1110Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.18.0")
+        self.assertEqual(aki_agent.__version__, "1.18.1")
         example = _example()
-        self.assertEqual(example["version"], "1.18.0")
+        self.assertEqual(example["version"], "1.18.1")
 
         hud = example["hud"]
         self.assertTrue(hud["mini_widget_enabled"])
@@ -114,7 +114,7 @@ class TestV1110Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.18.0", readme)
+        self.assertIn("# aki-agent v1.18.1", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.0.md", readme)
         for token in (
@@ -135,7 +135,7 @@ class TestV1110Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.18.0")
+            self.assertEqual(cfg.version, "1.18.1")
             self.assertTrue(cfg.hud["mini_widget_enabled"])
             self.assertTrue(cfg.hud["always_on_top"])
             self.assertFalse(cfg.hud["click_through"])
@@ -607,8 +607,9 @@ class TestMiniWidgetPureAndSource(unittest.TestCase):
             "controller.update_hud_settings(\n                widget_x=int(x), widget_y=int(y), position_version=POSITION_VERSION\n            )",
             "controller.update_hud_settings(mini_widget_enabled=enabled)",
             "def _on_wake_popup_state",
-            "wake_popup.raise_on_top()",
-            "wake_popup.set_topmost_refresh_ms",
+            "mini.apply_wake_state(state)",
+            "mini.raise_on_top()",
+            "mini.set_topmost_paused(",
             "create_mini_widget(",
             "pending_approvals=controller.pending_approval_count",
         ):
@@ -1020,11 +1021,14 @@ class TestTrayControllerV1110(unittest.TestCase):
         self.assertIn("_show_mini_widget()", block)
         self.assertIn("_hide_mini_widget()", block)
 
-        # wake_popup 상태 변경 핸들러가 최상단 재고정(발화 시작 포함)
+        # v1.18.1: wake_popup 대신 화면 위 가운데 오브(미니 위젯)의 테두리 파동으로 상태를 표시한다
         idx = tray_src.index("def _on_wake_popup_state(state: str, label: str = \"\"):")
         state_block = tray_src[idx : idx + 500]
-        self.assertIn("wake_popup.set_state(state, label or None)", state_block)
-        self.assertIn("wake_popup.raise_on_top()", state_block)
+        self.assertIn("_orb_apply_wake_state(state, label)", state_block)
+        orb_idx = tray_src.index("def _orb_apply_wake_state(state: str, label: str = \"\"")
+        orb_block = tray_src[orb_idx : orb_idx + 600]
+        self.assertIn("mini.apply_wake_state(state)", orb_block)
+        self.assertIn("mini.raise_on_top()", orb_block)
         self.assertIn("bridge.wake_state.connect(_on_wake_popup_state)", tray_src)
         # 호출 팝업 표시 시 show_popup → raise_on_top
         popup_src = (PKG_ROOT / "aki_agent" / "wake_popup.py").read_text(encoding="utf-8")

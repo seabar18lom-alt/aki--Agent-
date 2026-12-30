@@ -1,4 +1,28 @@
-r"""aki-agent v1.18.0 — 👁 화면 보기(비전) 도구 `screen.look` · Gemini 기본 모델 gemini-3.5-flash-lite 전환.
+r"""aki-agent v1.18.1 — 🎨 아키 UI 6건 통합 수정(오브 단일 상태 표시·테두리 파동·슬림 진행 아크/캡슐·대화상자 최상단 비모달·HUD 숨김).
+
+v1.18.1 (2026-12-31, 하연님 실기기 피드백 "말걸면 오른쪽밑에 자꾸 네모칸 나오고 … 가운데 위에 떠있는 원 저거면
+충분하다 말할때나 일할때는 저 원 테두리가 파동치는거면 충분해 … 다운로드든 뭐든 게이지 바도 쓸데없이 커 …
+내목소리 3문장 등록은 아키 유아이 밑에 켜져서 만질수도 없고 옮기는것도 경고음뜨고 막혀"):
+1) 우하단 호출 팝업(`wake_popup`)을 트레이 런타임에서 제거 — 호출·듣는 중·생각·말하기·도구 작업 상태는
+   화면 위 가운데 원형 오브(`mini_widget`) 하나로 표시한다. `apply_wake_state()`가 테두리 잔물결 파동
+   (listening 시안·thinking 바이올렛 회전 호·speaking 민트 리플·working 앰버)을 그린다. `wake_popup.py` 모듈은
+   하위 호환·모듈 테스트용으로만 남기고 트레이에서 생성/표시하지 않는다.
+2) 다운로드·작업 진행은 초상 테두리 바로 바깥의 슬림 진행 아크(2.8px, 불확정이면 회전 호) +
+   오브 아래 초소형 다크 캡슐 한 줄(`42% 다운로드`, 최대 16자)로만 표시한다. 큰 진행 카드(320→200px,
+   막대 14→6px)와 HUD 나전 게이지(34→26px, 트랙 6→4px)는 슬림화하고, 트레이 런타임은 우하단 진행 카드를
+   띄우지 않는다.
+3) `configure_app_dialog()` — 내 목소리 3문장 등록·설정·환경 점검·승인 대화상자를 `exec()` 모달 대신
+   비모달·최상단(`WindowStaysOnTopHint`)·`WA_DeleteOnClose`로 띄우고, 열려 있는 동안 오브 최상단 재고정을
+   잠시 멈춘다(`mini.set_topmost_paused`). 모달이 HUD·오브를 비활성화해 Windows 경고음이 나고 드래그가
+   막히던 문제와, 최상단 창에 밀려 뒤에 열리던 문제를 함께 없앤다.
+4) HUD `−` 최소화 버튼을 `hide()`(`hide_to_tray`)로 바꾸고 `changeEvent(WindowStateChange+WindowMinimized)`에서도
+   잔상 없이 숨긴다. 트레이 토글·`show_and_raise()`가 최소화 상태를 풀고 깨끗하게 복귀한다.
+5) 초상 렌더러 확장 지점: `_MiniPortrait.set_frame_source(source)` + `MiniWidget.set_avatar_frame_source(source)`
+   (`frame(phase_ms)->QPixmap`) — 지금은 정지 PNG, 나중에 GIF/APNG/프레임 시퀀스·Live2D 뷰를 오브/파동/캡슐/드래그
+   코드 변경 없이 끼워 넣는다.
+6) 버전 1.18.1 · `CHANGELOG_v1.18.1.md` · `tests/test_v1181_ui_fixes.py`.
+
+v1.18.0 — 👁 화면 보기(비전) 도구 `screen.look` · Gemini 기본 모델 gemini-3.5-flash-lite 전환.
 
 v1.18.0 (2026-12-30, 하연님 요청 "비전(화면 보기) 기능을 넣어 달라" — 하스스톤 같은 카드 게임도 나중에 볼 수 있게):
 0) `gemini-2.5-flash` → `gemini-3.5-flash-lite`: Google API가 gemini-2.5-flash를 신규 사용자에게 HTTP 404로 종료해
@@ -442,4 +466,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.18.0"
+__version__ = "1.18.1"

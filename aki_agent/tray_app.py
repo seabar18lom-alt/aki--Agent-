@@ -80,7 +80,6 @@ from aki_agent.progress import (
     STATE_BUSY,
     ProgressSnapshot,
     ProgressTracker,
-    create_progress_card,
     get_progress_tracker,
     resolve_progress_enabled,
 )
@@ -104,7 +103,6 @@ from aki_agent.voice import (
     format_voice_fallback_notice_ko,
     summarize_fallback_reason_ko,
 )
-from aki_agent.wake_popup import create_wake_popup
 from aki_agent.wake_word import (
     CHUNK_SEC,
     DEFAULT_ACK_PHRASES,
@@ -271,6 +269,35 @@ def format_approval_card(item: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def configure_app_dialog(dialog: Any, *, topmost: bool = True) -> Any:
+    """v1.18.1: 앱 대화상자를 비모달·최상단·닫을 때 자동 삭제로 설정한다(PySide6 지연 import).
+
+    모달 `exec()`는 다른 앱 창(HUD·미니 위젯)을 비활성화해 클릭 시 Windows 경고음이 나고 드래그를 막으며,
+    최상단 HUD·오브 재고정 타이머에 밀려 뒤에 열린다. 그래서 앱 대화상자는 이 설정 후
+    `show()` → `raise_()` → `activateWindow()`로 띄운다.
+    """
+    from PySide6.QtCore import Qt
+
+    try:
+        dialog.setModal(False)
+    except Exception:
+        pass
+    try:
+        dialog.setWindowModality(Qt.WindowModality.NonModal)
+    except Exception:
+        pass
+    if topmost:
+        try:
+            dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        except Exception:
+            pass
+    try:
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    except Exception:
+        pass
+    return dialog
+
+
 APPROVAL_DIALOG_STYLE = """
 QDialog#approvalDialog { background-color: #0f172a; }
 QDialog#approvalDialog QLabel { color: #e2e8f0; background: transparent; }
@@ -317,7 +344,8 @@ def create_approval_dialog(controller: Any, parent: Any = None, on_changed: Call
             super().__init__(parent_widget)
             self.setObjectName("approvalDialog")
             self.setWindowTitle("아키 승인 대기")
-            self.setModal(True)
+            # v1.18.1: 비모달 — 승인 창이 열려 있어도 HUD·오브를 막거나 최소화하지 않는다
+            self.setModal(False)
             self.resize(580, 540)
             self.setMinimumWidth(460)
             self._controller = controller
@@ -3011,6 +3039,74 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     # v1.10.0: 트레이 메뉴 승인 대기 건수(지연 생성) — _refresh_status_views에서 갱신
     approval_menu_rt: dict[str, Any] = {"action": None, "dialog": None}
 
+    # v1.18.1: 앱 대화상자(내 목소리 3문장 등록·설정·환경 점검·승인)를 비모달 최상단으로 띄워
+    #  HUD/미니 위젯을 막거나(모달 → Windows 경고음·드래그 불가) 뒤로 밀리지 않게 한다.
+    dialog_rt: dict[str, Any] = {"dialogs": {}}
+
+    def _has_open_app_dialogs() -> bool:
+        return any(bool(d) for d in dialog_rt["dialogs"].values())
+
+    def _overlay_set_dialog_open(open_flag: bool) -> None:
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.set_topmost_paused(bool(open_flag))
+            except Exception:
+                pass
+
+    def _show_app_dialog(dlg: Any, key: str, *, topmost: bool = True) -> Any:
+        """v1.18.1: 대화상자를 비모달·최상단·활성화 상태로 띄운다(exec() 모달 루프 금지).
+
+        모달 QDialog.exec()는 다른 앱 창(HUD·미니 위젯)을 비활성화해 클릭 시 Windows 경고음이 나고
+        드래그가 막히며, 최상단 HUD·오브 재고정 타이머에 밀려 뒤에 열리는 원인이었다.
+        """
+        dialogs = dialog_rt["dialogs"]
+        prev = dialogs.get(key)
+        if prev is not None:
+            try:
+                if prev.isVisible():
+                    prev.raise_()
+                    prev.activateWindow()
+                    return prev
+            except Exception:
+                pass
+        configure_app_dialog(dlg, topmost=topmost)
+        dialogs[key] = dlg
+        if key == "approvals":
+            approval_menu_rt["dialog"] = dlg
+
+        def _cleanup(*_args: Any, _dlg: Any = dlg, _key: str = key) -> None:
+            if dialogs.get(_key) is _dlg:
+                dialogs.pop(_key, None)
+            if _key == "approvals" and approval_menu_rt.get("dialog") is _dlg:
+                approval_menu_rt["dialog"] = None
+            _overlay_set_dialog_open(_has_open_app_dialogs())
+            try:
+                _refresh_status_views()
+            except Exception:
+                pass
+
+        try:
+            dlg.finished.connect(_cleanup)
+        except Exception:
+            pass
+        try:
+            dlg.destroyed.connect(_cleanup)
+        except Exception:
+            pass
+        _overlay_set_dialog_open(True)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        if topmost:
+            try:
+                from aki_agent.topmost import apply_win32_topmost
+
+                apply_win32_topmost(int(dlg.winId()))
+            except Exception:
+                pass
+        return dlg
+
     def _apply_appearance_to_hud(msg: object):
         hud = hud_rt.get("window")
         if hud is not None and isinstance(msg, dict):
@@ -3162,19 +3258,23 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             except Exception:
                 pass
 
-    # --- v0.7.0 '아키야' 호출어 · 미니 팝업 ---
-    wake_popup = create_wake_popup(base_dir=controller.base_dir)
-    wake_popup.hide()
-    # v1.11.0: 호출 팝업 최상단 재고정 주기(기본 1000ms) — config.hud.topmost_refresh_ms
-    try:
-        hud_cfg0 = controller.hud_settings()
-        wake_popup.set_topmost_refresh_ms(hud_cfg0.get("topmost_refresh_ms", 1000))
-        wake_popup.set_always_on_top(bool(hud_cfg0.get("always_on_top", True)))
-    except Exception:
-        pass
+    # --- v0.7.0 '아키야' 호출어 --- v1.18.1: 우하단 호출 팝업(네모칸) 제거, 화면 위 가운데 원형 오브로 통합 ---
     wake_rt: dict[str, Any] = {"conversation": None, "listener": None, "stt_status": "", "pinned": False}
     # v1.4.0: 워치독 재시작이 반복될 때 같은 오류 토스트를 30초마다 띄우지 않는다.
     wake_err_alert = {"msg": "", "ts": 0.0}
+
+    def _orb_apply_wake_state(state: str, label: str = "") -> None:
+        """v1.18.1: 호출 상태를 우하단 팝업 대신 화면 위 가운데 원형 오브의 테두리 파동으로 표시한다."""
+        mini = mini_rt.get("widget")
+        if mini is None:
+            return
+        try:
+            mini.apply_wake_state(state)
+            if label:
+                mini.set_wake_text(str(label))
+            mini.raise_on_top()
+        except Exception:
+            pass
 
     def _on_wake_transcript(text: str, phrase):
         conv = wake_rt.get("conversation")
@@ -3199,7 +3299,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         bridge.status_refresh.emit()
 
     def _on_wake_state_for_appearance(state: str, label: str):
-        """v1.4.0: 호출 팝업 상태를 v0.4 외형 신호(base: idle/talking/working)로 브리지한다."""
+        """v1.4.0: 호출 상태를 v0.4 외형 신호(base: idle/talking/working)와 오브 파동 상태로 브리지한다."""
         bridge.wake_state.emit(state, label)
         try:
             controller.appearance_bridge.emit_wake_state(state)
@@ -3207,7 +3307,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             pass
 
     def _wake_speak(text: str) -> None:
-        """v0.7.2: 호출 팝업 음성 재생 래퍼 — 폴백이 새로 시작되면 팝업·트레이에 1회 알린다."""
+        """v0.7.2: 호출 음성 재생 래퍼 — 폴백이 새로 시작되면 오브 툴팁·트레이에 1회 알린다."""
         controller.speak_for_wake(text)
         note = str(getattr(controller, "last_voice_notice", "") or "")
         if note:
@@ -3248,13 +3348,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 pass
         wake_rt["conversation"] = None
         controller.wake_listener = None
-        wake_popup.hide_popup()
+        _orb_apply_wake_state("idle")
 
     def _start_wake_runtime(*, notify_missing: bool = False):
         _stop_wake_runtime()
         wcfg = controller.wake_config
         wake_rt["pinned"] = False
-        wake_popup.set_pinned(False)
+        _orb_apply_wake_state("idle")
         if not wcfg.enabled:
             controller.last_wake_status = "음성 호출 꺼짐"
             controller.wake_listener = None
@@ -3291,15 +3391,19 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     def _wake_open_popup():
         conv = _ensure_wake_conversation()
         if not conv.open_manual():
-            wake_popup.show_popup()
+            mini = mini_rt.get("widget")
+            if mini is not None:
+                try:
+                    mini.raise_on_top()
+                except Exception:
+                    pass
 
     def _wake_call_test():
         conv = _ensure_wake_conversation()
         listener = wake_rt.get("listener")
         started = conv.handle_wake("아키야")
         if not started:
-            wake_popup.show_popup()
-            bridge.wake_notice.emit('“아키야” 호출 테스트: 이미 응답 중이거나 팝업이 열려 있어요.')
+            bridge.wake_notice.emit('“아키야” 호출 테스트: 이미 응답 중이거나 호출 대화가 열려 있어요.')
             return
         if listener is None:
             bridge.wake_notice.emit("질문 듣기는 비활성 — STT 엔진을 설치하면 마이크 질문도 들을 수 있어요")
@@ -3321,67 +3425,74 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     def _on_wake_pin(checked: bool):
         wake_rt["pinned"] = bool(checked)
-        wake_popup.set_pinned(bool(checked))
         conv = wake_rt.get("conversation")
         if conv is not None:
             conv.set_pinned(bool(checked))
 
     def _on_wake_popup_state(state: str, label: str = ""):
-        """v1.11.0: 상태 변경(듣는 중·생각·발화 시작) 때마다 호출 팝업을 최상단으로 다시 올린다(포커스 비탈취)."""
-        wake_popup.set_state(state, label or None)
-        try:
-            wake_popup.raise_on_top()
-        except Exception:
-            pass
+        """v1.18.1: 상태 변경(듣는 중·생각·발화 시작·대기)을 화면 위 가운데 오브의 테두리 파동으로 표시한다."""
+        _orb_apply_wake_state(state, label)
 
-    bridge.wake_show.connect(lambda: (wake_popup.set_pinned(bool(wake_rt.get("pinned", False))), wake_popup.show_popup()))
-    bridge.wake_hide.connect(wake_popup.hide_popup)
+    def _on_wake_show():
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.apply_wake_state("listening")
+                mini.raise_on_top()
+            except Exception:
+                pass
+
+    def _on_wake_assistant_text(text: str):
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.set_wake_text(text)
+            except Exception:
+                pass
+
+    def _on_wake_notice(msg: str):
+        mini = mini_rt.get("widget")
+        if mini is not None:
+            try:
+                mini.set_wake_text(msg)
+            except Exception:
+                pass
+
+    bridge.wake_show.connect(_on_wake_show)
+    bridge.wake_hide.connect(lambda: _orb_apply_wake_state("idle"))
     bridge.wake_state.connect(_on_wake_popup_state)
-    bridge.wake_assistant_text.connect(wake_popup.set_assistant_text)
-    bridge.wake_notice.connect(wake_popup.set_notice)
+    bridge.wake_assistant_text.connect(_on_wake_assistant_text)
+    bridge.wake_notice.connect(_on_wake_notice)
     bridge.wake_alert.connect(
         lambda msg: (_refresh_status_views(), tray.showMessage("aki-agent 음성 호출", msg, icon, 7000))
     )
     bridge.voice_notice.connect(
         lambda msg: (
-            wake_popup.set_notice(msg),
+            _on_wake_notice(msg),
             _refresh_status_views(),
             tray.showMessage("aki-agent 목소리 안내", msg, icon, 7000),
         )
     )
     bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
 
-    # v1.2.0: 텍스트 대화창을 제거했다. 팝업에는 핀 고정·닫기 신호만 연결한다.
-    wake_popup.pin_toggled.connect(_on_wake_pin)
-    wake_popup.close_clicked.connect(lambda: _ensure_wake_conversation().hide_manual("user"))
-
-    # --- v0.8.0 실제 측정 기반 진행률 표시(트레이 아이콘·툴팁 · 미니 진행 카드 · 호출 팝업 상태 영역) ---
+    # --- v0.8.0 실제 측정 기반 진행률 표시 — v1.18.1: 오브의 슬림 진행 아크 + 초소형 캡슐(우하단 카드·팝업 없음) ---
     icon_busy = _create_default_icon(busy=True)
-
-    def _mini_widget_rect() -> tuple[int, int, int, int] | None:
-        """v1.12.1: 보이는 아키 미니 위젯 사각형 — 진행 카드가 겹치지 않게 피한다."""
-        mini = mini_rt.get("widget")
-        if mini is None:
-            return None
-        try:
-            if not mini.isVisible():
-                return None
-            return (int(mini.x()), int(mini.y()), int(mini.width()), int(mini.height()))
-        except Exception:
-            return None
-
-    progress_card = create_progress_card(avoid_rect_provider=_mini_widget_rect)
-    progress_card.hide()
 
     def _apply_progress(snap: ProgressSnapshot):
         try:
             if snap.enabled and snap.state == STATE_BUSY:
                 tray.setIcon(icon_busy)
-                wake_popup.set_progress(snap.percent, snap.headline())
             else:
                 tray.setIcon(icon)
-                wake_popup.clear_progress()
-            progress_card.apply_snapshot(snap)
+            mini = mini_rt.get("widget")
+            if mini is not None:
+                try:
+                    if snap.showable:
+                        mini.set_progress(snap.percent, snap.stage_label or snap.title or "", snap.state)
+                    else:
+                        mini.clear_progress()
+                except Exception:
+                    pass
             tray.setToolTip(controller.tooltip_text())
         except Exception:
             pass
@@ -3925,7 +4036,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             btn_vid_close.clicked.connect(edlg.reject)
             close_row.addWidget(btn_vid_close)
             elay.addLayout(close_row)
-            edlg.exec()
+            _show_app_dialog(edlg, "voice_enroll")
 
         def _delete_voice_id_profile():
             _ok, msg = controller.delete_voice_id_profile()
@@ -4069,7 +4180,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         btn_save.clicked.connect(_do_save)
         btn_cancel.clicked.connect(dlg.reject)
-        dlg.exec()
+        _show_app_dialog(dlg, "settings")
 
     # 환경 점검 창
     def _open_env_check():
@@ -4084,7 +4195,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         btn = QPushButton("닫기")
         btn.clicked.connect(dlg.accept)
         lay.addWidget(btn)
-        dlg.exec()
+        _show_app_dialog(dlg, "env_check")
 
     def _voice_test():
         def _worker():
@@ -4270,7 +4381,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         btn_close.clicked.connect(edlg.reject)
         crow.addWidget(btn_close)
         elay.addLayout(crow)
-        edlg.exec()
+        # v1.18.1: 모달 exec() 대신 비모달·최상단으로 띄운다 — HUD/오브를 막지 않고 위에 표시
+        _show_app_dialog(edlg, "voice_enroll")
 
     def _hud_actions() -> dict[str, Any]:
         """v1.13.0: 나전칠기 HUD 5개 탭 액션 콜백 묶음."""
@@ -4492,10 +4604,6 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             controller.update_hud_settings(always_on_top=bool(enabled))
         except Exception:
             pass
-        try:
-            wake_popup.set_always_on_top(bool(enabled))
-        except Exception:
-            pass
 
     def _on_mini_click_through(enabled: bool):
         try:
@@ -4551,6 +4659,11 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 mini.apply_appearance_state(controller.appearance_bridge.last_state)
             except Exception:
                 pass
+            if _has_open_app_dialogs():
+                try:
+                    mini.set_topmost_paused(True)
+                except Exception:
+                    pass
             mini_rt["widget"] = mini
         return mini
 
@@ -4702,18 +4815,25 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     approval_menu_rt["action"] = act_approvals
 
     def _open_approvals():
-        """v1.10.0: `⏳ 승인 대기 (N건)` — 승인/거부 버튼 전용 다이얼로그를 연다."""
-        dlg = create_approval_dialog(controller, on_changed=_refresh_status_views)
-        approval_menu_rt["dialog"] = dlg
-        try:
-            dlg.exec()
-        finally:
-            approval_menu_rt["dialog"] = None
+        """v1.10.0: `⏳ 승인 대기 (N건)` — 승인/거부 버튼 전용 다이얼로그를 연다.
+
+        v1.18.1: 모달 exec() 대신 비모달·최상단으로 띄워 HUD·오브 드래그를 막지 않는다.
+        """
+        existing = approval_menu_rt.get("dialog")
+        if existing is not None:
             try:
-                dlg.deleteLater()
+                if existing.isVisible():
+                    existing.raise_()
+                    existing.activateWindow()
+                    return
             except Exception:
                 pass
-            _refresh_status_views()
+        dlg = create_approval_dialog(controller, on_changed=_refresh_status_views)
+        try:
+            dlg.setModal(False)
+        except Exception:
+            pass
+        _show_app_dialog(dlg, "approvals")
 
     act_approvals.triggered.connect(_open_approvals)
 

@@ -361,7 +361,8 @@ def set_global_progress_tracker(tracker: ProgressTracker) -> ProgressTracker:
 # 미니 진행 카드 UI (PySide6 지연 import, wake_popup과 같은 다크 글래스 스타일)
 # ---------------------------------------------------------------------------
 
-CARD_WIDTH = 320
+# v1.18.1: 진행 카드도 슬림하게 — 320→200px, 막대 14→6px (런타임 기본 표시는 오브 아크+캡슐)
+CARD_WIDTH = 200
 CARD_BG_RGBA = "rgba(12, 18, 32, 214)"
 CARD_BORDER = "rgba(76, 201, 240, 120)"
 CARD_ACCENT = "#38BDF8"
@@ -379,23 +380,23 @@ def build_progress_card_stylesheet() -> str:
         border: 1px solid {CARD_BORDER};
         border-radius: 16px;
     }}
-    QLabel#progressTitle {{ color: #F8FAFC; font-size: 13px; font-weight: 700; background: transparent; }}
-    QLabel#progressStage {{ color: #CBD5E1; font-size: 11px; background: transparent; }}
-    QLabel#progressPercent {{ color: {CARD_ACCENT}; font-size: 13px; font-weight: 700; background: transparent; }}
-    QLabel#progressElapsed {{ color: #94A3B8; font-size: 10px; background: transparent; }}
+    QLabel#progressTitle {{ color: #F8FAFC; font-size: 11px; font-weight: 700; background: transparent; }}
+    QLabel#progressStage {{ color: #CBD5E1; font-size: 10px; background: transparent; }}
+    QLabel#progressPercent {{ color: {CARD_ACCENT}; font-size: 11px; font-weight: 700; background: transparent; }}
+    QLabel#progressElapsed {{ color: #94A3B8; font-size: 9px; background: transparent; }}
     QProgressBar#progressBar {{
-        border: 1px solid rgba(148, 163, 184, 90);
-        border-radius: 6px;
-        background: rgba(148, 163, 184, 36);
+        border: 1px solid rgba(148, 163, 184, 70);
+        border-radius: 3px;
+        background: rgba(148, 163, 184, 30);
         text-align: center;
         color: #E2E8F0;
-        font-size: 10px;
-        min-height: 14px;
-        max-height: 14px;
+        font-size: 9px;
+        min-height: 6px;
+        max-height: 6px;
     }}
     QProgressBar#progressBar::chunk {{
         background-color: {CARD_ACCENT};
-        border-radius: 5px;
+        border-radius: 2px;
     }}
     """
 
@@ -609,20 +610,20 @@ def create_progress_card(parent: Any = None, avoid_rect_provider: Callable[[], A
             self._hide_timer.timeout.connect(self.hide)
 
             outer = QVBoxLayout(self)
-            outer.setContentsMargins(12, 12, 12, 12)
+            outer.setContentsMargins(8, 8, 8, 8)
             outer.setSpacing(0)
             self.card = QFrame()
             self.card.setObjectName("progressCard")
             shadow = QGraphicsDropShadowEffect(self.card)
-            shadow.setBlurRadius(28)
-            shadow.setOffset(0, 8)
+            shadow.setBlurRadius(18)
+            shadow.setOffset(0, 5)
             shadow.setColor(QColor(0, 0, 0, 160))
             self.card.setGraphicsEffect(shadow)
             outer.addWidget(self.card)
 
             lay = QVBoxLayout(self.card)
-            lay.setContentsMargins(14, 12, 14, 12)
-            lay.setSpacing(7)
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(4)
 
             top_row = QHBoxLayout()
             self.title_label = QLabel("아키 작업")
@@ -665,11 +666,11 @@ def create_progress_card(parent: Any = None, avoid_rect_provider: Callable[[], A
                 self.bar.setRange(0, 100)
                 self.bar.setValue(int(snap.percent) if snap.percent is not None else (100 if snap.state == STATE_DONE else 0))
             if snap.state == STATE_DONE:
-                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_DONE}; border-radius: 5px; }}")
+                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_DONE}; border-radius: 2px; }}")
             elif snap.state == STATE_FAILED:
-                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_FAIL}; border-radius: 5px; }}")
+                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_FAIL}; border-radius: 2px; }}")
             else:
-                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_ACCENT}; border-radius: 5px; }}")
+                self.bar.setStyleSheet(f"QProgressBar#progressBar::chunk {{ background-color: {CARD_ACCENT}; border-radius: 2px; }}")
             self.adjustSize()
             self._position_bottom_right()
             if snap.state in (STATE_DONE, STATE_FAILED):

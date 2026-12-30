@@ -1,6 +1,14 @@
-# aki-agent v1.18.0
+# aki-agent v1.18.1
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 PWA 리모컨(Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.18.1 핵심 변경 (🎨 오브 하나로 상태 통합 · 테두리 파동 · 슬림 진행 아크/캡슐 · 대화상자 최상단 비모달 · HUD 숨김)
+- **우하단 호출 팝업(네모칸) 제거, 화면 위 가운데 원형 오브로 통합**: 트레이 런타임은 `wake_popup`을 더 이상 만들거나 띄우지 않습니다. '아키야' 호출·듣는 중·생각·말하기·도구 작업 상태는 화면 위 가운데 원형 오브(`aki_agent/mini_widget.py`) 하나로만 보여 주고, 상태마다 원 테두리가 잔물결처럼 파동칩니다 — listening 시안(`#38BDF8`) 리플, thinking 바이올렛(`#A78BFA`) 회전 호 + 잔물결, speaking/talking 민트(`#5EEAD4`) 리플, working 앰버(`#F5C86B`) 회전 호, idle 은은한 호흡. (`apply_wake_state()`, `ORB_STATE_COLORS`)
+- **다운로드·작업 게이지 슬림화**: 진행률은 초상 테두리 바로 바깥의 얇은 진행 아크(2.8px, 불확정이면 회전 호) + 진행 중에만 원 아래에 붙는 초소형 다크 캡슐 한 줄(`42% 다운로드`, 최대 16자, 캡슐이 보일 때만 118→138px)로만 표시합니다. 우하단 진행 카드는 런타임에서 띄우지 않고, 모듈 카드도 320→200px·막대 14→6px로 줄였으며 HUD 나전 게이지도 34→26px·트랙 6→4px로 슬림화했습니다.
+- **"내 목소리 3문장 등록" 창이 아키 UI 뒤에 깔리던 Z-순서 + 모달 경고음·드래그 차단 수정**: `configure_app_dialog()`가 등록·설정·환경 점검·승인 대화상자를 `exec()` 모달 대신 **비모달 · 최상단(`WindowStaysOnTopHint`) · `WA_DeleteOnClose`**로 띄우고, 대화상자가 열려 있는 동안 오브의 1초 최상단 재고정을 잠시 멈춥니다(`mini.set_topmost_paused`). 모달 창이 HUD·오브를 비활성화해 클릭 시 Windows 경고음이 나고 드래그가 막히던 원인을 없앴습니다.
+- **HUD `−` 최소화 잔상 제거**: `hud_window.py`의 최소화 버튼을 `showMinimized` 대신 `hide()`(`hide_to_tray`)로 바꾸고, `changeEvent(WindowStateChange+WindowMinimized)`에서도 DWM 좌상단 슬라이버 없이 숨깁니다. 트레이 `📊 HUD 상태창` 토글·`show_and_raise()`가 최소화 상태를 풀고 깔끔하게 복귀합니다.
+- **초상 애니메이션 확장 지점**: `MiniWidget.set_avatar_frame_source(source)` / `_MiniPortrait.set_frame_source(source)` — `frame(phase_ms) -> QPixmap` 소스만 갈아 끼우면 나중에 GIF/APNG/프레임 시퀀스나 Live2D·QWebEngine 뷰를 오브 테두리 파동·진행 아크·캡슐·드래그 코드 변경 없이 붙일 수 있습니다(현재는 정지 PNG).
+- **검증**: 신규 `tests/test_v1181_ui_fixes.py` — 오브 상태별 파동 렌더 차이·진행 아크/캡슐/자동 숨김·프레임 소스 확장·대화상자 비모달 최상단 설정·HUD 숨김/복귀·트레이 소스 계약. **한계(솔직히)**: Windows 실기기에서 DWM 잔상·파동 애니메이션의 실제 부드러움·대화상자 최상단 체감은 하연님 PC에서 확인이 필요합니다(로컬 오프스크린 렌더·단위 테스트로만 검증). 자세한 내용은 `CHANGELOG_v1.18.1.md`를 참고하세요.
 
 ## v1.18.0 핵심 변경 (👁 화면 보기(비전) 도구 `screen.look` · Gemini 기본 모델 `gemini-3.5-flash-lite` 전환)
 - **새 읽기 전용 도구 `screen.look` (`aki_agent/vision_tools.py` 신규)**: 아키가 말로 화면에 무엇이 보이는지·무엇을 눌러야 하는지 물으면 그 순간 **주 모니터(기본 1)를 한 번만** 캡처해 비전 모델에게 보여 주고 한국어 답을 돌려줍니다. 캡처는 Skydive MCP `screenshot` 원본 base64(**디스크 저장 없음**) → 실패 시 기존 폴백 PySide6 QScreen(메모리) → Pillow ImageGrab 순이며, 큰 화면은 `vision.max_width`(기본 1600)·`vision.max_height`(1200) 안에 맞게 Pillow(없으면 Qt QImage)로 축소해 PNG로 인코딩하고 `vision.max_image_bytes`(기본 2,000,000)를 넘으면 더 줄입니다. 두 라이브러리가 없으면 원본 그대로 보냅니다. 전송은 `brain.fallback_api` OpenAI 호환 `/chat/completions`의 `image_url` data URL이며, `brain.fallback_api`가 꺼져 있거나 API 키 환경 변수(`GEMINI_API_KEY`)가 없으면 **캡처조차 하지 않고** 크래시 없이 "비전 모델을 쓸 수 없어요" 한국어 안내를 돌려줍니다.

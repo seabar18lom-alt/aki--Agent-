@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.18.0",
+  "version": "1.18.1",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -353,7 +353,7 @@
     "avatar_path": "",
     "widget_anchor": "top_center",
     "theme": "najeon_dark",
-    "note": "v1.12.1: 화면 위 가운데 투명 미니 위젯과 최상단 오버레이 설정입니다(보이스 전용). mini_widget_enabled=true면 트레이 시작 시 주 모니터 화면 위 가운데(가로 중앙, 상단 12px)에 공식 아키 초상 원형 포트레이트(72px) + 상태 반응 글로우 링 + 반투명 다크 알약 AKI ● 배지 위젯을 표시합니다(클릭=HUD 상태창 토글, 우클릭=HUD 상태창/승인 대기/항상 위 유지/클릭 투과/위젯 숨기기). avatar_path는 선택 항목으로 외부 PNG 초상으로 바꿀 때만 경로를 적습니다(빈 문자열=번들 assets/aki_mini_avatar.png 공식 아키 초상, 없으면 모노그램 폴백). widget_x/widget_y는 드래그로 옮긴 위치를 기억합니다(null이면 기본 화면 위 가운데). position_version은 위치 규칙 버전으로 v1.12.1은 2이며, 예전(v1.11.x) 우하단 자동 좌표로 저장된 설정은 업데이트 후 처음 한 번만 위 가운데로 옮기고 사용자가 드래그한 좌표는 그대로 둡니다. always_on_top=true면 호출 팝업과 위젯을 Windows SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)로 포커스(게임 키보드 입력)를 빼앗지 않고 최상단에 올리고 topmost_refresh_ms(100~10000, 기본 1000)마다 재고정합니다. click_through=true면 게임 중 마우스 클릭이 위젯을 통과합니다(기본 false). 한계(솔직히): 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, 구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다. 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지). v1.13.0: HUD 창이 나전칠기(자개) 홀로그램 통합 HUD(프레임리스 반투명 딥 네이비-청록 옻칠 유리, 자개 무지개 그라데이션·전통 문양, 5탭 사이드 레일, 전신 상호작용 로비 모드, 디코 대리 모드 토글)로 바뀌었습니다. 미니 위젯 설정은 그대로입니다."
+    "note": "v1.12.1: 화면 위 가운데 투명 미니 위젯과 최상단 오버레이 설정입니다(보이스 전용). mini_widget_enabled=true면 트레이 시작 시 주 모니터 화면 위 가운데(가로 중앙, 상단 12px)에 공식 아키 초상 원형 포트레이트(72px) + 상태 반응 글로우 링 + 반투명 다크 알약 AKI ● 배지 위젯을 표시합니다(클릭=HUD 상태창 토글, 우클릭=HUD 상태창/승인 대기/항상 위 유지/클릭 투과/위젯 숨기기). avatar_path는 선택 항목으로 외부 PNG 초상으로 바꿀 때만 경로를 적습니다(빈 문자열=번들 assets/aki_mini_avatar.png 공식 아키 초상, 없으면 모노그램 폴백). widget_x/widget_y는 드래그로 옮긴 위치를 기억합니다(null이면 기본 화면 위 가운데). position_version은 위치 규칙 버전으로 v1.12.1은 2이며, 예전(v1.11.x) 우하단 자동 좌표로 저장된 설정은 업데이트 후 처음 한 번만 위 가운데로 옮기고 사용자가 드래그한 좌표는 그대로 둡니다. always_on_top=true면 호출 팝업과 위젯을 Windows SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)로 포커스(게임 키보드 입력)를 빼앗지 않고 최상단에 올리고 topmost_refresh_ms(100~10000, 기본 1000)마다 재고정합니다. click_through=true면 게임 중 마우스 클릭이 위젯을 통과합니다(기본 false). 한계(솔직히): 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, 구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다. 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지). v1.13.0: HUD 창이 나전칠기(자개) 홀로그램 통합 HUD(프레임리스 반투명 딥 네이비-청록 옻칠 유리, 자개 무지개 그라데이션·전통 문양, 5탭 사이드 레일, 전신 상호작용 로비 모드, 디코 대리 모드 토글)로 바뀌었습니다. 미니 위젯 설정은 그대로입니다.v1.18.1: 아키 상태 표시는 화면 위 가운데 원형 오브(테두리 파동·슬림 진행 아크·진행 중에만 보이는 초소형 상태 캡슐) 하나로 통합하며 우하단 팝업·진행 카드는 쓰지 않습니다."
   },
   "discord_proxy": {
     "enabled": false,

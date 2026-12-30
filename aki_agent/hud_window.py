@@ -884,7 +884,7 @@ def create_hud_window(
     start_tab: str = "home",
 ) -> Any:
     """PySide6 나전칠기 홀로그램 통합 HUD 인스턴스를 만든다(지연 import)."""
-    from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+    from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
     from PySide6.QtGui import (
         QBrush,
         QColor,
@@ -1225,7 +1225,8 @@ def create_hud_window(
         def __init__(self, key: str) -> None:
             super().__init__()
             self.setObjectName(f"gauge{key}")
-            self.setFixedHeight(34)
+            # v1.18.1: 큰 게이지 바 축소 — 34→26px, 트랙 6→4px
+            self.setFixedHeight(26)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             self._key = key
             self._value_text = "—"
@@ -1253,36 +1254,36 @@ def create_hud_window(
             h = float(self.height())
             # 라벨
             f = QFont("Malgun Gothic", 1)
-            f.setPixelSize(11)
+            f.setPixelSize(10)
             f.setBold(True)
             p.setFont(f)
             p.setPen(QColor("#8FD9E2"))
-            p.drawText(QRectF(0, 0, 46, 16), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._key)
+            p.drawText(QRectF(0, 0, 46, 15), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._key)
             # 값
             f2 = QFont("Malgun Gothic", 1)
-            f2.setPixelSize(11)
+            f2.setPixelSize(10)
             p.setFont(f2)
             p.setPen(QColor("#E6F7FA"))
-            value_rect = QRectF(48, 0, w - 48, 16)
+            value_rect = QRectF(48, 0, w - 48, 15)
             p.drawText(
                 value_rect,
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
                 self._value_text[:44],
             )
-            # 트랙
-            track = QRectF(0.0, 20.0, w, 6.0)
+            # 트랙 (얇은 4px)
+            track = QRectF(0.0, 18.0, w, 4.0)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(18, 46, 60, 190))
-            p.drawRoundedRect(track, 3.0, 3.0)
+            p.drawRoundedRect(track, 2.0, 2.0)
             # 자개 글로우 채움
             if self._ratio > 0.0:
-                fill_w = max(6.0, w * self._ratio)
-                fill = QRectF(0.0, 20.0, fill_w, 6.0)
-                glow = QColor(92, 225, 230, 70)
+                fill_w = max(5.0, w * self._ratio)
+                fill = QRectF(0.0, 18.0, fill_w, 4.0)
+                glow = QColor(92, 225, 230, 60)
                 p.setBrush(glow)
-                p.drawRoundedRect(QRectF(0.0, 18.5, fill_w, 9.0), 4.0, 4.0)
+                p.drawRoundedRect(QRectF(0.0, 16.8, fill_w, 6.4), 3.2, 3.2)
                 p.setBrush(QBrush(_najeon_gradient(0.0, 0.0, w, 0.0)))
-                p.drawRoundedRect(fill, 3.0, 3.0)
+                p.drawRoundedRect(fill, 2.0, 2.0)
             p.end()
 
     class _HudBackgroundMixin:
@@ -1506,8 +1507,9 @@ def create_hud_window(
             header.addStretch(1)
             self.min_button = QPushButton("−")
             self.min_button.setObjectName("winButton")
-            self.min_button.setToolTip("최소화")
-            self.min_button.clicked.connect(self.showMinimized)
+            self.min_button.setToolTip("숨기기 (트레이에서 다시 열기)")
+            # v1.18.1: showMinimized는 Windows DWM이 좌상단 잔상을 남겨서 → OS 최소화 대신 hide()
+            self.min_button.clicked.connect(self.hide_to_tray)
             self.close_button = QPushButton("×")
             self.close_button.setObjectName("winButton")
             self.close_button.setToolTip("HUD 닫기")
@@ -2223,11 +2225,19 @@ def create_hud_window(
 
         def show_and_raise(self) -> None:
             self._closed = False
+            # v1.18.1: hide()로 내려 두었거나 OS 최소화 상태가 남아 있으면 먼저 정상 상태로 되돌린다.
+            if self.windowState() & (Qt.WindowState.WindowMinimized | Qt.WindowState.WindowMaximized):
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
             self.show()
             self.raise_()
             self.activateWindow()
             self.start_timers()
             self.request_snapshot()
+
+        def hide_to_tray(self) -> None:
+            """v1.18.1: 최소화 버튼 — OS 최소화(DWM 잔상) 대신 위젯을 숨긴다. 트레이 토글·show_and_raise로 복귀."""
+            self._drag_offset = None
+            self.hide()
 
         # =====================================================================
         # 탭 전환
@@ -2842,6 +2852,21 @@ def create_hud_window(
         # =====================================================================
         # Qt 표시/숨김
         # =====================================================================
+        def changeEvent(self, event: Any) -> None:  # noqa: N802
+            # v1.18.1: OS 최소화(WindowStateChange + WindowMinimized)가 되면 DWM 잔상 대신 조용히 hide()한다.
+            if event.type() == QEvent.Type.WindowStateChange and (
+                self.windowState() & Qt.WindowState.WindowMinimized
+            ):
+                QTimer.singleShot(0, self._hide_after_minimize)
+            super().changeEvent(event)
+
+        def _hide_after_minimize(self) -> None:
+            if not self.isVisible():
+                return
+            if self.windowState() & Qt.WindowState.WindowMinimized:
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.hide()
+
         def showEvent(self, event: Any) -> None:  # noqa: N802
             self._closed = False
             super().showEvent(event)

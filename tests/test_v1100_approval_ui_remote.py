@@ -159,9 +159,9 @@ class TestV1100Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.18.0")
+        self.assertEqual(aki_agent.__version__, "1.18.1")
         example = _example()
-        self.assertEqual(example["version"], "1.18.0")
+        self.assertEqual(example["version"], "1.18.1")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.10.0.md"
         self.assertTrue(changelog.is_file())
@@ -197,7 +197,7 @@ class TestV1100Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.18.0", readme)
+        self.assertIn("# aki-agent v1.18.1", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.10.0.md", readme)
         for token in (
@@ -215,7 +215,7 @@ class TestV1100Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.18.0")
+            self.assertEqual(cfg.version, "1.18.1")
 
             # 기존 사용자 agent.json(버전 1.9.0)도 병합 로드로 도구 기본값이 채워진다.
             _copy_config_tree(root, agent_json={"version": "1.9.0", "tools": {"disabled": []}})
@@ -784,7 +784,7 @@ class TestMailboxApprovalActions(unittest.TestCase):
             self.assertTrue(out["available"])
             self.assertEqual(out["count"], 0)
             self.assertEqual(out["items"], [])
-            self.assertEqual(out["version"], "1.18.0")
+            self.assertEqual(out["version"], "1.18.1")
 
             watcher2 = self._watcher(tmp)
             res2 = watcher2.execute_job_dict({"request_id": "alist-2", "action": "approval.list"})
