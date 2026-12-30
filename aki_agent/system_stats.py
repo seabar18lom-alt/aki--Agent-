@@ -21,13 +21,17 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 NVIDIA_SMI_QUERY = "name,memory.total,memory.used,memory.free"
 DEFAULT_NVIDIA_TIMEOUT_S = 2.0
-DEFAULT_STATS_TTL_S = 2.0
+DEFAULT_STATS_TTL_S = 6.0
+CPU_WARMUP_SLEEP_SEC = 0.1
+_CPU_WARMUP_LOCK = threading.Lock()
+_CPU_WARMED_IDS: set[int] = set()
 
 _AUTO = object()
 
@@ -181,7 +185,19 @@ def _read_psutil_ram(psutil_mod: Any) -> dict[str, Any]:
 
 
 def _read_psutil_cpu(psutil_mod: Any) -> float | None:
+    # v1.17.0: psutil.cpu_percent(interval=None)의 첫 호출은 기준값이 없어 항상 0%를 돌려준다.
+    # psutil 모듈별로 한 번만 기준값을 잡고 잠시 기다려 첫 측정값도 의미 있게 만든다.
     try:
+        with _CPU_WARMUP_LOCK:
+            first = id(psutil_mod) not in _CPU_WARMED_IDS
+            if first:
+                _CPU_WARMED_IDS.add(id(psutil_mod))
+        if first:
+            try:
+                psutil_mod.cpu_percent(interval=None)
+            except Exception:
+                pass
+            time.sleep(CPU_WARMUP_SLEEP_SEC)
         val = psutil_mod.cpu_percent(interval=None)
         if isinstance(val, (int, float)):
             return round(max(0.0, min(100.0, float(val))), 1)

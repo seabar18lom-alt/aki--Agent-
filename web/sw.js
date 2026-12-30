@@ -1,4 +1,4 @@
-const CACHE_NAME = "aki-remote-najeon-v1160";
+const CACHE_NAME = "aki-remote-najeon-v1170";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

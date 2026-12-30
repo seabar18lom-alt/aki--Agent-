@@ -42,6 +42,15 @@ from typing import Any, Callable, Mapping, Sequence
 
 import requests
 
+from aki_agent.cancel import (
+    CANCEL_REASON_EMERGENCY,
+    CANCEL_REASON_USER,
+    CANCEL_MESSAGE_KO,
+    EMERGENCY_CANCEL_MESSAGE_KO,
+    OperationCancelled,
+    call_with_cancel,
+    current_token,
+)
 from aki_agent.tool_registry import (
     RISK_HIGH_RISK,
     RISK_LOCAL_WRITE,
@@ -55,6 +64,7 @@ logger = logging.getLogger("aki_agent.tool_loop")
 DEFAULT_MAX_TOOL_ROUNDS = 12
 MAX_TOOL_ROUNDS_LIMIT = 20
 LOOP_DETECT_CONSECUTIVE = 3
+LOOP_DETECT_ALTERNATING_WINDOW = 4
 DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 PILOT_TOOL_NAME = "pilot.execute"
 PILOT_RESULT_KEY = "pilot_result"
@@ -245,6 +255,7 @@ class ToolLoopOutcome:
     model: str = ""
     estimated_cost_usd: float = 0.0
     used_fallback: bool = False
+    cancelled: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -532,7 +543,13 @@ def format_tool_approval_ko(result: Any) -> str:
     if aid:
         text += f" (승인 번호: {aid})"
     else:
-        text += " 승인 대기 목록에 요청을 올려 두었어요."
+        # v1.17.0: 승인 큐가 연결되지 않아 실제로 올리지 못했는데 "올려 두었어요"라고 하던 거짓 문구를 바로잡는다.
+        meta = getattr(result, "meta", None)
+        enqueued = bool(meta.get("enqueued")) if isinstance(meta, Mapping) and "enqueued" in meta else None
+        if enqueued is False:
+            text += " 다만 승인 대기 목록이 연결되어 있지 않아 요청을 올리지 못했어요."
+        else:
+            text += " 승인 대기 목록에 요청을 올려 두었어요."
     return text
 
 
@@ -588,6 +605,43 @@ def format_loop_detected_ko(
     if summary:
         text += f" {summary}"
     return text + " 다른 방법이 있으면 말씀해 주세요."
+
+
+def format_alternating_loop_ko(
+    tool_a: str,
+    tool_b: str,
+    trace: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """v1.17.0: A,B,A,B처럼 두 호출이 번갈아 반복될 때의 한국어 안내."""
+    names = f"'{tool_a}'↔'{tool_b}'" if tool_a != tool_b else f"'{tool_a}'"
+    text = f"{names} 호출이 번갈아 반복돼 같은 동작이 되풀이되는 것 같아 여기서 안전하게 멈췄어요."
+    summary = format_progress_summary_ko(trace)
+    if summary:
+        text += f" {summary}"
+    return text + " 다른 방법이 있으면 말씀해 주세요."
+
+
+def _cancelled_outcome(
+    *,
+    reason: str,
+    trace: Sequence[Mapping[str, Any]],
+    rounds_used: int,
+    provider: str,
+    model: str,
+    client: Any,
+) -> ToolLoopOutcome:
+    text = CANCEL_MESSAGE_KO if reason == CANCEL_REASON_USER else EMERGENCY_CANCEL_MESSAGE_KO
+    return ToolLoopOutcome(
+        text=text,
+        status="cancelled",
+        stopped_reason=reason or CANCEL_REASON_EMERGENCY,
+        rounds=rounds_used,
+        tool_calls=list(trace),
+        provider=provider,
+        model=model,
+        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+        cancelled=True,
+    )
 
 
 def _call_signature(name: str, args: Mapping[str, Any]) -> str:
@@ -690,9 +744,15 @@ def run_tool_loop(
     max_rounds: Any = DEFAULT_MAX_TOOL_ROUNDS,
     pilot_tool_name: str = PILOT_TOOL_NAME,
     origin: Mapping[str, Any] | None = None,
+    cancel_token: Any | None = None,
 ) -> ToolLoopOutcome:
-    """LLM이 도구를 스스로 호출하는 멀티턴 루프를 안전 가드와 함께 실행한다."""
+    """LLM이 도구를 스스로 호출하는 멀티턴 루프를 안전 가드와 함께 실행한다.
+
+    v1.17.0: `cancel_token`(또는 현재 스레드의 취소 토큰)이 켜지면 진행 중인 대기(LLM HTTP 응답)와
+    다음 도구 실행을 멈추고 `status="cancelled"`로 돌려준다.
+    """
     limit = clamp_max_tool_rounds(max_rounds)
+    token = cancel_token if cancel_token is not None else current_token()
     provider = str(getattr(client, "provider", "tool_call") or "tool_call")
     model = str(getattr(client, "model_name", getattr(client, "model", "")) or "")
     schemas_fn = getattr(registry, "tool_schemas", None)
@@ -716,9 +776,35 @@ def run_tool_loop(
     rounds_used = 0
     last_signature = ""
     repeat_streak = 0
+    recent_calls: list[tuple[str, str]] = []
+
+    def _is_cancelled() -> bool:
+        return token is not None and bool(token.is_set())
+
+    def _cancel_now() -> ToolLoopOutcome:
+        return _cancelled_outcome(
+            reason=str(getattr(token, "reason", "") or CANCEL_REASON_EMERGENCY),
+            trace=trace,
+            rounds_used=rounds_used,
+            provider=provider,
+            model=model,
+            client=client,
+        )
 
     for round_idx in range(1, limit + 1):
-        turn = client.complete(working, schemas)
+        if _is_cancelled():
+            return _cancel_now()
+        try:
+            turn = call_with_cancel(lambda: client.complete(working, schemas), token)
+        except OperationCancelled as exc:
+            return _cancelled_outcome(
+                reason=exc.reason,
+                trace=trace,
+                rounds_used=rounds_used,
+                provider=provider,
+                model=model,
+                client=client,
+            )
         rounds_used = round_idx
         if not isinstance(turn, ToolTurn):
             if isinstance(turn, Mapping):
@@ -780,7 +866,51 @@ def run_tool_loop(
                     estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
                 )
 
-            result = registry.invoke(name, args_dict, approval_queue=approval_queue, origin=origin)
+            # v1.17.0: A,B,A,B처럼 두 호출이 번갈아 반복돼도 4번째 호출은 실행하지 않고 조기 중단한다.
+            recent_calls.append((name, signature))
+            if len(recent_calls) >= LOOP_DETECT_ALTERNATING_WINDOW:
+                window = recent_calls[-LOOP_DETECT_ALTERNATING_WINDOW:]
+                sigs = [s for _n, s in window]
+                if (
+                    sigs[0] == sigs[2]
+                    and sigs[1] == sigs[3]
+                    and sigs[0] != sigs[1]
+                ):
+                    trace.append(
+                        {
+                            "round": round_idx,
+                            "tool": name,
+                            "ok": False,
+                            "status": "loop_detected",
+                            "arguments": _safe_arguments_for_trace(args_dict),
+                        }
+                    )
+                    return ToolLoopOutcome(
+                        text=format_alternating_loop_ko(window[2][0], window[3][0], trace),
+                        status="loop_detected",
+                        stopped_reason="alternating_loop",
+                        rounds=rounds_used,
+                        tool_calls=trace,
+                        provider=provider,
+                        model=model,
+                        estimated_cost_usd=float(getattr(client, "estimated_cost_usd", 0.0) or 0.0),
+                    )
+
+            if _is_cancelled():
+                return _cancel_now()
+            try:
+                result = registry.invoke(name, args_dict, approval_queue=approval_queue, origin=origin)
+            except OperationCancelled as exc:
+                return _cancelled_outcome(
+                    reason=exc.reason,
+                    trace=trace,
+                    rounds_used=rounds_used,
+                    provider=provider,
+                    model=model,
+                    client=client,
+                )
+            if _is_cancelled():
+                return _cancel_now()
 
             if bool(getattr(result, "approval_required", False)):
                 trace.append(
@@ -1424,6 +1554,8 @@ __all__ = [
     "clamp_max_tool_rounds",
     "ensure_korean_text",
     "format_loop_detected_ko",
+    "format_alternating_loop_ko",
+    "LOOP_DETECT_ALTERNATING_WINDOW",
     "is_non_korean_response",
     "format_max_rounds_ko",
     "format_progress_summary_ko",

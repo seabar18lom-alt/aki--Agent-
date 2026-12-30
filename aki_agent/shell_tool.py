@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from aki_agent.cancel import CANCEL_REASON_EMERGENCY, OperationCancelled, current_token
 from aki_agent.tool_registry import RISK_HIGH_RISK, RISK_READ_ONLY, ToolRegistry
 
 SHELL_READ_TOOL_NAME = "shell.read"
@@ -823,8 +824,28 @@ class ShellExecutor:
         except FileNotFoundError as exc:
             name = cmd if isinstance(cmd, str) else cmd[0]
             raise FileNotFoundError(f"명령을 찾지 못했어요: {name}") from exc
+        # v1.17.0: 긴급 정지·요청 취소 토큰을 0.1초 간격으로 확인해 실행 중인 명령도 즉시 중단한다.
+        token = current_token()
+        deadline = time.monotonic() + timeout
+        cancelled_by_token = False
         try:
-            out_b, err_b = proc.communicate(timeout=timeout)
+            while True:
+                if token is not None and token.is_set():
+                    cancelled_by_token = True
+                    self._terminate_tree(proc)
+                    try:
+                        proc.communicate(timeout=1)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise OperationCancelled(token.reason or CANCEL_REASON_EMERGENCY)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
+                try:
+                    out_b, err_b = proc.communicate(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         except subprocess.TimeoutExpired:
             self._terminate_tree(proc)
             try:
@@ -832,6 +853,8 @@ class ShellExecutor:
             except Exception:  # noqa: BLE001
                 pass
             raise TimeoutError(f"명령 실행 시간 초과({timeout:g}초)로 중단했어요.")
+        if cancelled_by_token:  # pragma: no cover - 위에서 바로 raise
+            raise OperationCancelled(token.reason if token is not None else CANCEL_REASON_EMERGENCY)
 
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
         out_text = _decode_output(out_b)

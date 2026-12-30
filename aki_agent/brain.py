@@ -19,12 +19,21 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 import requests
+
+from aki_agent.cancel import (
+    CANCEL_REASON_EMERGENCY,
+    OperationCancelled,
+    call_with_cancel,
+    current_token,
+)
 
 logger = logging.getLogger("aki_agent.brain")
 
@@ -103,6 +112,10 @@ class BrainReply:
     approval_required: bool = False
     approval_id: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    # v1.17.0: tool-loop 오류로 일반 대화로 폴백했을 때의 짧은 안내(메타·상태 표시용, 응답 본문은 그대로)
+    tool_loop_error: str = ""
+    # v1.17.0: 긴급 정지·사용자 취소로 중단된 응답
+    cancelled: bool = False
 
 
 def contains_sensitive_data(text: str) -> bool:
@@ -112,15 +125,64 @@ def contains_sensitive_data(text: str) -> bool:
     return any(pattern.search(text) for _, pattern in SENSITIVE_PATTERNS)
 
 
-class LocalMemory:
-    """memory/ 폴더에 대화 기록과 요약 메모리를 JSON/JSONL로 저장."""
+_MEMORY_LOCKS_GUARD = threading.Lock()
+_MEMORY_LOCKS: dict[str, threading.RLock] = {}
+_MEMORY_LAST_SUMMARY_LINES: dict[str, int] = {}
 
-    def __init__(self, memory_dir: Path, max_history: int = 20, auto_summarize_after: int = 16) -> None:
+
+def _memory_key(path: Path) -> str:
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return str(path)
+
+
+def _memory_lock_for(path: Path) -> threading.RLock:
+    key = _memory_key(path)
+    with _MEMORY_LOCKS_GUARD:
+        lock = _MEMORY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _MEMORY_LOCKS[key] = lock
+        return lock
+
+
+def _memory_last_summary_lines(key: str) -> int:
+    with _MEMORY_LOCKS_GUARD:
+        return int(_MEMORY_LAST_SUMMARY_LINES.get(key, 0))
+
+
+def _set_memory_last_summary_lines(key: str, count: int) -> None:
+    with _MEMORY_LOCKS_GUARD:
+        _MEMORY_LAST_SUMMARY_LINES[key] = int(count)
+
+
+class LocalMemory:
+    """memory/ 폴더에 대화 기록과 요약 메모리를 JSON/JSONL로 저장.
+
+    v1.17.0: 같은 대화 파일을 쓰는 여러 LocalMemory 인스턴스(Brain은 요청마다 새로 만들어짐)가
+    공유하는 경로별 잠금으로 append·회전·요약을 직렬화하고, 기록이 상한을 넘으면 앞부분을 잘라
+    `conversation.jsonl`이 무한히 커지지 않게 한다. 요약도 매 턴이 아니라 새 줄이 절반 이상 쌓였을 때만
+    다시 쓴다.
+    """
+
+    def __init__(
+        self,
+        memory_dir: Path,
+        max_history: int = 20,
+        auto_summarize_after: int = 16,
+        max_history_lines: int | None = None,
+    ) -> None:
         self.memory_dir = Path(memory_dir)
-        self.max_history = max_history
-        self.auto_summarize_after = auto_summarize_after
+        self.max_history = max(1, int(max_history))
+        self.auto_summarize_after = max(1, int(auto_summarize_after))
+        self.max_history_lines = max(
+            self.max_history * 2,
+            int(max_history_lines) if max_history_lines else max(200, self.auto_summarize_after * 20),
+        )
         self.history_file = self.memory_dir / "conversation.jsonl"
         self.summary_file = self.memory_dir / "summary.md"
+        self._lock = _memory_lock_for(self.history_file)
 
     def append(self, role: str, content: str) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
@@ -129,13 +191,59 @@ class LocalMemory:
             "role": role,
             "content": content,
         }
-        with self.history_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self._lock:
+            with self.history_file.open("a", encoding="utf-8") as f:
+                f.write(line)
+            self._maybe_rotate_locked()
 
-    def load_recent(self, limit: int | None = None) -> list[dict[str, str]]:
+    def _read_lines_locked(self) -> list[str]:
         if not self.history_file.exists():
             return []
-        lines = [line.strip() for line in self.history_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        try:
+            return [line.strip() for line in self.history_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except OSError:
+            return []
+
+    def _maybe_rotate_locked(self) -> bool:
+        """기록이 상한을 넘으면 최근 절반만 남기고 원자적으로 다시 쓴다(무한 증가 방지)."""
+        try:
+            if not self.history_file.exists() or self.history_file.stat().st_size <= 8 * 1024:
+                return False
+        except OSError:
+            return False
+        lines = self._read_lines_locked()
+        if len(lines) <= self.max_history_lines:
+            return False
+        keep = max(self.max_history, self.auto_summarize_after, self.max_history_lines // 2)
+        kept = lines[-keep:]
+        tmp = self.history_file.with_name(self.history_file.name + ".rotating")
+        try:
+            tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            last_err: Exception | None = None
+            for _ in range(5):
+                try:
+                    os.replace(tmp, self.history_file)
+                    last_err = None
+                    break
+                except PermissionError as exc:  # Windows에서 읽기 중 교체 지연 대비
+                    last_err = exc
+                    time.sleep(0.05)
+            if last_err is not None:
+                raise last_err
+        except Exception as exc:  # noqa: BLE001 - 회전 실패가 대화를 막지 않는다
+            logger.warning("[기억] 대화 기록 회전 실패(원본 유지): %s", exc)
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            return False
+        return True
+
+    def load_recent(self, limit: int | None = None) -> list[dict[str, str]]:
+        with self._lock:
+            lines = self._read_lines_locked()
         cap = limit if limit is not None else self.max_history
         messages: list[dict[str, str]] = []
         for line in lines[-cap:]:
@@ -150,33 +258,45 @@ class LocalMemory:
         return messages
 
     def load_summary(self) -> str:
-        if not self.summary_file.exists():
-            return ""
-        return self.summary_file.read_text(encoding="utf-8").strip()
+        with self._lock:
+            if not self.summary_file.exists():
+                return ""
+            try:
+                return self.summary_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
 
     def save_summary(self, text: str) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
-        self.summary_file.write_text(text.strip() + "\n", encoding="utf-8")
+        with self._lock:
+            self.summary_file.write_text(text.strip() + "\n", encoding="utf-8")
 
     def maybe_summarize(self, summarizer: Callable[[list[dict[str, str]]], str] | None = None) -> bool:
-        if not self.history_file.exists():
-            return False
-        lines = [line.strip() for line in self.history_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if len(lines) < self.auto_summarize_after:
-            return False
+        with self._lock:
+            lines = self._read_lines_locked()
+            if len(lines) < self.auto_summarize_after:
+                return False
+            key = _memory_key(self.history_file)
+            last = _memory_last_summary_lines(key)
+            if len(lines) < last:  # 회전으로 줄 수가 줄었으면 기준을 다시 잡는다
+                last = 0
+            step = max(1, self.auto_summarize_after // 2)
+            if last > 0 and (len(lines) - last) < step:
+                return False
 
-        recent = self.load_recent(limit=self.auto_summarize_after)
-        if summarizer is not None:
-            summary_text = summarizer(recent)
-        else:
-            # 외부 호출 없는 결정론적 경량 요약 fallback (프라이버시: 로컬에서만 요약)
-            bullets = []
-            for msg in recent[-8:]:
-                snippet = msg["content"].replace("\n", " ").strip()[:80]
-                bullets.append(f"- ({msg['role']}) {snippet}")
-            summary_text = "## 최근 대화 요약\n" + "\n".join(bullets)
-        self.save_summary(summary_text)
-        return True
+            recent = self.load_recent(limit=self.auto_summarize_after)
+            if summarizer is not None:
+                summary_text = summarizer(recent)
+            else:
+                # 외부 호출 없는 결정론적 경량 요약 fallback (프라이버시: 로컬에서만 요약)
+                bullets = []
+                for msg in recent[-8:]:
+                    snippet = msg["content"].replace("\n", " ").strip()[:80]
+                    bullets.append(f"- ({msg['role']}) {snippet}")
+                summary_text = "## 최근 대화 요약\n" + "\n".join(bullets)
+            self.save_summary(summary_text)
+            _set_memory_last_summary_lines(key, len(lines))
+            return True
 
 
 class DailyCostTracker:
@@ -536,13 +656,18 @@ class Brain:
         timeout = int(self.cfg.get("ollama_timeout_sec", 60))
 
         try:
-            resp = self._http_post(
-                f"{host}/api/chat",
-                json={"model": model, "messages": messages, "stream": False},
-                timeout=timeout,
+            # v1.17.0: 취소 토큰이 켜지면 대기 중인 HTTP 응답을 버리고 즉시 OperationCancelled로 빠져나온다.
+            resp = call_with_cancel(
+                lambda: self._http_post(
+                    f"{host}/api/chat",
+                    json={"model": model, "messages": messages, "stream": False},
+                    timeout=timeout,
+                )
             )
             resp.raise_for_status()
             data = resp.json()
+        except OperationCancelled:
+            raise
         except Exception as exc:
             raise BrainError(self._format_ollama_error_ko(exc, host, model, timeout)) from exc
         if not isinstance(data, dict):
@@ -569,13 +694,17 @@ class Brain:
             {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
         ]
         try:
-            resp2 = self._http_post(
-                f"{host}/api/chat",
-                json={"model": model, "messages": retry_messages, "stream": False},
-                timeout=timeout,
+            resp2 = call_with_cancel(
+                lambda: self._http_post(
+                    f"{host}/api/chat",
+                    json={"model": model, "messages": retry_messages, "stream": False},
+                    timeout=timeout,
+                )
             )
             resp2.raise_for_status()
             data2 = resp2.json()
+        except OperationCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - 재요청 실패는 안내 문구로 대체
             logger.warning("[언어 가드] 한국어 재요청 실패: %s", exc)
             return KOREAN_FALLBACK_NOTICE
@@ -617,14 +746,18 @@ class Brain:
         model = str(fb.get("model", "gpt-4o-mini"))
         timeout = int(fb.get("timeout_sec", 45))
         try:
-            resp = self._http_post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": messages, "temperature": 0.4},
-                timeout=timeout,
+            resp = call_with_cancel(
+                lambda: self._http_post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": messages, "temperature": 0.4},
+                    timeout=timeout,
+                )
             )
             resp.raise_for_status()
             data = resp.json()
+        except OperationCancelled:
+            raise
         except Exception as exc:
             raise BrainError(self._format_api_error_ko(exc, api_key_env, model, timeout)) from exc
         if not isinstance(data, dict):
@@ -646,16 +779,20 @@ class Brain:
                 {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
             ]
             try:
-                resp2 = self._http_post(
-                    f"{base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={"model": model, "messages": retry_messages, "temperature": 0.4},
-                    timeout=timeout,
+                resp2 = call_with_cancel(
+                    lambda: self._http_post(
+                        f"{base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                        json={"model": model, "messages": retry_messages, "temperature": 0.4},
+                        timeout=timeout,
+                    )
                 )
                 resp2.raise_for_status()
                 data2 = resp2.json()
                 choices2 = data2.get("choices") or [] if isinstance(data2, dict) else []
                 retried = str(choices2[0].get("message", {}).get("content", "")).strip() if choices2 else ""
+            except OperationCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[언어 가드] 외부 API 한국어 재요청 실패: %s", exc)
                 retried = ""
@@ -689,6 +826,8 @@ class Brain:
             reply = self._call_ollama(messages)
             reply.routing_reason = "local"
             return reply
+        except OperationCancelled:
+            raise
         except Exception as ollama_exc:
             ollama_msg = str(ollama_exc)
             fb = self._fallback_cfg()
@@ -823,8 +962,18 @@ class Brain:
 
         return OllamaToolClient(self.cfg, http_post=self._http_post)
 
-    def _try_tool_loop(self, messages: list[dict[str, Any]], *, origin: dict[str, Any] | None = None) -> BrainReply | None:
-        """v1.6.0: LLM이 스스로 도구를 호출하는 멀티턴 루프. 미지원·오류·타임아웃은 None(→ 일반 채팅 폴백)."""
+    def _try_tool_loop(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        origin: dict[str, Any] | None = None,
+        cancel_token: Any | None = None,
+    ) -> BrainReply | None:
+        """v1.6.0: LLM이 스스로 도구를 호출하는 멀티턴 루프. 미지원·오류·타임아웃은 None(→ 일반 채팅 폴백).
+
+        v1.17.0: 폴백한 이유를 `self._last_tool_loop_error`에 짧게 남겨 응답 메타로 노출한다(조용히 삼키지 않음).
+        """
+        self._last_tool_loop_error = ""
         if not self._tool_loop_enabled():
             return None
         registry = self._tool_registry
@@ -848,15 +997,21 @@ class Brain:
                 approval_queue=self._approval_queue,
                 max_rounds=self._max_tool_rounds(),
                 origin=origin,
+                cancel_token=cancel_token,
             )
+        except OperationCancelled:
+            raise
         except ToolLoopUnsupported as exc:
             logger.info("[도구 루프] tool-call 미지원 → 일반 채팅으로 폴백: %s", exc)
+            self._last_tool_loop_error = "모델이 도구 호출을 지원하지 않아 일반 대화로 답했어요."
             return None
         except ToolLoopError as exc:
             logger.warning("[도구 루프] 호출 오류 → 일반 채팅으로 폴백: %s", exc)
+            self._last_tool_loop_error = f"도구 호출 단계 오류로 일반 대화로 답했어요 ({type(exc).__name__}: {str(exc)[:120]})"
             return None
         except Exception as exc:  # noqa: BLE001 - 도구 루프 오류로 대화가 죽지 않는다
             logger.warning("[도구 루프] 예기치 않은 오류 → 일반 채팅으로 폴백: %s", exc)
+            self._last_tool_loop_error = f"도구 호출 단계 오류로 일반 대화로 답했어요 ({type(exc).__name__}: {str(exc)[:120]})"
             return None
         text = str(outcome.text or "").strip()
         if outcome.status == "no_tools" or not text:
@@ -873,10 +1028,34 @@ class Brain:
             approval_required=bool(outcome.approval_required),
             approval_id=str(outcome.approval_id or ""),
             tool_calls=list(outcome.tool_calls or []),
+            cancelled=bool(getattr(outcome, "cancelled", False)),
         )
 
     def chat(self, user_text: str, *, origin: dict[str, Any] | None = None) -> BrainReply:
-        """일반 대화 진입점. v1.16.0: origin(채널·원문·음성 여부)은 승인 대기 payload에 기록된다."""
+        """일반 대화 진입점. v1.17.0: 취소 토큰이 켜지면 진행 중인 대기를 끊고 취소 안내를 돌려준다."""
+        token = current_token()
+        try:
+            return self._chat_inner(user_text, origin=origin, token=token)
+        except OperationCancelled as exc:
+            return BrainReply(
+                text=exc.korean_message(),
+                provider="cancelled",
+                model="",
+                used_fallback=False,
+                escalated=False,
+                routing_reason=f"cancelled:{exc.reason or CANCEL_REASON_EMERGENCY}",
+                cancelled=True,
+            )
+
+    def _chat_inner(
+        self,
+        user_text: str,
+        *,
+        origin: dict[str, Any] | None = None,
+        token: Any | None = None,
+    ) -> BrainReply:
+        if token is not None:
+            token.raise_if_cancelled()
         sky = self._try_skydive(user_text)
         if sky is not None:
             return sky
@@ -884,12 +1063,15 @@ class Brain:
         if instant is not None:
             return instant
         messages = self._build_messages(user_text)
-        tool_reply = self._try_tool_loop(messages, origin=origin)
+        tool_reply = self._try_tool_loop(messages, origin=origin, cancel_token=token)
         if tool_reply is not None:
             self.memory.append("user", user_text)
             self.memory.append("assistant", tool_reply.text)
             self.memory.maybe_summarize()
             return tool_reply
+        tool_loop_error = str(getattr(self, "_last_tool_loop_error", "") or "")
+        if token is not None:
+            token.raise_if_cancelled()
         fb = self._fallback_cfg()
         fb_enabled = bool(fb.get("enabled", False))
         sensitive = self._messages_contain_sensitive(messages)
@@ -946,6 +1128,7 @@ class Brain:
                 api_reason="ollama_failed",
             )
 
+        reply.tool_loop_error = tool_loop_error
         self.memory.append("user", user_text)
         self.memory.append("assistant", reply.text)
         self.memory.maybe_summarize()

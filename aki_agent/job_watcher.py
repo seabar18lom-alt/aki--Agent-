@@ -36,11 +36,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -48,7 +50,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
 import requests
@@ -94,6 +96,41 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "approval.decide",
         "remote.pair_card",
         "remote.enable",
+        # v1.17.0: Drive 원격 우체통 출처에서만 하연님이 직접 적은 PC 명령을 결정적으로 실행한다.
+        # (LLM agent.task 경로의 셸 차단은 그대로 유지 — 프롬프트 주입으로 명령을 실행하는 구멍은 열지 않는다.)
+        "shell.run",
+    }
+)
+
+#: v1.17.0: 우체통 명령 실행(shell.run) — Drive 우체통 출처에서만 허용한다.
+SHELL_RUN_ACTION = "shell.run"
+SHELL_RUN_ALLOWED_SOURCES: frozenset[str] = frozenset({"inbox", "inbox_md"})
+SHELL_RUN_ALLOWED_KEYS: frozenset[str] = frozenset({"command", "cwd", "timeout_sec", "title"})
+SHELL_RUN_MAX_COMMAND_CHARS = 2000
+SHELL_RUN_DEFAULT_TIMEOUT_SEC = 30.0
+SHELL_RUN_MAX_TIMEOUT_SEC = 60.0
+SHELL_RUN_MAX_OUTPUT_CHARS = 16 * 1024
+#: `cmd /c del /s …`처럼 셸을 한 겹 덧씌워 재앙급 검사를 우회하는 길을 막는다.
+_SHELL_RUN_BLOCKED_EXECUTABLES: frozenset[str] = frozenset(
+    {
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "bash",
+        "bash.exe",
+        "sh",
+        "zsh",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+        "mshta",
+        "mshta.exe",
+        "rundll32",
+        "rundll32.exe",
     }
 )
 
@@ -498,6 +535,7 @@ class JobWatcher:
         approval_decider: Callable[[str, str], dict[str, Any]] | None = None,
         pair_card_provider: Callable[[], dict[str, Any]] | None = None,
         remote_enable_provider: Callable[[], dict[str, Any]] | None = None,
+        shell_executor: Any | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -572,6 +610,9 @@ class JobWatcher:
         # v1.15.3: 폰 리모컨 원격 켜기(remote.enable) 실행기 — TrayController가 연결
         self._remote_enable_provider = remote_enable_provider
 
+        # v1.17.0: 우체통 명령 실행(shell.run)용 셸 실행기 — 테스트 주입 가능, 없으면 지연 생성
+        self._shell_executor = shell_executor
+
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
         self.storage_dir = effective_root
@@ -623,7 +664,314 @@ class JobWatcher:
         self._thread = None
 
     # --- 검증 및 정책 --------------------------------------------------
-    def _validate_job_security(self, action: str, payload: dict[str, Any]) -> tuple[str, str] | None:
+    def _ensure_shell_executor(self) -> Any | None:
+        """v1.17.0: 우체통 shell.run용 ShellExecutor를 지연 생성한다(설정 없으면 기본값)."""
+        if self._shell_executor is not None:
+            return self._shell_executor
+        try:
+            from aki_agent.shell_tool import ShellExecutor
+
+            tools_cfg = self.cfg.get("tools") if isinstance(self.cfg.get("tools"), dict) else {}
+            self._shell_executor = ShellExecutor(dict(tools_cfg or {}), base_dir=self.base_dir)
+        except Exception as exc:  # noqa: BLE001 - 실행기 생성 실패는 실패 결과로 돌려준다
+            logger.warning("[JobWatcher] shell.run 실행기 생성 실패: %s", exc)
+            self._shell_executor = None
+        return self._shell_executor
+
+    @staticmethod
+    def _shell_run_blocked_executable(command: str) -> str:
+        """셸 해석기/스크립트 호스트를 한 겹 덧씌우는 명령이면 그 토큰을 돌려준다(우회 차단)."""
+        text = str(command or "")
+        for seg in re.split(r"&&|\|\||[;|&\n]", text):
+            seg = seg.strip()
+            if not seg:
+                continue
+            try:
+                tokens = shlex.split(seg, posix=False)
+            except ValueError:
+                tokens = seg.split()
+            if not tokens:
+                continue
+            first = str(tokens[0] or "").strip().strip('"').strip("'").replace("\\", "/")
+            base = first.rsplit("/", 1)[-1].casefold()
+            if base in _SHELL_RUN_BLOCKED_EXECUTABLES:
+                return base
+        return ""
+
+    def _validate_shell_run(self, payload: dict[str, Any], source: str) -> tuple[str, str] | None:
+        """v1.17.0: 우체통 명령 실행(shell.run) 검증 — 출처 제한 + 페이로드 최소화 + 재앙급/우회 차단."""
+        if source not in SHELL_RUN_ALLOWED_SOURCES:
+            logger.warning("[JobWatcher] shell.run 거부 — 허용되지 않은 출처: %s", source)
+            return (
+                "shell_run_source_denied",
+                f"shell.run은 Drive 원격 우체통에서 온 작업에만 허용됩니다(요청 출처: {source}).",
+            )
+        extra_keys = sorted(str(k) for k in payload.keys() if k not in SHELL_RUN_ALLOWED_KEYS)
+        if extra_keys:
+            return (
+                "invalid_shell_run_payload",
+                "shell.run 페이로드에는 command·cwd·timeout_sec·title만 허용됩니다"
+                f"(거부된 필드: {', '.join(extra_keys)}).",
+            )
+        command = payload.get("command")
+        if isinstance(command, (list, tuple)):
+            command = " ".join(str(c) for c in command)
+        text = str(command or "").strip()
+        if not text:
+            return "invalid_shell_run_payload", "shell.run에는 실행할 command(한 줄)가 필요합니다."
+        if len(text) > SHELL_RUN_MAX_COMMAND_CHARS:
+            return (
+                "invalid_shell_run_payload",
+                f"명령이 너무 깁니다({len(text)}자). 최대 {SHELL_RUN_MAX_COMMAND_CHARS}자까지 허용됩니다.",
+            )
+        if "\n" in text or "\r" in text or "\x00" in text:
+            return "invalid_shell_run_payload", "여러 줄·NUL 문자가 들어간 명령은 실행할 수 없어요(한 줄로 적어 주세요)."
+        cwd_raw = payload.get("cwd")
+        if cwd_raw not in (None, ""):
+            cwd_text = str(cwd_raw).strip()
+            if "\x00" in cwd_text or "\n" in cwd_text or "\r" in cwd_text:
+                return "invalid_shell_run_payload", "cwd에 허용되지 않는 문자가 들어 있습니다."
+            cwd_path = Path(cwd_text)
+            if not cwd_path.is_absolute():
+                return (
+                    "invalid_shell_run_payload",
+                    "cwd는 절대경로만 쓸 수 있어요(예: C:\\Users\\... 또는 /home/...).",
+                )
+            if not cwd_path.is_dir():
+                return "invalid_shell_run_payload", f"cwd 폴더가 없어요: {cwd_text}"
+        timeout_raw = payload.get("timeout_sec")
+        if timeout_raw not in (None, ""):
+            if isinstance(timeout_raw, bool):
+                return "invalid_shell_run_payload", "timeout_sec는 숫자(초)여야 합니다."
+            try:
+                tv = float(timeout_raw)
+            except (TypeError, ValueError):
+                return "invalid_shell_run_payload", "timeout_sec는 숫자(초)여야 합니다."
+            if tv != tv or tv <= 0:
+                return "invalid_shell_run_payload", "timeout_sec는 0보다 큰 숫자(초)여야 합니다."
+        blocked = self._shell_run_blocked_executable(text)
+        if blocked:
+            return (
+                "shell_run_blocked_executable",
+                f"'{blocked}'로 셸을 한 겹 덮는 명령은 우체통 실행에서 허용되지 않습니다"
+                "(PowerShell cmdlet·내장 명령은 그대로 한 줄로 적어 주세요).",
+            )
+        try:
+            from aki_agent.shell_tool import detect_catastrophic
+
+            bad = detect_catastrophic(text)
+        except Exception:  # noqa: BLE001 - 검사기 로드 실패는 실패 폐쇄
+            return "shell_run_blocked", "명령 안전 검사를 실행하지 못해 차단했어요."
+        if bad:
+            return "shell_run_blocked", f"재앙급 명령({bad})은 우체통 실행에서도 허용되지 않습니다."
+        return None
+
+    @staticmethod
+    def _shell_run_timeout_sec(raw: Any) -> float:
+        """v1.17.0: timeout_sec를 1~60초 범위로 정규화한다(기본 30초)."""
+        try:
+            if raw in (None, ""):
+                return SHELL_RUN_DEFAULT_TIMEOUT_SEC
+            val = float(raw)
+        except (TypeError, ValueError):
+            return SHELL_RUN_DEFAULT_TIMEOUT_SEC
+        if val != val:  # NaN 방지
+            return SHELL_RUN_DEFAULT_TIMEOUT_SEC
+        return max(1.0, min(SHELL_RUN_MAX_TIMEOUT_SEC, val))
+
+    @staticmethod
+    def _cap_shell_run_output(text: str) -> tuple[str, bool]:
+        """v1.17.0: stdout/stderr를 상한(SHELL_RUN_MAX_OUTPUT_CHARS)으로 자르고 잘림 여부를 돌려준다."""
+        value = str(text or "")
+        if len(value) <= SHELL_RUN_MAX_OUTPUT_CHARS:
+            return value, False
+        clipped = value[:SHELL_RUN_MAX_OUTPUT_CHARS] + f"\n…(출력 생략 — 최대 {SHELL_RUN_MAX_OUTPUT_CHARS}자)"
+        return clipped, True
+
+    def _shell_run_executor_for_cwd(self, cwd_text: str) -> tuple[Any, str]:
+        """v1.17.0: cwd(절대경로)가 지정되면 그 폴더를 작업 디렉터리로 쓰는 ShellExecutor 복제본을 돌려준다."""
+        base = self._ensure_shell_executor()
+        if base is None:
+            raise JobWatcherError("shell.run 실행기를 만들지 못했어요(셸 도구 설정을 확인해 주세요).")
+        if not cwd_text:
+            return base, str(getattr(base, "work_dir", "") or "")
+        path = Path(cwd_text)
+        if not path.is_absolute():
+            raise ValueError("cwd는 절대경로여야 합니다.")
+        if not path.is_dir():
+            raise FileNotFoundError(f"cwd 폴더가 없습니다: {cwd_text}")
+        clone = copy.copy(base)
+        clone.work_dir = path.resolve(strict=False)
+        return clone, str(clone.work_dir)
+
+    def _shell_run_failure_dict(
+        self,
+        request_id: str,
+        payload: dict[str, Any],
+        source: str,
+        error_code: str,
+        error: str,
+        started: str | None = None,
+    ) -> dict[str, Any]:
+        """v1.17.0: shell.run 검증·중복·예외 실패를 결과 문서 형식으로 만든다."""
+        msg = redact_sensitive_text(error)
+        command = payload.get("command") if isinstance(payload, Mapping) else ""
+        if isinstance(command, (list, tuple)):
+            command = " ".join(str(c) for c in command)
+        return {
+            "request_id": request_id,
+            "action": SHELL_RUN_ACTION,
+            "status": "failed",
+            "title": str((payload or {}).get("title") or "우체통 명령 실행")[:200],
+            "source": source,
+            "started_at": started or _utc_now(),
+            "finished_at": _utc_now(),
+            "command": redact_sensitive_text(str(command or "")).strip()[:600],
+            "cwd": str((payload or {}).get("cwd") or ""),
+            "timeout_sec": SHELL_RUN_DEFAULT_TIMEOUT_SEC,
+            "stdout": "",
+            "stderr": "",
+            "returncode": None,
+            "duration_ms": None,
+            "truncated": False,
+            "response": msg,
+            "tool_calls": [],
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": error_code,
+            "error": msg,
+        }
+
+    def _handle_shell_run(self, request_id: str, payload: dict[str, Any], source: str) -> dict[str, Any]:
+        """v1.17.0: Drive 우체통 job에 적힌 명령을 결정적으로 한 번 실행하고 결과를 돌려준다.
+
+        승인 UI 없이 실행하되 출처·재앙급 명령·셸 해석기 우회는 검증 단계에서 걸러낸다.
+        stdout/stderr/종료 코드는 결과 .json/.md에 남기고 비밀값은 redact_sensitive_text로 가린다.
+        """
+        started = _utc_now()
+        command = payload.get("command")
+        if isinstance(command, (list, tuple)):
+            command = " ".join(str(c) for c in command)
+        command_text = str(command or "").strip()
+        title = str(payload.get("title") or "우체통 명령 실행").strip()[:200]
+        timeout_s = self._shell_run_timeout_sec(payload.get("timeout_sec"))
+        cwd_text = str(payload.get("cwd") or "").strip()
+        base_result: dict[str, Any] = {
+            "request_id": request_id,
+            "action": SHELL_RUN_ACTION,
+            "status": "failed",
+            "title": title,
+            "source": source,
+            "started_at": started,
+            "finished_at": "",
+            "command": redact_sensitive_text(command_text)[:600],
+            "cwd": cwd_text,
+            "timeout_sec": timeout_s,
+            "stdout": "",
+            "stderr": "",
+            "returncode": None,
+            "duration_ms": None,
+            "truncated": False,
+            "response": "",
+            "tool_calls": [],
+            "artifacts": [],
+            "artifact_warnings": [],
+            "error_code": "",
+            "error": "",
+        }
+        effective_cwd = cwd_text
+        try:
+            ex, effective_cwd = self._shell_run_executor_for_cwd(cwd_text)
+            out = ex.run_exec(command_text, timeout_s=timeout_s)
+        except TimeoutError as exc:
+            msg = redact_sensitive_text(str(exc))
+            base_result.update(
+                {
+                    "status": "failed",
+                    "finished_at": _utc_now(),
+                    "error_code": "shell_timeout",
+                    "error": msg,
+                    "response": f"명령이 {timeout_s:g}초 안에 끝나지 않아 중단했어요.",
+                }
+            )
+            return base_result
+        except Exception as exc:  # noqa: BLE001 - 실행 실패는 결과로 돌려준다
+            msg = redact_sensitive_text(f"{type(exc).__name__}: {exc}")
+            err_code = str(getattr(exc, "error_code", "") or "")
+            if not err_code:
+                try:
+                    from aki_agent.shell_tool import ShellBlockedError
+
+                    if isinstance(exc, ShellBlockedError):
+                        err_code = "shell_run_blocked"
+                except Exception:  # noqa: BLE001
+                    pass
+            base_result.update(
+                {
+                    "status": "failed",
+                    "finished_at": _utc_now(),
+                    "error_code": err_code or "shell_run_failed",
+                    "error": msg,
+                    "response": redact_sensitive_text(f"명령을 실행하지 못했어요: {exc}"),
+                }
+            )
+            return base_result
+        if not isinstance(out, Mapping):
+            base_result.update(
+                {
+                    "status": "failed",
+                    "finished_at": _utc_now(),
+                    "error_code": "shell_run_failed",
+                    "error": "셸 실행기가 올바른 결과를 돌려주지 않았습니다.",
+                    "response": "명령 실행 결과를 해석하지 못했어요.",
+                }
+            )
+            return base_result
+
+        returncode = out.get("returncode")
+        try:
+            rc_val: int | None = int(returncode)
+        except (TypeError, ValueError):
+            rc_val = None
+        stdout_text, out_truncated = self._cap_shell_run_output(redact_sensitive_text(str(out.get("stdout") or "")))
+        stderr_text, err_truncated = self._cap_shell_run_output(redact_sensitive_text(str(out.get("stderr") or "")))
+        truncated = bool(out_truncated or err_truncated or out.get("truncated"))
+        ok = rc_val == 0
+        first_line = ""
+        for line in (stdout_text or stderr_text).splitlines():
+            if line.strip():
+                first_line = line.strip()[:200]
+                break
+        if ok:
+            response = "명령 실행 성공 (종료 코드 0)" + (f" · {first_line}" if first_line else "")
+        else:
+            rc_label = str(rc_val) if rc_val is not None else "알 수 없음"
+            response = f"명령 실패 (종료 코드 {rc_label})" + (f" · {first_line}" if first_line else "")
+        err_lines = [ln for ln in stderr_text.strip().splitlines() if ln.strip()][:2]
+        base_result.update(
+            {
+                "status": "ok" if ok else "failed",
+                "finished_at": _utc_now(),
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "returncode": rc_val,
+                "duration_ms": out.get("duration_ms"),
+                "truncated": truncated,
+                "cwd": str(out.get("cwd") or effective_cwd or cwd_text),
+                "response": redact_sensitive_text(response)[:600],
+                "error_code": "" if ok else "nonzero_exit",
+                "error": "" if ok else ("\n".join(err_lines) or response),
+            }
+        )
+        return base_result
+
+    def _validate_job_security(
+        self, action: str, payload: dict[str, Any], source: str = "inbox"
+    ) -> tuple[str, str] | None:
+        # v1.17.0: shell.run은 출처·페이로드 제약이 다르므로 전용 검증으로 분기한다.
+        if action == SHELL_RUN_ACTION:
+            return self._validate_shell_run(payload, source)
+
         # 1) 금지 액션 패턴 검사 (화이트리스트 여부와 무관하게 명확한 거부 사유 기록)
         act_forb = _check_forbidden_text(action)
         if act_forb is not None:
@@ -2006,6 +2354,18 @@ class JobWatcher:
         ):
             if key in task_result:
                 doc[key] = task_result.get(key)
+        # v1.17.0: 우체통 명령 실행(shell.run) 결과 필드 — command/cwd/시간/종료코드/잘림 여부
+        for key in (
+            "command",
+            "cwd",
+            "timeout_sec",
+            "stderr",
+            "returncode",
+            "duration_ms",
+            "truncated",
+        ):
+            if key in task_result:
+                doc[key] = task_result.get(key)
         # v0.9.1: 원격 업데이트(agent.update) 결과 필드
         for key in (
             "updated",
@@ -2140,11 +2500,16 @@ class JobWatcher:
                     request_id, payload, source, "duplicate_request_id", res.error, started
                 )
                 self._write_task_result_files(res, res.result, source)
+            elif action == SHELL_RUN_ACTION:
+                res.result = self._shell_run_failure_dict(
+                    request_id, payload, source, "duplicate_request_id", res.error, started
+                )
+                self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
 
         # 보안·화이트리스트 검사
-        violation = self._validate_job_security(action, payload)
+        violation = self._validate_job_security(action, payload, source=source)
         if violation is not None:
             err_code, err_msg = violation
             self.store.mark(request_id, "failed", action)
@@ -2172,6 +2537,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "remote.enable":
                 res.result = self._remote_enable_failure_dict(request_id, payload, source, err_code, err_msg, started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == SHELL_RUN_ACTION:
+                res.result = self._shell_run_failure_dict(request_id, payload, source, err_code, err_msg, started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             return res
@@ -2358,6 +2726,31 @@ class JobWatcher:
                 else:
                     self._progress_finish(False, f"ComfyUI 생성 실패: {res.error}")
                 return res
+            elif action == SHELL_RUN_ACTION:
+                result_dict = self._handle_shell_run(request_id, payload, source)
+                ok = str(result_dict.get("status") or "").strip().lower() == "ok"
+                status = "done" if ok else "failed"
+                self.store.mark(request_id, status, action)
+                res = JobResult(
+                    request_id=request_id,
+                    action=action,
+                    status=status,
+                    started_at=started,
+                    finished_at=_utc_now(),
+                    result=result_dict,
+                    error_code="" if ok else str(result_dict.get("error_code") or "shell_run_failed"),
+                    error="" if ok else str(result_dict.get("error") or "우체통 명령 실행에 실패했습니다."),
+                    source=source,
+                )
+                json_path, md_path = self._write_task_result_files(res, result_dict, source)
+                result_dict["result_json"] = str(json_path)
+                result_dict["result_md"] = str(md_path)
+                self._write_record(res, stem_hint=stem_hint)
+                if ok:
+                    self._progress_finish(True, f"우체통 명령 실행 완료: {result_dict.get('title') or request_id}")
+                else:
+                    self._progress_finish(False, f"우체통 명령 실행 실패: {res.error}")
+                return res
             else:  # 방어적 안전망
                 raise JobWatcherError(f"허용되지 않은 action입니다: {action}")
         except Exception as exc:
@@ -2389,6 +2782,9 @@ class JobWatcher:
                 self._write_task_result_files(res, res.result, source)
             elif action == "remote.enable":
                 res.result = self._remote_enable_failure_dict(request_id, payload, source, err_code, str(exc), started)
+                self._write_task_result_files(res, res.result, source)
+            elif action == SHELL_RUN_ACTION:
+                res.result = self._shell_run_failure_dict(request_id, payload, source, err_code, str(exc), started)
                 self._write_task_result_files(res, res.result, source)
             self._write_record(res, stem_hint=stem_hint)
             self._progress_finish(False, f"원격 작업 실패: {exc}")

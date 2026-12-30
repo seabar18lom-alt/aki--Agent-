@@ -1118,6 +1118,20 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- **업데이터 핸드오버**: spawned={bool(handover.get('spawned'))}")
             if handover.get("error"):
                 lines.append(f"  - 오류: {handover.get('error')}")
+    # v1.17.0: 우체통 명령 실행(shell.run) 결과 표시
+    if doc.get("action") == "shell.run":
+        if doc.get("command"):
+            lines.append(f"- **실행 명령**: `{doc.get('command')}`")
+        if doc.get("cwd"):
+            lines.append(f"- **작업 폴더**: `{doc.get('cwd')}`")
+        if doc.get("timeout_sec") is not None:
+            lines.append(f"- **제한 시간**: {doc.get('timeout_sec')}초")
+        if doc.get("returncode") is not None:
+            lines.append(f"- **종료 코드**: {doc.get('returncode')}")
+        if doc.get("duration_ms") is not None:
+            lines.append(f"- **소요 시간**: {doc.get('duration_ms')}ms")
+        if doc.get("truncated"):
+            lines.append("- **출력 잘림**: 예 (상한 초과분 생략)")
     if status not in ("ok", "needs_approval", "tailscale_missing"):
         lines.append(f"- **오류 코드**: {doc.get('error_code') or '(없음)'}")
         lines.append(f"- **오류**: {doc.get('error') or '(없음)'}")
@@ -1207,6 +1221,11 @@ def render_result_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- {warning}")
 
     lines.extend(["", "## 응답", "", str(doc.get("response") or doc.get("stdout") or doc.get("message") or "(응답 없음)"), ""])
+    if doc.get("action") == "shell.run":
+        if doc.get("stdout"):
+            lines.extend(["", "## 표준 출력 (stdout)", "", "```text", str(doc.get("stdout")), "```", ""])
+        if doc.get("stderr"):
+            lines.extend(["", "## 표준 오류 (stderr)", "", "```text", str(doc.get("stderr")), "```", ""])
     if doc.get("prompt"):
         lines.extend(["## 요청 원문", "", "```text", str(doc.get("prompt")), "```", ""])
     return "\n".join(lines).rstrip() + "\n"

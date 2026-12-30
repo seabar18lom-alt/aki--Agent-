@@ -44,6 +44,13 @@ from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 from aki_agent import __version__ as PACKAGE_VERSION
+from aki_agent.cancel import (
+    CANCEL_REASON_EMERGENCY,
+    CANCEL_REASON_USER,
+    OperationCancelled,
+    active_cancel_token,
+    cancel_all_active,
+)
 from aki_agent.job_watcher import ALLOWED_ACTIONS, JobWatcher
 
 logger = logging.getLogger("aki_agent.remote_api")
@@ -524,6 +531,7 @@ class RemoteAPIServer:
         pairing_pin: str | None = None,
         one_time_pin_consumed_callback: Callable[[], Any] | None = None,
         session_store_path: Path | str | None = None,
+        approval_list_error_provider: Callable[[], str] | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -559,6 +567,8 @@ class RemoteAPIServer:
         self._stats_provider = stats_provider
         self._chat_handler = chat_handler
         self._approval_list_provider = approval_list_provider
+        self._approval_list_error_provider = approval_list_error_provider
+        self._last_approval_list_error = ""
         self._approval_decider = approval_decider
         self._model_provider = model_provider
         self._model_switcher = model_switcher
@@ -874,22 +884,31 @@ class RemoteAPIServer:
         return f"http://{host_fmt}:{self.actual_port}"
 
     def _list_approvals(self) -> list[dict[str, Any]]:
-        if callable(self._approval_list_provider):
-            try:
+        """v1.17.0: 목록 조회가 실패해도 예외로 서버가 죽지 않되, 실패 사유를 `_last_approval_list_error`에 남겨
+        `/api/approvals`·`/api/status` 응답에 `list_error`/`approvals_error`로 드러낸다(예전엔 조용히 [] 반환)."""
+        self._last_approval_list_error = ""
+        items: Any = []
+        try:
+            if callable(self._approval_list_provider):
                 items = self._approval_list_provider()
-                return list(items) if isinstance(items, list) else []
-            except Exception as exc:
-                logger.warning("[RemoteAPI] 승인 목록 조회 실패: %s", exc)
-                return []
-        jw_prov = getattr(self.job_watcher, "_approval_list_provider", None)
-        if callable(jw_prov):
+            else:
+                jw_prov = getattr(self.job_watcher, "_approval_list_provider", None)
+                if callable(jw_prov):
+                    items = jw_prov()
+            if not isinstance(items, list):
+                raise ValueError("승인 목록 응답 형식이 올바르지 않습니다.")
+        except Exception as exc:
+            logger.warning("[RemoteAPI] 승인 목록 조회 실패: %s", exc)
+            self._last_approval_list_error = f"승인 목록을 읽지 못했어요: {type(exc).__name__}: {exc}"[:240]
+            items = []
+        if not self._last_approval_list_error and callable(self._approval_list_error_provider):
             try:
-                items = jw_prov()
-                return list(items) if isinstance(items, list) else []
-            except Exception as exc:
-                logger.warning("[RemoteAPI] JobWatcher 승인 목록 조회 실패: %s", exc)
-                return []
-        return []
+                prov_err = str(self._approval_list_error_provider() or "").strip()
+            except Exception:
+                prov_err = ""
+            if prov_err:
+                self._last_approval_list_error = prov_err[:240]
+        return list(items)
 
     def _decide_approval(self, action_id: str, decision: str) -> dict[str, Any]:
         decider = self._approval_decider or getattr(self.job_watcher, "_approval_decider", None)
@@ -970,7 +989,7 @@ class RemoteAPIServer:
             if se and se not in sd:
                 pieces.append(se)
             excerpt = "\n".join(pieces) or str(out.get("result_text") or out.get("error") or "")
-        out["output_excerpt"] = excerpt[:1200]
+        out["output_excerpt"] = excerpt[:4096]
         audio_url = str(out.get("audio_url") or "").strip()
         if not audio_url:
             audio_url = self._approval_audio_url(out["chat_message"])
@@ -1086,7 +1105,7 @@ class RemoteAPIServer:
         approvals = self._list_approvals()
         aki_state = _resolve_aki_state(extra, pilot, discord)
 
-        return {
+        payload: dict[str, Any] = {
             "ok": True,
             "version": PACKAGE_VERSION,
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1111,6 +1130,9 @@ class RemoteAPIServer:
             "pairing_enabled": bool(self.resolve_pairing_pin()),
             "tailscale_guide": TAILSCALE_GUIDE_KO,
         }
+        if self._last_approval_list_error:
+            payload["approvals_error"] = self._last_approval_list_error
+        return payload
 
     def _default_capture_screen(self) -> dict[str, Any]:
         """Skydive 우선 → Pillow ImageGrab 폴백으로 현재 화면 1장을 안전하게 캡처한다."""
@@ -1432,6 +1454,21 @@ class RemoteAPIServer:
                     self._serve_web_file(path)
                     return
 
+                if path == "/api/health":
+                    # v1.17.0: 연결 확인용 경량 엔드포인트 — 인증만 확인하고 통계·승인 목록·status_provider는 건드리지 않는다.
+                    if not self._require_auth():
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "service": "aki-remote",
+                            "version": PACKAGE_VERSION,
+                            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        },
+                    )
+                    return
+
                 if path == "/api/status":
                     if not self._require_auth():
                         return
@@ -1442,7 +1479,10 @@ class RemoteAPIServer:
                     if not self._require_auth():
                         return
                     items = api_server._list_approvals()
-                    self._send_json(HTTPStatus.OK, {"ok": True, "count": len(items), "items": items})
+                    payload: dict[str, Any] = {"ok": True, "count": len(items), "items": items}
+                    if api_server._last_approval_list_error:
+                        payload["list_error"] = api_server._last_approval_list_error
+                    self._send_json(HTTPStatus.OK, payload)
                     return
 
                 if path.startswith("/api/approvals/result/"):
@@ -1579,7 +1619,22 @@ class RemoteAPIServer:
                         )
                         return
                     try:
-                        out = api_server._chat_handler(msg, want_speak)
+                        # v1.17.0: 이 요청 전용 취소 토큰을 등록 — /api/chat/cancel·/api/emergency-stop이 켜면
+                        # Brain/tool-loop/Ollama 대기·shell 실행이 즉시 중단된다.
+                        with active_cancel_token() as _chat_token:
+                            out = api_server._chat_handler(msg, want_speak)
+                    except OperationCancelled as exc:
+                        out = {
+                            "reply": exc.korean_message(),
+                            "provider": "cancelled",
+                            "model": "",
+                            "voice_status": "취소됨",
+                            "audio_file": "",
+                            "approval_required": False,
+                            "approval_id": "",
+                            "cancelled": True,
+                            "routing_reason": f"cancelled:{exc.reason}",
+                        }
                     except Exception as exc:
                         logger.exception("[RemoteAPI] 채팅 처리 실패")
                         self._send_json(
@@ -1601,6 +1656,27 @@ class RemoteAPIServer:
                             # v1.16.0: 승인 대기가 생긴 경우 폰이 바로 배지·안내를 갱신할 수 있게 전달
                             "approval_required": bool(out.get("approval_required")),
                             "approval_id": str(out.get("approval_id") or ""),
+                            # v1.17.0: 취소 여부·라우팅 이유·tool-loop 오류 안내 표시
+                            "cancelled": bool(out.get("cancelled")),
+                            "routing_reason": str(out.get("routing_reason") or ""),
+                            "tool_loop_error": str(out.get("tool_loop_error") or ""),
+                        },
+                    )
+                    return
+
+                if path == "/api/chat/cancel":
+                    # v1.17.0: 진행 중인 채팅·도구 요청에만 취소 신호(파일럿·재생은 건드리지 않음).
+                    cancelled = cancel_all_active(CANCEL_REASON_USER)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "cancelled": cancelled,
+                            "message": (
+                                f"진행 중인 요청 {cancelled}건에 취소 신호를 보냈어요."
+                                if cancelled
+                                else "취소할 진행 중 요청이 없어요."
+                            ),
                         },
                     )
                     return
@@ -1704,6 +1780,9 @@ class RemoteAPIServer:
 
                 if path == "/api/emergency-stop":
                     reason = str(body.get("reason") or "mobile_remote_stop").strip()[:80] or "mobile_remote_stop"
+                    # v1.17.0: 핸들러 유무와 무관하게 진행 중인 채팅·tool-loop·Ollama 대기·shell 실행에 취소 신호를 보낸다.
+                    cancelled_requests = cancel_all_active(CANCEL_REASON_EMERGENCY)
+                    summary: dict[str, Any] = {}
                     if callable(api_server._emergency_stop_handler):
                         try:
                             out = api_server._emergency_stop_handler(reason)
@@ -1713,26 +1792,46 @@ class RemoteAPIServer:
                                 {"ok": False, "error": f"긴급 정지 실패: {exc}"},
                             )
                             return
-                        pilot_snap = dict(out) if isinstance(out, Mapping) else {}
-                        self._send_json(
-                            HTTPStatus.OK,
-                            {
-                                "ok": True,
-                                "stopped": True,
-                                "reason": reason,
-                                "pilot": pilot_snap,
-                                "message": "긴급 정지를 실행했습니다. 진행 중인 파일럿과 음성 출력을 즉시 중단합니다.",
-                            },
-                        )
-                        return
+                        if isinstance(out, Mapping):
+                            summary = dict(out)
+                        # 핸들러가 pilot 스냅샷만 돌려준 경우에도 중단 건수·요약을 함께 보고한다.
+                        if "pilot" not in summary and ("state" in summary or "state_label" in summary):
+                            summary = {"pilot": summary}
+                    pilot_snap = dict(summary.get("pilot")) if isinstance(summary.get("pilot"), Mapping) else {}
+                    # 핸들러가 이미 취소한 건수를 돌려주면 그 값을 우선 쓰고, 아니면 여기서 보낸 신호 수를 쓴다.
+                    try:
+                        cancelled_total = int(summary.get("cancelled_requests", cancelled_requests) or 0)
+                    except (TypeError, ValueError):
+                        cancelled_total = cancelled_requests
+                    actions: list[str] = []
+                    if bool(summary.get("pilot_stopped")) or pilot_snap.get("state") == "stopped":
+                        actions.append("파일럿 중단")
+                    if cancelled_total > 0:
+                        actions.append(f"진행 중인 대화·도구 요청 {cancelled_total}건 취소")
+                    if bool(summary.get("playback_stopped")):
+                        actions.append("PC 음성 재생 정지")
+                    if bool(summary.get("browser_closed")):
+                        actions.append("브라우저 자동화 세션 종료")
+                    stopped = bool(actions) or bool(summary.get("stopped"))
+                    if actions:
+                        message = "긴급 정지를 실행했어요 — " + ", ".join(actions) + "."
+                    elif stopped:
+                        message = "긴급 정지를 실행했어요. 진행 중인 작업을 중단했습니다."
+                    else:
+                        message = "긴급 정지 신호를 받았어요. 지금 중단할 진행 작업은 없었어요."
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "ok": True,
-                            "stopped": True,
+                            "stopped": stopped,
+                            "signalled": True,
+                            "cancelled_requests": cancelled_total,
+                            "actions": actions,
                             "reason": reason,
-                            "pilot": {"state": "stopped", "state_label": "중단됨", "running": False},
-                            "message": "긴급 정지 신호를 접수했습니다.",
+                            "pilot": pilot_snap,
+                            "browser_closed": bool(summary.get("browser_closed")),
+                            "playback_stopped": bool(summary.get("playback_stopped")),
+                            "message": message,
                         },
                     )
                     return

@@ -1,0 +1,10 @@
+{
+  "request_id": "aki-remove-gemini-autoboot-20261230",
+  "action": "shell.run",
+  "payload": {
+    "title": "Gemini AutoBoot 자동 실행 제거 (GEMINI_API_KEY·.gemini 보존)",
+    "command": "schtasks /Delete /TN \"Gemini-AutoBoot-Instructions\" /F && python -c \"import shutil;shutil.rmtree(r'C:\\gemini-autoboot', ignore_errors=True)\"",
+    "cwd": "C:\\Users\\seaba",
+    "timeout_sec": 30
+  }
+}

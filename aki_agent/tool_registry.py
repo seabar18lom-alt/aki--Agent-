@@ -489,7 +489,7 @@ class ToolRegistry:
                 approval_summary=summary,
                 error=f"승인이 필요해 자동 실행하지 않았습니다: {decision.reason}",
                 elapsed_ms=_elapsed_ms(started),
-                meta={"matched_rule": decision.matched_rule},
+                meta={"matched_rule": decision.matched_rule, "enqueued": bool(approval_id)},
             )
 
         if spec.handler is None:

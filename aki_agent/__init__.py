@@ -1,4 +1,25 @@
-r"""aki-agent v1.16.0 — 🔍 정밀 점검 일괄 수정 (승인 결과 회신·세션 영속화·Desktop 경로·저장공간 즉답·모바일 UX).
+r"""aki-agent v1.17.0 — 📬 우체통 전용 무승인 `shell.run` · 협조적 취소(긴급 정지) 전파 · 경량 /api/health · 점검 잔여 정리.
+
+v1.17.0 (2026-12-30, 하연님 결정 "너무 귀찮다" · "그래, 그렇게 해" — v1.16.0 정밀 점검 잔여 P1·P2):
+1) 우체통 전용 무승인 `shell.run` — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 16개 → 17개):
+   - Drive 원격 우체통(`04_원격-작업-요청/inbox/`)의 `*.json`/`*.md` 일감이 `action: "shell.run"`이면 승인 UI 없이
+     결정적으로 한 번 실행하고 `results/`에 결과 `.json`·`.md`를 남긴다. 종료 코드 0 → `status: "ok"`, 아니면 `failed`(`nonzero_exit`).
+   - 출처가 우체통(`inbox`·`inbox_md`)이 아니면 거부(`shell_run_source_denied`). LLM `agent.task`의 `forbidden_shell_exec` 셸 차단은 그대로.
+   - 안전: `detect_catastrophic` 재앙급 명령 차단, 셸 해석기 우회(`cmd /c`·`powershell -c`·`pwsh`·`bash`·`wscript`·`mshta`·`rundll32` 등) 차단,
+     한 줄만·NUL 금지·명령 2000자 상한, timeout 1~60초(기본 30초), 출력 16KB 상한과 `truncated` 표지,
+     stdout/stderr/command 비밀값 마스킹(`redact_sensitive_text`), `cwd`는 절대경로만(있으면 복제 실행기의 작업 폴더로).
+   - 결과 필드: `request_id`, `action`, `status`, `title`, `source`, `started_at`/`finished_at`, `command`(마스킹), `cwd`,
+     `timeout_sec`, `stdout`, `stderr`, `returncode`, `duration_ms`, `truncated`, `response`, `tool_calls`, `artifacts`,
+     `artifact_warnings`, `error_code`, `error`. 중복·검증실패·예외 경로도 결과 문서를 남긴다.
+2) 긴급 정지·채팅 취소 전파(`aki_agent/cancel.py` 신규) — `active_cancel_token()`·`cancel_all_active()`·`OperationCancelled`.
+   `Brain`(일반 대화·LLM 대기), `run_tool_loop`(LLM HTTP 대기·도구 실행 전), `ShellExecutor`(0.1초 간격 확인 후 프로세스 트리 종료)가
+   협조적으로 중단되고 `status="cancelled"`·취소 안내를 돌려준다. `/api/chat/cancel` 추가, `/api/emergency-stop`이 진행 중 요청 전체에 취소 신호.
+3) 경량 `GET /api/health` — 인증만 확인하고 통계·승인 목록·`status_provider`를 건드리지 않는 연결 확인용 엔드포인트.
+4) 점검 잔여 정리: tool-loop 오류를 조용히 삼키지 않고 일반 대화로 폴백한 이유를 응답 메타에 노출(`tool_loop_error`),
+   승인 목록 조회 예외를 `list_error`/`approvals_error`로 표면화, `LocalMemory` 경로별 공유 잠금 + `conversation.jsonl` 회전(무한 증가 방지)
+   + 요약 빈도 제한, `SystemStatsProvider` TTL 6초 + `cpu_percent` 웜업(첫 호출 0% 수정), tool_loop A,B,A,B 교대 루프 감지
+   (`stopped_reason="alternating_loop"`), 승인 큐 미연결 시 거짓 "올려 두었어요" 문구 수정(`meta.enqueued`).
+5) 버전 1.17.0 · `CHANGELOG_v1.17.0.md` · `tests/test_v1170_shell_run.py` · `tests/test_v1170_audit_cleanup.py`.
 
 v1.16.0 (2026-12-30, 하연님 승인 "🚀 v1.16.0 일괄 수정 출발"):
 1) 묶음 A — 승인 후 결과 회신 파이프라인: 승인 대기 payload에 origin(채널·원문·음성 여부) 기록(`tool_registry.invoke`),
@@ -403,4 +424,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
