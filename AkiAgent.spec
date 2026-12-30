@@ -70,6 +70,8 @@ hiddenimports = [
     "aki_agent.file_tools",
     "aki_agent.shell_tool",
     "aki_agent.browser_tools",
+    # v1.18.0: 화면 보기(비전) 도구 screen.look — 비전 모델 API 호출·이미지 축소
+    "aki_agent.vision_tools",
     # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사(순수 빌더 + 나전칠기 Qt 창)
     "aki_agent.factory_builder",
     "aki_agent.factory_window",

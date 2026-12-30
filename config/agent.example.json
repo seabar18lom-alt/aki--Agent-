@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -67,7 +67,7 @@
       "enabled": true,
       "provider": "gemini_openai_compatible",
       "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-      "model": "gemini-2.5-flash",
+      "model": "gemini-3.5-flash-lite",
       "api_key_env": "GEMINI_API_KEY",
       "daily_cost_limit_usd": 0.5,
       "estimated_cost_per_1k_input_usd": 0.0003,
@@ -308,6 +308,18 @@
     "uia_enabled": true,
     "ocr_enabled": false,
     "note": "v1.5.0 Pilot 1(스카이다이브 기반 안전 화면 제어): 활성 창의 접근성 요소를 이름/참조로 찾아 클릭·입력·단축키·스크롤·드래그를 수행합니다. 주 경로는 기존 Skydive(AX/mouse/keyboard)이고 UIA/OCR은 선택적 보조(미설치·Linux 비활성 폴백)입니다. 안전 가드: 최대 스텝 8(1~20 설정 가능), 유휴 타임아웃 300초(5분), Esc 두 번(esc_double_window_sec 안) 또는 마우스 이동 40px(누적) 긴급 정지, 비밀번호/민감 필드 무조건 차단(실패 폐쇄), 위험 버튼·위험 단축키(Ctrl+W, Alt+F4, Shift+Del, Delete 등)·Enter 제출은 승인 큐(pilot_action) 승인 후에만 실행. 실행 중 AppearanceBridge base='working', 종료·중단 시 'idle'. 기존 config/agent.json에 이 섹션이 없어도 기본값으로 동작합니다."
+  },
+  "vision": {
+    "enabled": true,
+    "model": "gemini-3.5-flash-lite",
+    "max_image_bytes": 2000000,
+    "max_width": 1600,
+    "max_height": 1200,
+    "timeout_sec": 45,
+    "max_output_tokens": 600,
+    "temperature": 0.2,
+    "monitor": 1,
+    "note": "v1.18.0 화면 보기(비전) 도구 screen.look 설정입니다. 아키가 말로 '화면에 뭐가 보여?'처럼 물을 때만 그 순간 주 모니터(기본 1) 화면을 한 번 캡처해(상시 캡처 없음) brain.fallback_api의 OpenAI 호환 chat/completions에 image_url(data URL)로 보내 한국어 설명을 받습니다. model은 vision.model(기본 gemini-3.5-flash-lite — gemini-2.5-flash는 신규 사용자에게 404로 종료됨), API 키는 코드/설정에 넣지 않고 Windows 환경 변수(기본 GEMINI_API_KEY)로만 지정하세요. 큰 화면은 max_width×max_height 안에 맞게 Pillow(없으면 Qt QImage)로 축소해 PNG로 인코딩하며, 그래도 max_image_bytes(50,000~8,000,000)를 넘으면 더 줄입니다. 캡처 이미지는 메모리에서만 다루고 디스크·로그·응답에 남기지 않습니다. fallback_api가 꺼져 있거나 키가 없으면 크래시 없이 '비전 모델을 쓸 수 없어요' 안내를 돌려줍니다. 디코 대리 모드 샌드박스에서는 screen.* 접두사가 하드 차단됩니다. enabled=false면 도구를 등록하지 않습니다."
   },
   "comfyui": {
     "enabled": true,

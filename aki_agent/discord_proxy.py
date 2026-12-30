@@ -72,6 +72,7 @@ HARD_BLOCKED_TOOL_PREFIXES: tuple[str, ...] = (
     "skydive.",
     "youtube.",
     "voice.",
+    "screen.",
 )
 
 #: 이름으로 한 번 더 못 박는 고위험 도구(접두사가 바뀌어도 차단)
@@ -102,6 +103,7 @@ HARD_BLOCKED_TOOL_NAMES: frozenset[str] = frozenset(
         "ollama.switch_model",
         "reminder.add",
         "reminder.cancel",
+        "screen.look",
     }
 )
 

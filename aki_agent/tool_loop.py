@@ -90,6 +90,11 @@ WINDOWS_SHELL_PATH_RULE_KO = (
     "`cd`가 다음 호출로 이어지지 않습니다 — 상대경로 대신 항상 절대경로를 쓰세요. "
     "새 폴더 만들기는 승인 없이 `file.mkdir`을 쓰고, PowerShell 명령(New-Item·Get-ChildItem 등)은 `shell.exec`에서 자동으로 PowerShell로 실행됩니다."
 )
+# v1.18.0: 화면 보기(비전) 도구는 사용자가 화면을 볼 때만 호출 — 상시 캡처 금지
+VISION_SCREEN_RULE_KO = (
+    "화면 보기 규칙: `screen.look` 도구는 사용자가 화면에 무엇이 보이는지·무엇을 눌러야 하는지 물을 때만 호출하세요. "
+    "상시 캡처·주기적 확인·미리보기 용도로 부르지 말고, 같은 화면을 이유 없이 반복 호출하지 마세요."
+)
 
 # v1.16.0: 중국어·일본어·영어 응답 가드(코드·경로 제외 후 판정)
 KOREAN_RETRY_INSTRUCTION = (
@@ -192,10 +197,10 @@ def windows_special_folder_lines_ko(home_dir: str | Path | None = None) -> list[
 
 
 def build_tool_loop_guidance_ko(home_dir: str | Path | None = None) -> str:
-    """tool-loop용 동적 안내문(실제 특수 폴더 경로 + Windows 셸 경로 규칙 + 한국어 전용 규칙)."""
+    """tool-loop용 동적 안내문(실제 특수 폴더 경로 + Windows 셸 경로 규칙 + 한국어 전용 규칙 + 화면 보기 규칙)."""
     return "\n".join(
         windows_special_folder_lines_ko(home_dir)
-        + [WINDOWS_SHELL_PATH_RULE_KO, TOOL_LOOP_KOREAN_ONLY_RULE]
+        + [WINDOWS_SHELL_PATH_RULE_KO, VISION_SCREEN_RULE_KO, TOOL_LOOP_KOREAN_ONLY_RULE]
     )
 
 
@@ -1414,12 +1419,16 @@ def build_assistant_tool_registry(
     shell_executor: Any | None = None,
     appearance_bridge: Any | None = None,
     browser_controller: Any | None = None,
+    vision_controller: Any | None = None,
+    vision_cost_check: Callable[[float], bool] | None = None,
+    vision_cost_record: Callable[[float], None] | None = None,
 ) -> ToolRegistry:
     """AgentConfig(또는 raw dict)로 v1.9.0 기본 비서 도구 레지스트리를 만든다.
 
     - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`,
       `file.search`, `file.read`, `shell.read`, `memory.search`, `reminder.list`,
-      `browser.open`, `browser.extract`, `browser.links`, `browser.screenshot`
+      `browser.open`, `browser.extract`, `browser.links`, `browser.screenshot`,
+      `screen.look`(v1.18.0 화면 보기 — 호출될 때만 캡처, 디코 대리 모드 하드 차단)
     - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시),
       `memory.save`(기억 저장소 연결 시), `reminder.add`(리마인더 스케줄러 연결 시)
     - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`, `shell.exec`, `browser.click`,
@@ -1522,6 +1531,23 @@ def build_assistant_tool_registry(
                 register_browser_tools(registry, browser_controller)
         except Exception as exc:  # noqa: BLE001 - 브라우저 도구 생성 실패가 다른 도구를 막지 않는다
             logger.warning("[도구] 브라우저 도구 등록 실패: %s", exc)
+    # v1.18.0: 화면 보기(비전) 도구 screen.look — 호출할 때만 캡처(상시 캡처 없음), 읽기 전용, 디코 대리 모드 하드 차단
+    vision_cfg = raw.get("vision") if isinstance(raw.get("vision"), Mapping) else {}
+    if bool(vision_cfg.get("enabled", True)):
+        try:
+            from aki_agent.vision_tools import register_vision_tools, resolve_vision_controller
+
+            if vision_controller is None:
+                vision_controller = resolve_vision_controller(
+                    raw,
+                    base_dir=root,
+                    cost_check=vision_cost_check,
+                    cost_record=vision_cost_record,
+                )
+            if vision_controller is not None:
+                register_vision_tools(registry, vision_controller)
+        except Exception as exc:  # noqa: BLE001 - 화면 보기 도구 생성 실패가 다른 도구를 막지 않는다
+            logger.warning("[도구] 화면 보기(vision) 도구 등록 실패: %s", exc)
     return registry
 
 
@@ -1539,6 +1565,7 @@ __all__ = [
     "KOREAN_FALLBACK_NOTICE",
     "KOREAN_RETRY_INSTRUCTION",
     "TOOL_LOOP_KOREAN_ONLY_RULE",
+    "VISION_SCREEN_RULE_KO",
     "WINDOWS_FOLDER_RULE_MARKER",
     "WINDOWS_SHELL_PATH_RULE_KO",
     "OllamaToolClient",

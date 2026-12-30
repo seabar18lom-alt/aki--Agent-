@@ -266,7 +266,7 @@ def check_fallback_api_key(cfg: dict[str, Any]) -> tuple[bool, str]:
     brain = cfg.get("brain", {}) if isinstance(cfg.get("brain", {}), dict) else {}
     fb = brain.get("fallback_api", {}) if isinstance(brain.get("fallback_api", {}), dict) else {}
     env_name = str(fb.get("api_key_env", "GEMINI_API_KEY") or "GEMINI_API_KEY")
-    model = str(fb.get("model", "gemini-2.5-flash") or "gemini-2.5-flash")
+    model = str(fb.get("model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite")
     if not bool(fb.get("enabled", False)):
         return True, "하이브리드 외부 API: 비활성 (enabled=false)"
     if os.environ.get(env_name, "").strip():

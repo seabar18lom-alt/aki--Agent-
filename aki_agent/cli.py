@@ -43,7 +43,12 @@ def build_components(cfg: AgentConfig):
     try:
         from aki_agent.tool_loop import build_assistant_tool_registry
 
-        tool_registry = build_assistant_tool_registry(cfg, base_dir=cfg.base_dir)
+        tool_registry = build_assistant_tool_registry(
+            cfg,
+            base_dir=cfg.base_dir,
+            vision_cost_check=cost_tracker.can_spend,
+            vision_cost_record=cost_tracker.record,
+        )
     except Exception:  # noqa: BLE001 - 도구 생성 실패가 CLI 대화를 막지 않는다
         tool_registry = None
     brain = Brain(

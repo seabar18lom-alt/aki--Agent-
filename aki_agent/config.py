@@ -143,6 +143,12 @@ class AgentConfig:
         return val if isinstance(val, dict) else {}
 
     @property
+    def vision(self) -> dict[str, Any]:
+        """v1.18.0: 화면 보기(비전) 도구 `screen.look` 설정. 없으면 빈 dict(기본 켜짐)."""
+        val = self.raw.get("vision", {})
+        return val if isinstance(val, dict) else {}
+
+    @property
     def persona_tone(self) -> str:
         """v1.13.0: 대화 분위기 프리셋(default / friendly / night)."""
         val = str(self.raw.get("persona_tone", "default") or "default").strip().lower()
@@ -440,6 +446,49 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             except (TypeError, ValueError):
                 errors.append("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
 
+    # v1.18.0: 화면 보기(비전) 도구(screen.look) 설정 검증
+    vision_cfg = cfg.raw.get("vision")
+    if vision_cfg is not None:
+        if not isinstance(vision_cfg, dict):
+            errors.append("vision 섹션은 객체(dict)여야 합니다.")
+        else:
+            if "enabled" in vision_cfg and not isinstance(vision_cfg.get("enabled"), bool):
+                errors.append("vision.enabled는 true/false여야 합니다.")
+            if "model" in vision_cfg:
+                model_val = vision_cfg.get("model")
+                if not isinstance(model_val, str) or not model_val.strip():
+                    errors.append("vision.model은 비어 있지 않은 문자열이어야 합니다.")
+                elif len(model_val) > 120:
+                    errors.append("vision.model은 120자 이하여야 합니다.")
+            for key, lo, hi in (
+                ("max_image_bytes", 50_000, 8_000_000),
+                ("max_width", 320, 4096),
+                ("max_height", 240, 4096),
+                ("timeout_sec", 5, 180),
+                ("max_output_tokens", 64, 4096),
+                ("monitor", 1, 16),
+            ):
+                if key in vision_cfg:
+                    raw_num = vision_cfg.get(key)
+                    try:
+                        if isinstance(raw_num, bool):
+                            raise ValueError
+                        num_val = int(raw_num)
+                        if not (lo <= num_val <= hi):
+                            errors.append(f"vision.{key}는 {lo}~{hi} 사이 정수여야 합니다.")
+                    except (TypeError, ValueError):
+                        errors.append(f"vision.{key}는 {lo}~{hi} 사이 정수여야 합니다.")
+            if "temperature" in vision_cfg:
+                raw_temp = vision_cfg.get("temperature")
+                try:
+                    if isinstance(raw_temp, bool):
+                        raise ValueError
+                    temp_val = float(raw_temp)
+                    if not (0.0 <= temp_val <= 1.0):
+                        errors.append("vision.temperature는 0~1 사이 숫자여야 합니다.")
+                except (TypeError, ValueError):
+                    errors.append("vision.temperature는 0~1 사이 숫자여야 합니다.")
+
     file_cfg = cfg.raw.get("file_access", {})
     if isinstance(file_cfg, dict) and bool(file_cfg.get("enabled", True)):
         roots = file_cfg.get("allowed_roots", ["workspace"])
@@ -675,6 +724,50 @@ def _apply_v1160_migrations(
     return []
 
 
+def _migrate_v1180_models(data: dict[str, Any], example_data: dict[str, Any]) -> None:
+    """v1.18.0: 예전 Gemini 기본 모델(gemini-2.5-flash)이 남아 있으면 gemini-3.5-flash-lite로 이전한다.
+
+    `gemini-2.5-flash`는 Google API가 신규 사용자에게 HTTP 404로 종료(더 이상 사용 불가)하므로,
+    구버전 기본값 그대로인 값만 새 기본값으로 바꾸고 사용자가 직접 고른 다른 모델은 보존한다.
+    """
+    legacy = "gemini-2.5-flash"
+    new_fb_model = _get_nested(example_data, ("brain", "fallback_api", "model")) or "gemini-3.5-flash-lite"
+    if _get_nested(data, ("brain", "fallback_api", "model")) == legacy:
+        _set_nested(data, ("brain", "fallback_api", "model"), new_fb_model)
+    new_vision_model = _get_nested(example_data, ("vision", "model")) or new_fb_model
+    vision = data.get("vision")
+    if isinstance(vision, dict) and vision.get("model") == legacy:
+        vision["model"] = new_vision_model
+
+
+def _migrate_v1180_models_on_save(data: dict[str, Any], example_data: dict[str, Any]) -> None:
+    """저장 직전, 예전 Gemini 기본 모델 그대로인 값을 새 기본 모델로 함께 이전한다(다른 설정 저장 시 버전이 먼저 올라가는 문제 방지)."""
+    if _parse_version(data.get("version", "0.0.0")) >= (1, 18, 0):
+        return
+    _migrate_v1180_models(data, example_data)
+
+
+def _apply_v1180_migrations(
+    merged: dict[str, Any],
+    user_data: dict[str, Any],
+    example_data: dict[str, Any],
+) -> list[str]:
+    """v1.18.0: brain.fallback_api.model·vision.model이 구버전 기본값 gemini-2.5-flash면 gemini-3.5-flash-lite로 이전."""
+    if _parse_version(user_data.get("version", "0.0.0")) >= (1, 18, 0):
+        return []
+    before_fb = _get_nested(merged, ("brain", "fallback_api", "model"))
+    vision_merged = merged.get("vision")
+    before_vision = vision_merged.get("model") if isinstance(vision_merged, dict) else None
+    _migrate_v1180_models(merged, example_data)
+    migrated: list[str] = []
+    if before_fb != _get_nested(merged, ("brain", "fallback_api", "model")):
+        migrated.append("brain.fallback_api.model")
+    after_vision = _get_nested(merged, ("vision", "model"))
+    if before_vision != after_vision and isinstance(vision_merged, dict):
+        migrated.append("vision.model")
+    return migrated
+
+
 def load_config(
     base_dir: str | Path | None = None,
     config_path: str | Path | None = None,
@@ -704,6 +797,7 @@ def load_config(
             + _apply_v04_migrations(merged, user_data, base_data)
             + _apply_v1154_migrations(merged, user_data, base_data)
             + _apply_v1160_migrations(merged, user_data, base_data)
+            + _apply_v1180_migrations(merged, user_data, base_data)
         )
     else:
         merged = dict(base_data)
@@ -807,6 +901,7 @@ def update_remote_jobs_config(
 
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -883,6 +978,7 @@ def update_remote_api_config(
 
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -967,6 +1063,7 @@ def update_hud_config(
 
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1016,6 +1113,7 @@ def update_persona_tone(
     data["persona_tone"] = clean
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1080,6 +1178,7 @@ def update_discord_proxy_config(
         changes["sample_rate"] = sr
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version
@@ -1116,6 +1215,7 @@ def update_agent_preferences(
         changes["browser_backend"] = bb
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
+    _migrate_v1180_models_on_save(data, example_data)
     new_version = str(example_data.get("version") or "").strip()
     if new_version:
         data["version"] = new_version

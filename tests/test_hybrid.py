@@ -65,7 +65,7 @@ class TestHybridRouting(unittest.TestCase):
             "fallback_api": {
                 "enabled": True,
                 "base_url": "https://api.example.test/v1",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "api_key_env": "TEST_GEMINI_KEY",
                 "daily_cost_limit_usd": 1.0,
                 "estimated_cost_per_1k_input_usd": 0.0003,
@@ -104,7 +104,7 @@ class TestHybridRouting(unittest.TestCase):
             calls.append(url)
             if url.endswith("/chat/completions"):
                 self.assertEqual(kwargs["headers"]["Authorization"], "Bearer dummy-key")
-                self.assertEqual(kwargs["json"]["model"], "gemini-2.5-flash")
+                self.assertEqual(kwargs["json"]["model"], "gemini-3.5-flash-lite")
                 return _api_resp("기획 초안입니다.")
             raise AssertionError("ollama should not be called for escalation")
 
@@ -317,7 +317,7 @@ class TestConfigExampleV03(unittest.TestCase):
             self.assertEqual(cfg.brain["ollama_model"], "qwen2.5:7b")
             self.assertTrue(cfg.brain["fallback_api"]["enabled"])
             self.assertEqual(cfg.brain["fallback_api"]["api_key_env"], "GEMINI_API_KEY")
-            self.assertEqual(cfg.brain["fallback_api"]["model"], "gemini-2.5-flash")
+            self.assertEqual(cfg.brain["fallback_api"]["model"], "gemini-3.5-flash-lite")
             self.assertEqual(cfg.voice["provider"], "gpt_sovits")
             self.assertIn("brain.ollama_model", cfg.migrations)
             self.assertIn("brain.fallback_api.api_key_env", cfg.migrations)

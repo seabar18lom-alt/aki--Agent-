@@ -552,7 +552,7 @@ def load_tray_settings(cfg: AgentConfig) -> TraySettings:
             fb.get("base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
             or "https://generativelanguage.googleapis.com/v1beta/openai"
         ),
-        fallback_api_model=str(fb.get("model", "gemini-2.5-flash") or "gemini-2.5-flash"),
+        fallback_api_model=str(fb.get("model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"),
         fallback_api_key_env=str(fb.get("api_key_env", "GEMINI_API_KEY") or "GEMINI_API_KEY"),
     )
 
@@ -647,7 +647,7 @@ def save_tray_settings(base_dir: Path, settings: TraySettings) -> Path:
                         or "https://generativelanguage.googleapis.com/v1beta/openai"
                     )
                 if settings.fallback_api_model is not None:
-                    fb["model"] = str(settings.fallback_api_model).strip() or "gemini-2.5-flash"
+                    fb["model"] = str(settings.fallback_api_model).strip() or "gemini-3.5-flash-lite"
                 if settings.fallback_api_key_env is not None:
                     fb["api_key_env"] = str(settings.fallback_api_key_env).strip() or "GEMINI_API_KEY"
 
@@ -1295,6 +1295,8 @@ class TrayController:
                 reminder_scheduler=reminder_scheduler,
                 appearance_bridge=self.appearance_bridge,
                 browser_controller=self.browser_controller_instance(),
+                vision_cost_check=tracker.can_spend,
+                vision_cost_record=tracker.record,
             )
         except Exception as exc:  # noqa: BLE001 - 레지스트리 생성 실패가 대화를 막지 않는다
             logger.warning("[도구] 기본 레지스트리 생성 실패 → 일반 채팅만 사용: %s", exc)
@@ -3647,7 +3649,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         ed_fb_url = QLineEdit(
             st.fallback_api_base_url or "https://generativelanguage.googleapis.com/v1beta/openai"
         )
-        ed_fb_model = QLineEdit(st.fallback_api_model or "gemini-2.5-flash")
+        ed_fb_model = QLineEdit(st.fallback_api_model or "gemini-3.5-flash-lite")
         ed_fb_env = QLineEdit(st.fallback_api_key_env or "GEMINI_API_KEY")
         lbl_key_note = QLabel(
             "보안 안내: 실제 API 키 값은 여기 입력하지 말고 Windows 환경 변수(기본 GEMINI_API_KEY)에 설정하세요."
@@ -4043,7 +4045,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 fallback_api_base_url=(
                     ed_fb_url.text().strip() or "https://generativelanguage.googleapis.com/v1beta/openai"
                 ),
-                fallback_api_model=ed_fb_model.text().strip() or "gemini-2.5-flash",
+                fallback_api_model=ed_fb_model.text().strip() or "gemini-3.5-flash-lite",
                 fallback_api_key_env=ed_fb_env.text().strip() or "GEMINI_API_KEY",
                 wake_word_enabled=cb_wake_en.isChecked(),
                 wake_word_phrases=wake_phrases,

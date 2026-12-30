@@ -180,7 +180,7 @@ def _make_brain(
             "enabled": fallback_enabled,
             "provider": "gemini_openai_compatible",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": "gemini-2.5-flash",
+            "model": "gemini-3.5-flash-lite",
             "api_key_env": "GEMINI_API_KEY",
             "daily_cost_limit_usd": 0.5,
             "max_output_tokens": 300,
@@ -771,9 +771,9 @@ class TestFastPathRegressionAndConfigCompatibility(unittest.TestCase):
             self.assertEqual(cfg.agent_loop["max_steps"], 8)
 
     def test_f4_v100_version_example_changelog_and_spec_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.17.0")
+        self.assertEqual(aki_agent.__version__, "1.18.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.17.0")
+        self.assertEqual(example["version"], "1.18.0")
         self.assertEqual(example["agent_loop"]["enabled"], True)
         self.assertEqual(example["agent_loop"]["max_steps"], 8)
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.0.0.md").is_file())

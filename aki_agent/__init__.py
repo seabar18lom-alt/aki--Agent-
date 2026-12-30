@@ -1,4 +1,22 @@
-r"""aki-agent v1.17.0 — 📬 우체통 전용 무승인 `shell.run` · 협조적 취소(긴급 정지) 전파 · 경량 /api/health · 점검 잔여 정리.
+r"""aki-agent v1.18.0 — 👁 화면 보기(비전) 도구 `screen.look` · Gemini 기본 모델 gemini-3.5-flash-lite 전환.
+
+v1.18.0 (2026-12-30, 하연님 요청 "비전(화면 보기) 기능을 넣어 달라" — 하스스톤 같은 카드 게임도 나중에 볼 수 있게):
+0) `gemini-2.5-flash` → `gemini-3.5-flash-lite`: Google API가 gemini-2.5-flash를 신규 사용자에게 HTTP 404로 종료해
+   `config/agent.example.json`·트레이 설정·env_check 기본값을 모두 `gemini-3.5-flash-lite`로 바꿨다.
+   기존 `config/agent.json`의 `brain.fallback_api.model`·`vision.model`이 예전 기본값 `gemini-2.5-flash` 그대로면
+   `config.py` `_apply_v1180_migrations`/`_migrate_v1180_models_on_save`가 `gemini-3.5-flash-lite`로 안전 이전한다(직접 바꾼 값은 보존).
+1) 새 읽기 전용 도구 `screen.look` (`aki_agent/vision_tools.py` 신규): 아키가 말로 화면을 물을 때만 그 순간 주 모니터(기본 1)를 한 번 캡처해
+   Skydive MCP `screenshot` 원본 base64(디스크 저장 없음) → 실패 시 기존 폴백 PySide6 QScreen → Pillow ImageGrab 순으로 확보하고,
+   큰 화면은 `vision.max_width`·`vision.max_height` 안에 맞게 Pillow(없으면 Qt QImage)로 축소해 PNG로 인코딩해
+   `brain.fallback_api`(OpenAI 호환 chat/completions)에 `image_url` data URL로 보내 화면에 뭐가 보이는지·무엇을 눌러야 하는지를 한국어로 돌려받는다.
+   `vision.model` 기본값은 `gemini-3.5-flash-lite`. fallback_api가 꺼져 있거나 API 키(기본 GEMINI_API_KEY)가 없으면
+   캡처조차 하지 않고 "비전 모델을 쓸 수 없어요" 한국어 안내를 돌려준다(크래시 없음).
+2) 프라이버시·안전: 캡처는 도구를 호출할 때만(상시 캡처 금지), 캡처 이미지는 메모리에서만 다루고 디스크·로그·응답에 base64를 남기지 않는다.
+   도구 설명·tool-loop 시스템 프롬프트에 "화면을 볼 때만 호출" 규칙 추가. 디코 대리 모드 샌드박스에서는 `screen.` 접두사·`screen.look`을 하드 차단(대화 전용).
+   읽기 전용이라 승인 게이트 없이 기존 RiskPolicy 규칙을 따른다. 일일 외부 API 비용 상한(DailyCostTracker)을 공유한다.
+3) 설정 `vision` 섹션(`config/agent.example.json`·`config.py` 검증): enabled(기본 true), model, max_image_bytes(기본 2,000,000),
+   max_width(1600)·max_height(1200), timeout_sec(45), max_output_tokens(600), temperature(0.2), monitor(1).
+4) 버전 1.18.0 · `CHANGELOG_v1.18.0.md` · `tests/test_v1180_vision.py`.
 
 v1.17.0 (2026-12-30, 하연님 결정 "너무 귀찮다" · "그래, 그렇게 해" — v1.16.0 정밀 점검 잔여 P1·P2):
 1) 우체통 전용 무승인 `shell.run` — `aki_agent/job_watcher.py`(`ALLOWED_ACTIONS` 16개 → 17개):
@@ -424,4 +442,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.17.0"
+__version__ = "1.18.0"
