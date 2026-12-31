@@ -419,9 +419,9 @@ class TestAgentUpdateAction(unittest.TestCase):
 
     def test_allowed_actions_include_agent_update(self) -> None:
         self.assertIn("agent.update", ALLOWED_ACTIONS)
-        self.assertEqual(aki_agent.__version__, "1.19.6")
+        self.assertEqual(aki_agent.__version__, "1.20.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.19.6")
+        self.assertEqual(example["version"], "1.20.0")
         self.assertTrue((PKG_ROOT / "CHANGELOG_v0.9.1.md").exists())
 
     def test_a_check_only_reports_available_version_without_applying(self) -> None:
@@ -453,7 +453,7 @@ class TestAgentUpdateAction(unittest.TestCase):
             self.assertEqual(res.result["status"], "ok")
             self.assertTrue(res.result["check_only"])
             self.assertFalse(res.result["updated"])
-            self.assertEqual(res.result["current_version"], "1.19.6")
+            self.assertEqual(res.result["current_version"], "1.20.0")
             self.assertEqual(res.result["latest_version"], "1.19.7")
             self.assertIn("1.19.7", res.result["message"])
             self.assertEqual(calls, [MANIFEST_URL])
@@ -477,7 +477,7 @@ class TestAgentUpdateAction(unittest.TestCase):
             handover = mock.Mock(side_effect=AssertionError("최신 버전이면 핸드오버 금지"))
             watcher = self._watcher(
                 root,
-                http_get=lambda url, timeout=None, **kw: _Resp(200, _manifest("1.19.6")),
+                http_get=lambda url, timeout=None, **kw: _Resp(200, _manifest("1.20.0")),
                 update_stager=stager,
                 update_handover=handover,
             )
@@ -489,16 +489,16 @@ class TestAgentUpdateAction(unittest.TestCase):
             res = watcher.poll_once()[0]
             self.assertEqual(res.status, "done", res.error)
             self.assertFalse(res.result["updated"])
-            self.assertEqual(res.result["current_version"], "1.19.6")
-            self.assertEqual(res.result["latest_version"], "1.19.6")
+            self.assertEqual(res.result["current_version"], "1.20.0")
+            self.assertEqual(res.result["latest_version"], "1.20.0")
             self.assertIn("이미 최신", res.result["message"])
             stager.assert_not_called()
             handover.assert_not_called()
             doc = json.loads(next(watcher.results_dir.glob("upd-latest_*.json")).read_text(encoding="utf-8"))
             self.assertEqual(doc["status"], "ok")
             self.assertFalse(doc["updated"])
-            self.assertEqual(doc["current_version"], "1.19.6")
-            self.assertEqual(doc["latest_version"], "1.19.6")
+            self.assertEqual(doc["current_version"], "1.20.0")
+            self.assertEqual(doc["latest_version"], "1.20.0")
             self.assertTrue(next(watcher.results_dir.glob("upd-latest_*.md")).is_file())
 
     def test_c_newer_version_writes_results_before_handover_and_preserves_config(self) -> None:
@@ -657,7 +657,7 @@ class TestAgentUpdateAction(unittest.TestCase):
             watcher = self._watcher(
                 root,
                 http_get=lambda url, timeout=None, **kw: _Resp(
-                    200, _manifest("1.19.7", download_url="https://evil.example.com/aki-agent-1.19.6.zip")
+                    200, _manifest("1.19.7", download_url="https://evil.example.com/aki-agent-1.20.0.zip")
                 ),
                 update_stager=mock.Mock(side_effect=AssertionError("stage 금지")),
             )
@@ -703,7 +703,7 @@ class TestAgentUpdateAction(unittest.TestCase):
             (root / "config" / "persona.aki.json").write_text(user_persona, encoding="utf-8")
             (root / "dist").mkdir()
             (root / "dist" / "AkiAgentLauncher.exe").write_bytes(b"LAUNCHER")
-            new_remote_task = b"# v1.19.6 remote_task\nVERSION = '1.19.6'\n"
+            new_remote_task = b"# v1.20.0 remote_task\nVERSION = '1.20.0'\n"
             zip_data = _zip_bytes(
                 {
                     "aki-agent/aki_agent/remote_task.py": new_remote_task,
@@ -715,7 +715,7 @@ class TestAgentUpdateAction(unittest.TestCase):
                 }
             )
             sha = hashlib.sha256(zip_data).hexdigest()
-            dl_url = "https://github.com/seabar18lom-alt/aki--Agent-/releases/download/v1.19.6/aki-agent-1.19.6.zip"
+            dl_url = "https://github.com/seabar18lom-alt/aki--Agent-/releases/download/v1.20.0/aki-agent-1.20.0.zip"
 
             def fake_get(url, timeout=None, stream=False, headers=None, **kw):
                 if url == MANIFEST_URL:
@@ -773,7 +773,7 @@ class TestAgentUpdateAction(unittest.TestCase):
             good_sha = hashlib.sha256(zip_data).hexdigest()
             # manifest 해시만 다른 값으로 바꿔 다운로드 검증 실패를 유도
             bad_sha = ("0" if good_sha[0] != "0" else "1") + good_sha[1:]
-            dl_url = "https://github.com/seabar18lom-alt/aki--Agent-/releases/download/v1.19.6/aki-agent-1.19.6.zip"
+            dl_url = "https://github.com/seabar18lom-alt/aki--Agent-/releases/download/v1.20.0/aki-agent-1.20.0.zip"
 
             def fake_get(url, timeout=None, stream=False, headers=None, **kw):
                 if url == MANIFEST_URL:

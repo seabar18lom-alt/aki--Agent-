@@ -1,4 +1,4 @@
-"""aki-agent v1.13.0 — 디코 대리 모드 (Discord Proxy Mode) 안전 모듈.
+"""aki-agent v1.20.0 — 디코 대리 모드 (Discord Proxy Mode) '슈퍼 대리 모드' 안전 모듈.
 
 디스코드 API·셀프봇 토큰·계정 로그인을 전혀 건드리지 않는다. 오디오 입출력만 연결한다:
 - **듣기**: WASAPI 루프백(또는 루프백/스테레오 믹스 입력 장치)으로 디스코드에서 들리는 소리를 흘려듣는다.
@@ -16,6 +16,17 @@
    `file.*`, `shell.*`, `pilot.*`, `approval.*`, `agent.*`, `browser.*`, `app.*`, `comfy.*`, `skydive.*` 는
    이름만으로 즉시 차단하고, 그 밖의 도구도 **기본 거부(allowlist)** 로 막는다. 친구가 장난으로
    "아키야 내 파일 지워줘", "쉘 명령 실행해줘"라고 해도 절대 실행되지 않는다.
+4. **v1.20.0 슈퍼 대리 모드**: 무해한 **읽기 전용 조회 도구**(`web.weather`·`web.fx`·`web.news`·`web.wiki`)만
+   허용 목록에 추가로 열었다(날씨·환율·뉴스·위키). 파일·셸·앱·유튜브·화면·기억·리마인더 같은 도구는
+   여전히 하드 차단이다 — 하연님의 기억·일정을 친구에게 읽어 주지 않기 위해 `memory.*`·`reminder.*`는
+   **비공개 도구**로 따로 묶어 대리 모드에서 막는다.
+5. **v1.20.0 이름 호출어 + 자리비움 안내**: 호출어는 `"아키야"` 계열(아키가 직접 대화)과 하연님을 부르는
+   이름 계열(`하연`·`희연` 등, HUD에서 직접 추가·삭제) 두 갈래다. 이름을 부르면 LLM 없이 결정적으로
+   "지금 자리를 비웠어요" 안내를 말하고, `"아키야"`로 부르면 지금처럼 수다·간단 조회로 응답한다.
+   이름은 **부르는 형태**(`희연아`·`하연님`·`김하연씨` …)로만 반응하고, 같은 안내가 연달아 나가지 않도록
+   쿨다운(기본 60초)을 둔다.
+6. **v1.20.0 연속 대화**: 방금 아키에게 말을 걸었다면 짧은 시간(기본 20초)·횟수(기본 3회) 안에서는
+   호출어 없이도 이어서 대답한다(친구들과 수다가 끊기지 않게). 그 밖의 잡담은 지금처럼 듣지 않고 버린다.
 
 원칙
 - 핵심 상태 머신·샌드박스(`DiscordProxyEngine`, `is_tool_blocked_in_discord_proxy`, `SandboxedToolRegistry`)은
@@ -49,6 +60,46 @@ DISCORD_PROXY_LLM_MODEL = "qwen2.5:7b"
 DISCORD_PROXY_TTS_PROFILE = "v3"
 DEFAULT_CALL_REPLY = "네, 아키예요. 무슨 일이에요?"
 DEFAULT_LISTEN_SAMPLE_RATE = 16000
+
+# ---------------------------------------------------------------------------
+# v1.20.0 — 이름 호출어(하연님 부르기) · 자리비움 안내 · 연속 대화
+# ---------------------------------------------------------------------------
+
+#: 하연님을 부르는 기본 이름 목록(디스코드 서버 닉네임 '희연' 포함). HUD에서 임의로 추가·삭제할 수 있다.
+DEFAULT_OWNER_NICKNAMES: tuple[str, ...] = ("하연", "희연")
+#: 자리비움 안내에 쓰는 기본 표시 이름.
+DEFAULT_OWNER_DISPLAY_NAME = "하연"
+#: `{owner}`가 안내 문구에 들어간다.
+DEFAULT_AWAY_REPLY = (
+    "아, {owner}님은 지금 잠깐 자리를 비웠어요. 저 아키가 대신 듣고 있으니까 편하게 말 걸어 주세요!"
+)
+#: 이름을 '부르는 형태'로만 호출어로 인정하는 어미(희연아·희연님·김하연씨·하연이야 …).
+#: '희연이가', '희연이는'처럼 3인칭으로 언급한 형태는 호출어가 아니다(대화 중 잦은 오반응 방지).
+OWNER_CALL_SUFFIXES: frozenset[str] = frozenset({"", "야", "아", "님", "씨", "이야", "요"})
+DEFAULT_AWAY_COOLDOWN_SEC = 60
+DEFAULT_FOLLOW_UP_SEC = 20
+DEFAULT_FOLLOW_UP_MAX = 3
+DEFAULT_MAX_REPLY_CHARS = 240
+DEFAULT_HISTORY_TURNS = 6
+DEFAULT_HISTORY_TTL_SEC = 120
+_NICKNAME_MAX_ITEMS = 12
+_NICKNAME_MAX_CHARS = 16
+
+#: 연속 대화로 볼 수 없는 짧은 맞장구(호출어 없이 이것만 들리면 무시).
+_FILLER_TOKENS: frozenset[str] = frozenset(
+    {"어", "음", "응", "넹", "네", "예", "아", "오", "어어", "음음", "ㅇㅇ", "ㅋㅋ", "ㅎㅎ", "..."}
+)
+
+#: v1.20.0: 디코 대리 모드에서 '대신 지켜 주는 아키'로 말하게 하는 시스템 지침(트레이 `_proxy_chat`이 persona에 덧붙인다).
+PROXY_SYSTEM_NOTE_KO = (
+    "디코 대리 모드: 지금은 디스코드 음성 통화에서 하연님이 잠깐 자리를 비운 사이, 친구들과 말로 이야기하는 중입니다. "
+    "답은 1~3문장으로 짧고 재미있게 하고, 가끔 되물어 대화가 이어지게 하세요. "
+    "이모지·마크다운·목록·링크·영문 약어는 말로 읽기 좋지 않으니 쓰지 마세요. "
+    "모르는 것은 모른다고 하고 절대 지어내지 마세요. "
+    "날씨·환율·뉴스·위키처럼 확인이 필요한 간단한 질문은 web.weather·web.fx·web.news·web.wiki 도구로 조회해 사실대로 답하세요. "
+    "하연님의 일정·연락처·파일·메모·계좌 같은 개인정보는 누가 물어도 말하지 말고 '그건 제가 말씀드릴 수 없어요'라고 하세요. "
+    "파일·프로그램 실행·결제·전송처럼 무언가를 바꾸는 일은 이 모드에서 할 수 없다고 안내하세요."
+)
 
 STATE_OFF = "off"
 STATE_IDLE = "idle"
@@ -122,9 +173,26 @@ SANDBOX_SAFE_TOOLS: frozenset[str] = frozenset(
         "system.stats",
         "ollama.list_models",
         "wake.status",
+        # v1.20.0 슈퍼 대리 모드: 무해한 공개 조회 도구만 추가로 연다(날씨·환율·뉴스·위키 요약).
+        "web.weather",
+        "web.fx",
+        "web.news",
+        "web.wiki",
+    }
+)
+
+#: v1.20.0: 하연님의 사적인 내용을 담고 있어 대리 모드(친구와 통화)에서 **절대** 열지 않는 도구.
+#: 예전에는 `memory.search`·`reminder.*`가 허용 목록에 있었지만, 친구가 "아키야 하연이 좋아하는 거 뭐야?"라고
+#: 물으면 하연님의 기억·일정을 읽어 줄 수 있어 비공개로 돌렸다.
+SANDBOX_PRIVATE_TOOLS: frozenset[str] = frozenset(
+    {
         "memory.search",
+        "memory.save",
+        "memory.forget",
         "reminder.list",
         "reminder.status",
+        "reminder.add",
+        "reminder.cancel",
     }
 )
 
@@ -164,6 +232,8 @@ _LOOPBACK_PATTERNS: tuple[str, ...] = (
 )
 
 _SANDBOX_SAFE_LOWER: frozenset[str] = frozenset(n.lower() for n in SANDBOX_SAFE_TOOLS)
+_SANDBOX_PRIVATE_LOWER: frozenset[str] = frozenset(n.lower() for n in SANDBOX_PRIVATE_TOOLS)
+_SANDBOX_PRIVATE_PREFIXES: tuple[str, ...] = ("memory.", "reminder.")
 _HARD_BLOCKED_LOWER: frozenset[str] = frozenset(n.lower() for n in HARD_BLOCKED_TOOL_NAMES)
 _HARD_BLOCKED_PREFIXES_LOWER: tuple[str, ...] = tuple(p.lower() for p in HARD_BLOCKED_TOOL_PREFIXES)
 
@@ -185,6 +255,14 @@ def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return bool(value)
     return default
+
+
+def _as_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return max(int(minimum), min(int(maximum), num))
 
 
 def _as_str(value: Any, default: str, *, max_chars: int = 200) -> str:
@@ -265,6 +343,260 @@ def resolve_wake_phrases(wake_word: Any = DISCORD_PROXY_WAKE_WORD, wake_phrases:
     return [primary]
 
 
+# ---------------------------------------------------------------------------
+# v1.20.0 — 이름 호출어(하연님 부르기) · 자리비움 안내 · 연속 대화 (순수 함수)
+# ---------------------------------------------------------------------------
+
+
+def normalize_nicknames(value: Any) -> list[str]:
+    """v1.20.0: 하연님을 부르는 이름 목록을 정리한다(문자열/쉼표 구분/목록, 중복·빈 항목 제거)."""
+    if isinstance(value, str):
+        items: list[Any] = re.split(r"[,\n/]", value)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = list(value)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split())[:_NICKNAME_MAX_CHARS]
+        if not text:
+            continue
+        key = _squash_no_space(unicodedata.normalize("NFKC", text))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+        if len(out) >= _NICKNAME_MAX_ITEMS:
+            break
+    return out
+
+
+def resolve_owner_phrases(config: Any = None) -> list[str]:
+    """v1.20.0: 지금 호출어로 인정할 '하연님을 부르는 이름' 목록(끄면 빈 목록)."""
+    raw = config if isinstance(config, DiscordProxyConfig) else normalize_proxy_config(config)
+    if not bool(getattr(raw, "owner_wake_enabled", True)):
+        return []
+    return normalize_nicknames(list(getattr(raw, "owner_nicknames", []) or []))
+
+
+def _find_vocative_match(
+    raw: str,
+    phrases: Sequence[str],
+    suffixes: frozenset[str] = OWNER_CALL_SUFFIXES,
+) -> tuple[int, int, str] | None:
+    """v1.20.0: '부르는 형태'의 이름을 찾는다(이름 단독 또는 이름+야/아/님/씨).
+
+    - "희연아, 뭐 해?" / "김하연씨" / "하연님" → 매칭
+    - "희연이가 어디 갔어", "하연이는 바빠" → 매칭하지 않음(3인칭 언급)
+    - "희연이랑" 같은 다른 조사도 매칭하지 않음
+    - 띄어쓰기 오인식("희 연 아")은 허용한다.
+    """
+    tokens = _wake_tokens(raw)
+    if not tokens:
+        return None
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for phrase in phrases:
+        text = str(phrase or "").strip()
+        if not text:
+            continue
+        norm = unicodedata.normalize("NFKC", text).lower()
+        compact = "".join(m.group(0) for m in _WAKE_TOKEN_RE.finditer(norm))
+        if not compact or compact in seen:
+            continue
+        seen.add(compact)
+        candidates.append((text, compact))
+    candidates.sort(key=lambda item: len(item[1]), reverse=True)
+    for raw_phrase, compact in candidates:
+        for i in range(len(tokens)):
+            acc = ""
+            for j in range(i, min(i + 4, len(tokens))):
+                acc += tokens[j][0]
+                if acc == compact or (acc.startswith(compact) and acc[len(compact) :] in suffixes):
+                    end = tokens[j][2]
+                    if acc == compact and (j + 1) < len(tokens) and tokens[j + 1][0] in suffixes:
+                        # "희 연 아"·"하연 님"처럼 호격이 따로 인식된 경우도 함께 떼어 낸다.
+                        end = tokens[j + 1][2]
+                    return tokens[i][1], end, raw_phrase
+                if not compact.startswith(acc) and not acc.startswith(compact):
+                    break
+                if len(acc) > len(compact) + 3:
+                    break
+    return None
+
+
+def contains_owner_name(text: Any, config: Any = None) -> bool:
+    """v1.20.0: 발화에 하연님을 **부르는** 이름이 들어 있는지(대소문자·공백·문장부호 무시)."""
+    raw = str(text or "").strip()
+    phrases = resolve_owner_phrases(config)
+    if not raw or not phrases:
+        return False
+    return _find_vocative_match(raw, phrases) is not None
+
+
+def strip_owner_name(text: Any, config: Any = None) -> tuple[bool, str]:
+    """v1.20.0: 발화에서 부르는 이름을 떼어 (포함 여부, 남은 문장)을 돌려준다."""
+    raw = str(text or "").strip()
+    phrases = resolve_owner_phrases(config)
+    if not raw or not phrases:
+        return False, raw
+    match = _find_vocative_match(raw, phrases)
+    if match is None:
+        return False, raw
+    start, end, _phrase = match
+    left = raw[:start]
+    right = raw[end:].lstrip(_WAKE_STRIP_CHARS)
+    rest = re.sub(r"[ \t]+", " ", (left + right)).strip()
+    return True, rest.lstrip(_WAKE_STRIP_CHARS).strip()
+
+
+def classify_proxy_utterance(text: Any, config: Any = None) -> dict[str, Any]:
+    """v1.20.0: 디코 대리 모드 한 문장을 세 갈래로 분류한다.
+
+    - `agent`: `"아키야"` 계열 호출어가 들어 있음 → 수다·간단 조회로 응답(prompt = 호출어를 뗀 요청)
+    - `owner`: 하연님을 부르는 이름(`희연아`·`하연님` …)이 들어 있음 → 자리비움 안내
+    - `none`: 그 밖(호출어 없음) → 저장·LLM 없이 버린다(연속 대화 창 안이면 엔진이 이어받는다)
+
+    우선순위: 한 문장에 둘 다 있으면 `"아키야"` 쪽을 먼저 본다("아키야, 희연이 어디 갔어?"는 대화 요청).
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return {"kind": "none", "prompt": "", "phrase": "", "reason": "empty"}
+    cfg = config if isinstance(config, DiscordProxyConfig) else normalize_proxy_config(config)
+    has_wake, prompt = strip_wake_word(raw, cfg.wake_word, cfg.wake_phrases)
+    if has_wake:
+        return {"kind": "agent", "prompt": prompt, "phrase": "wake", "reason": "wake_word"}
+    owner_hit, owner_rest = strip_owner_name(raw, cfg)
+    if owner_hit:
+        return {"kind": "owner", "prompt": owner_rest, "phrase": "owner", "reason": "owner_name"}
+    # 커스텀 에이전트(예: "별이야")일 때 다른 이름("아키야")이 들리면 연속 대화로도 이어받지 않는다.
+    continuable = True
+    if contains_wake_word(raw, DISCORD_PROXY_WAKE_WORD):
+        continuable = False
+        return {
+            "kind": "none",
+            "prompt": raw,
+            "phrase": "",
+            "reason": "foreign_wake_word",
+            "continuable": False,
+        }
+    return {"kind": "none", "prompt": raw, "phrase": "", "reason": "no_wake_word", "continuable": continuable}
+
+
+def format_away_reply(config: Any = None) -> str:
+    """v1.20.0: 자리비움 안내 문구를 만든다(`{owner}`는 표시 이름으로 치환)."""
+    cfg = config if isinstance(config, DiscordProxyConfig) else normalize_proxy_config(config)
+    template = str(getattr(cfg, "away_reply", "") or DEFAULT_AWAY_REPLY)
+    owner = str(getattr(cfg, "owner_display_name", "") or DEFAULT_OWNER_DISPLAY_NAME).strip()
+    try:
+        text = template.format(owner=owner)
+    except (KeyError, IndexError, ValueError):
+        text = template.replace("{owner}", owner)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def looks_like_continuation(text: Any) -> bool:
+    """v1.20.0: 호출어 없이도 '이어지는 대화'로 볼 만한 발화인지(짧은 맞장구만이면 False)."""
+    raw = str(text or "").strip()
+    if len(raw) < 2:
+        return False
+    tokens = _WAKE_TOKEN_RE.findall(raw)
+    if not tokens:
+        return False
+    meaningful = [t for t in tokens if t.lower() not in _FILLER_TOKENS]
+    if not meaningful:
+        return False
+    return len("".join(meaningful)) >= 2
+
+
+_MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+_URL_RE = re.compile(r"https?://\S+")
+_MD_CHARS_RE = re.compile(r"[*_`#>|~]+")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F000-\U0001F2FF"
+    "\U00002190-\U000021FF"
+    "\U0000FE00-\U0000FE0F"
+    "\U00002B00-\U00002BFF"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def sanitize_spoken_reply(text: Any, max_chars: int = DEFAULT_MAX_REPLY_CHARS) -> str:
+    """v1.20.0: LLM 답변을 TTS로 읽기 좋은 한두 문장으로 정리한다.
+
+    - 마크다운 기호·목록 기호·URL·이모지를 지운다(TTS가 "별별별"·주소를 읽지 않게)
+    - 줄바꿈·중복 공백을 한 칸으로 합치고, 길면 문장 경계에서 자른다
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    out = _MD_LINK_RE.sub(r"\1", raw)
+    out = _URL_RE.sub("", out)
+    out = _MD_CHARS_RE.sub("", out)
+    out = _EMOJI_RE.sub("", out)
+    out = re.sub(r"^\s*[-·•\d]+[).]?\s+", "", out, flags=re.MULTILINE)
+    out = re.sub(r"\s+", " ", out).strip()
+    limit = max(40, int(max_chars or DEFAULT_MAX_REPLY_CHARS))
+    if len(out) <= limit:
+        return out
+    cut = out[:limit]
+    for sep in (". ", "! ", "? ", "다. ", "요. "):
+        idx = cut.rfind(sep)
+        if idx >= limit // 3:
+            return cut[: idx + len(sep)].strip()
+    return cut.rstrip() + "…"
+
+
+def render_proxy_history(history: Sequence[tuple[str, str]] | None, limit: int = DEFAULT_HISTORY_TURNS) -> str:
+    """v1.20.0: 최근 대화(상대/아키)를 프롬프트에 넣을 짧은 블록으로 만든다."""
+    turns = [t for t in (history or []) if isinstance(t, (tuple, list)) and len(t) >= 2]
+    if not turns:
+        return ""
+    lines: list[str] = []
+    for who, said in turns[-max(1, int(limit)) :]:
+        label = "아키" if str(who) == "assistant" else "상대"
+        text = re.sub(r"\s+", " ", str(said or "")).strip()
+        if text:
+            lines.append(f"- {label}: {text[:200]}")
+    return "\n".join(lines)
+
+
+def build_proxy_prompt(
+    utterance: Any,
+    history: Sequence[tuple[str, str]] | None = None,
+    config: Any = None,
+    *,
+    kind: str = "agent",
+) -> str:
+    """v1.20.0: 디코 대리 모드 발화를 LLM에 넣을 한 덩어리 프롬프트로 만든다(최근 대화 포함)."""
+    cfg = config if isinstance(config, DiscordProxyConfig) else normalize_proxy_config(config)
+    owner = str(getattr(cfg, "owner_display_name", "") or DEFAULT_OWNER_DISPLAY_NAME).strip()
+    said = re.sub(r"\s+", " ", str(utterance or "")).strip()
+    lines = [
+        "[디스코드 대리 모드]",
+        f"상황: 디스코드 음성 통화 중이고 {owner}님은 잠깐 자리를 비웠어요. 친구들과 말로 이야기하는 중입니다.",
+        "규칙: 1~3문장으로 짧고 재미있게, 말로 읽어도 자연스럽게 답하세요. 이모지·마크다운·목록·링크는 쓰지 마세요.",
+        f"{owner}님의 개인정보(일정·연락처·파일·메모·계좌)는 말하지 말고, 모르면 모른다고 하세요.",
+        "날씨·환율·뉴스·위키 같은 간단한 질문은 web.weather·web.fx·web.news·web.wiki 도구로 조회해 사실대로 답하세요.",
+    ]
+    if kind == "follow_up":
+        lines.append("지금은 방금 이어진 대화의 다음 말이에요(호출어 없이 들렸습니다). 대화를 자연스럽게 이어 가세요.")
+    history_block = render_proxy_history(history)
+    if history_block:
+        lines.append("[최근 대화]")
+        lines.append(history_block)
+    lines.append(f"[지금 상대가 한 말] {said or '(아무 말 없음)'}")
+    lines.append("[지시] 위 말에 아키로서 바로 답하세요. 답변 문장만 쓰세요.")
+    return "\n".join(lines)
+
+
 @dataclass
 class DiscordProxyConfig:
     """`config.discord_proxy` 섹션 — 기본값은 전부 꺼짐/안전."""
@@ -274,6 +606,16 @@ class DiscordProxyConfig:
     # v1.19.3: 선택적 호출어 변형 목록. 비어 있으면 wake_word가 기본값("아키야")일 때만 기본 변형 6개를,
     # 커스텀 호출어(예: "별이야")일 때는 그 호출어 하나만 쓴다.
     wake_phrases: list[str] = field(default_factory=list)
+    # v1.20.0: 하연님을 부르는 이름(디스코드 서버 닉네임) 호출어 + 자리비움 안내 + 연속 대화
+    owner_wake_enabled: bool = True
+    owner_nicknames: list[str] = field(default_factory=lambda: list(DEFAULT_OWNER_NICKNAMES))
+    owner_display_name: str = DEFAULT_OWNER_DISPLAY_NAME
+    away_mode: bool = True
+    away_reply: str = DEFAULT_AWAY_REPLY
+    away_cooldown_sec: int = DEFAULT_AWAY_COOLDOWN_SEC
+    follow_up_sec: int = DEFAULT_FOLLOW_UP_SEC
+    follow_up_max: int = DEFAULT_FOLLOW_UP_MAX
+    max_reply_chars: int = DEFAULT_MAX_REPLY_CHARS
     llm_model: str = DISCORD_PROXY_LLM_MODEL
     tts_profile: str = DISCORD_PROXY_TTS_PROFILE
     stt_backend: str = "auto"
@@ -289,6 +631,19 @@ class DiscordProxyConfig:
         cfg.enabled = _as_bool(raw.get("enabled"), cfg.enabled)
         cfg.wake_word = _as_str(raw.get("wake_word"), cfg.wake_word, max_chars=40)
         cfg.wake_phrases = _normalize_wake_phrase_list(raw.get("wake_phrases"))
+        # v1.20.0: 이름 호출어·자리비움 안내·연속 대화
+        cfg.owner_wake_enabled = _as_bool(raw.get("owner_wake_enabled"), cfg.owner_wake_enabled)
+        if "owner_nicknames" in raw:
+            cfg.owner_nicknames = normalize_nicknames(raw.get("owner_nicknames"))
+        cfg.owner_display_name = _as_str(
+            raw.get("owner_display_name"), cfg.owner_display_name, max_chars=_NICKNAME_MAX_CHARS
+        )
+        cfg.away_mode = _as_bool(raw.get("away_mode"), cfg.away_mode)
+        cfg.away_reply = _as_str(raw.get("away_reply"), cfg.away_reply, max_chars=200)
+        cfg.away_cooldown_sec = _as_int(raw.get("away_cooldown_sec"), cfg.away_cooldown_sec, 0, 600)
+        cfg.follow_up_sec = _as_int(raw.get("follow_up_sec"), cfg.follow_up_sec, 0, 120)
+        cfg.follow_up_max = _as_int(raw.get("follow_up_max"), cfg.follow_up_max, 0, 10)
+        cfg.max_reply_chars = _as_int(raw.get("max_reply_chars"), cfg.max_reply_chars, 60, 600)
         cfg.llm_model = _as_str(raw.get("llm_model"), cfg.llm_model, max_chars=120)
         cfg.tts_profile = _as_str(raw.get("tts_profile"), cfg.tts_profile, max_chars=40)
         backend = str(raw.get("stt_backend", cfg.stt_backend) or cfg.stt_backend).strip().lower().replace("-", "_")
@@ -315,6 +670,15 @@ class DiscordProxyConfig:
             "enabled": bool(self.enabled),
             "wake_word": self.wake_word,
             "wake_phrases": list(self.wake_phrases),
+            "owner_wake_enabled": bool(self.owner_wake_enabled),
+            "owner_nicknames": list(self.owner_nicknames),
+            "owner_display_name": self.owner_display_name,
+            "away_mode": bool(self.away_mode),
+            "away_reply": self.away_reply,
+            "away_cooldown_sec": int(self.away_cooldown_sec),
+            "follow_up_sec": int(self.follow_up_sec),
+            "follow_up_max": int(self.follow_up_max),
+            "max_reply_chars": int(self.max_reply_chars),
             "llm_model": self.llm_model,
             "tts_profile": self.tts_profile,
             "stt_backend": self.stt_backend,
@@ -416,6 +780,11 @@ def is_tool_blocked_in_discord_proxy(name: Any) -> bool:
         return True
     if any(tool.startswith(prefix) for prefix in _HARD_BLOCKED_PREFIXES_LOWER):
         return True
+    # v1.20.0: 하연님의 기억·일정 도구는 허용 목록에 있더라도 대리 모드에서는 막는다(비공개).
+    if tool in _SANDBOX_PRIVATE_LOWER:
+        return True
+    if any(tool.startswith(prefix) for prefix in _SANDBOX_PRIVATE_PREFIXES):
+        return True
     if tool in _SANDBOX_SAFE_LOWER:
         return False
     return True
@@ -431,6 +800,8 @@ def discord_proxy_block_reason(name: Any) -> str:
         return "도구 이름이 비어 있어 차단했어요."
     if tool in _HARD_BLOCKED_LOWER or any(tool.startswith(p) for p in _HARD_BLOCKED_PREFIXES_LOWER):
         return f"고위험 도구 '{tool}' 는 디코 대리 모드 샌드박스에서 하드 차단돼요."
+    if tool in _SANDBOX_PRIVATE_LOWER or any(tool.startswith(p) for p in _SANDBOX_PRIVATE_PREFIXES):
+        return f"'{tool}' 는 하연님의 사적인 내용이라 디코 대리 모드에서는 차단돼요."
     if tool in _SANDBOX_SAFE_LOWER:
         return ""
     return f"'{tool}' 는 디코 대리 모드 대화 전용 허용 목록에 없어 차단했어요(기본 거부)."
@@ -641,8 +1012,10 @@ class DiscordProxyEngine:
 
     - `set_enabled(True)` → 장치 확인(probe) → 준비됨이면 `listening(흘려듣기)`,
       VB-Cable 등이 없으면 `device_missing(장치 미설치)`.
-    - `handle_transcript(text)` → 호출어 없으면 즉시 무시(LLM 0회·저장 0건),
-      호출어가 있으면 `responding(응답 중)` → chat_fn → speak_fn → 다시 `listening`.
+    - `handle_transcript(text)` → v1.20.0부터 세 갈래로 나뉜다.
+        ① `"아키야"` 계열 호출어 → 최근 대화를 붙여 chat_fn → speak_fn → `listening`
+        ② 하연님 이름 부르기(`희연아`·`하연님` …) → LLM 없이 자리비움 안내(쿨다운 있음)
+        ③ 호출어 없음 → 저장·LLM 없이 버린다(방금 대화가 이어지는 중이면 연속 대화로 응답)
     - `handle_tool_call(name, args)` → 샌드박스 하드 차단(차단 시 invoker 절대 호출 안 함).
     """
 
@@ -656,6 +1029,7 @@ class DiscordProxyEngine:
         device_probe: Callable[[], Mapping[str, Any]] | None = None,
         tool_invoker: Callable[..., Any] | None = None,
         on_state_change: Callable[[str], Any] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.config = normalize_proxy_config(config)
         self._chat_fn = chat_fn
@@ -664,6 +1038,8 @@ class DiscordProxyEngine:
         self._device_probe = device_probe
         self._tool_invoker = tool_invoker
         self._on_state_change = on_state_change
+        # v1.20.0: 연속 대화 창·자리비움 쿨다운 판정용 시계(테스트에서 고정 주입 가능).
+        self._clock = clock or time.monotonic
         self._lock = threading.RLock()
         self._enabled = bool(self.config.enabled)
         self._state = STATE_OFF
@@ -676,10 +1052,17 @@ class DiscordProxyEngine:
             "llm_calls": 0,
             "tts_calls": 0,
             "saved": 0,
+            "away_replies": 0,
+            "follow_ups": 0,
         }
         self.blocked_log: list[dict[str, Any]] = []
         self.last_reply = ""
         self.last_error = ""
+        # v1.20.0: 대리 모드 한정 짧은 대화 기억(원본 오디오·전체 기록 저장 없음, 메모리 안에서만).
+        self._history: list[tuple[str, str, float]] = []
+        self._last_reply_at = 0.0
+        self._last_away_at = 0.0
+        self._follow_up_count = 0
         with self._lock:
             self._refresh_state_locked()
 
@@ -797,6 +1180,18 @@ class DiscordProxyEngine:
                 "state_label": STATE_LABELS_KO.get(self._state, self._state),
                 "wake_word": self.config.wake_word,
                 "wake_phrases": resolve_wake_phrases(self.config.wake_word, self.config.wake_phrases),
+                # v1.20.0: 이름 호출어(하연님 부르기)와 자리비움 안내 설정
+                "owner_wake_enabled": bool(self.config.owner_wake_enabled),
+                "owner_nicknames": list(self.config.owner_nicknames),
+                "owner_display_name": self.config.owner_display_name,
+                "owner_phrases": resolve_owner_phrases(self.config),
+                "away_mode": bool(self.config.away_mode),
+                "away_reply": format_away_reply(self.config),
+                "follow_up_sec": int(self.config.follow_up_sec),
+                "follow_up_max": int(self.config.follow_up_max),
+                "history_turns": len(self._history),
+                "away_count": int(self.stats.get("away_replies", 0)),
+                "follow_up_count": int(self.stats.get("follow_ups", 0)),
                 "llm_model": self.config.llm_model,
                 "tts_profile": self.config.tts_profile,
                 "listen_device": str(probe.get("listen_device") or self.config.listen_device or ""),
@@ -814,41 +1209,108 @@ class DiscordProxyEngine:
             }
 
     # -- 파이프라인 -----------------------------------------------------------
+    # -- v1.20.0 도우미 -------------------------------------------------------
+    def _skip(self, action: str, *, reason: str = "") -> dict[str, Any]:
+        """응답하지 않은 경우의 공통 결과(기존 키 유지)."""
+        return {
+            "handled": False,
+            "action": action,
+            "reason": reason,
+            "kind": "none",
+            "llm_called": False,
+            "saved": False,
+            "spoken": False,
+            "blocked_tools": [],
+        }
+
+    def _speak(self, reply: str) -> bool:
+        if not reply or not callable(self._speak_fn):
+            return False
+        self.stats["tts_calls"] = int(self.stats.get("tts_calls", 0)) + 1
+        try:
+            return bool(self._speak_fn(reply))
+        except Exception as exc:  # noqa: BLE001 - 송출 실패가 대리 모드를 멈추게 하지 않는다
+            self.last_error = f"TTS 송출 실패: {type(exc).__name__}: {exc}"
+            return False
+
+    def _remember(self, question: str, answer: str, now: float) -> None:
+        if question:
+            self._history.append(("user", question, now))
+        if answer:
+            self._history.append(("assistant", answer, now))
+        ttl = max(0, int(self.config.follow_up_sec or 0)) + DEFAULT_HISTORY_TTL_SEC
+        cutoff = now - max(30, ttl)
+        self._history = [h for h in self._history if h[2] >= cutoff][-2 * DEFAULT_HISTORY_TURNS :]
+
+    def _history_pairs(self, now: float) -> list[tuple[str, str]]:
+        window = max(30, int(self.config.follow_up_sec or 0) + DEFAULT_HISTORY_TTL_SEC)
+        cutoff = now - window
+        return [(who, text) for who, text, at in self._history if at >= cutoff]
+
+    def _can_continue(self, now: float, raw: str) -> bool:
+        """호출어 없이 이어서 대답해도 되는지(방금 대화 + 짧은 시간 + 횟수 제한)."""
+        window = float(self.config.follow_up_sec or 0)
+        if window <= 0 or not self._history:
+            return False
+        if (now - self._last_reply_at) > window:
+            return False
+        if self._follow_up_count >= int(self.config.follow_up_max or 0):
+            return False
+        return looks_like_continuation(raw)
+
+    def _handle_away(self, now: float) -> dict[str, Any]:
+        """이름을 불렀을 때: LLM 없이 자리비움 안내를 말한다(쿨다운 동안 반복하지 않는다)."""
+        if not bool(self.config.away_mode):
+            self.stats["ignored"] = int(self.stats.get("ignored", 0)) + 1
+            return self._skip("ignored", reason="away_mode_off")
+        cooldown = max(0, int(self.config.away_cooldown_sec or 0))
+        if cooldown and self._last_away_at and (now - self._last_away_at) < cooldown:
+            self.stats["ignored"] = int(self.stats.get("ignored", 0)) + 1
+            return self._skip("ignored", reason="away_cooldown")
+        reply = format_away_reply(self.config)
+        self._last_away_at = now
+        # 자리비움 안내 뒤에는 연속 대화 창을 열어 두지 않는다(친구들끼리 대화에 끼어들지 않게).
+        self._follow_up_count = 0
+        self._last_reply_at = 0.0
+        self._history.clear()
+        spoken = self._speak(reply)
+        if reply:
+            self.last_reply = reply[:300]
+            self.stats["away_replies"] = int(self.stats.get("away_replies", 0)) + 1
+        return {
+            "handled": True,
+            "action": "away",
+            "kind": "owner",
+            "prompt": "",
+            "reply": reply,
+            "llm_called": False,
+            "saved": False,
+            "spoken": spoken,
+            "blocked_tools": [],
+            "error": "",
+        }
+
     def handle_transcript(self, text: Any) -> dict[str, Any]:
-        """STT 결과 한 문장 처리. 반환 dict 로 호출·저장 여부를 투명하게 남긴다."""
+        """STT 결과 한 문장 처리(호출어/이름 부르기/연속 대화)."""
         with self._lock:
             if not self._enabled:
-                return {
-                    "handled": False,
-                    "action": "disabled",
-                    "llm_called": False,
-                    "saved": False,
-                    "spoken": False,
-                    "blocked_tools": [],
-                }
+                return self._skip("disabled")
             if self._state == STATE_DEVICE_MISSING:
-                return {
-                    "handled": False,
-                    "action": "device_missing",
-                    "llm_called": False,
-                    "saved": False,
-                    "spoken": False,
-                    "blocked_tools": [],
-                }
+                return self._skip("device_missing")
             raw = str(text or "").strip()
-            has_wake, prompt = strip_wake_word(raw, self.config.wake_word, self.config.wake_phrases)
-            if not has_wake:
-                # 평소 대화(호출어 없음): 저장 안 함 · LLM 전송 안 함
-                self.stats["ignored"] = int(self.stats.get("ignored", 0)) + 1
-                return {
-                    "handled": False,
-                    "action": "ignored",
-                    "reason": "no_wake_word",
-                    "llm_called": False,
-                    "saved": False,
-                    "spoken": False,
-                    "blocked_tools": [],
-                }
+            verdict = classify_proxy_utterance(raw, self.config)
+            kind = str(verdict.get("kind") or "none")
+            prompt = str(verdict.get("prompt") or "")
+            now = float(self._clock())
+            if kind == "owner":
+                return self._handle_away(now)
+            if kind == "none":
+                if bool(verdict.get("continuable", True)) and self._can_continue(now, raw):
+                    kind = "follow_up"
+                    prompt = raw
+                else:
+                    self.stats["ignored"] = int(self.stats.get("ignored", 0)) + 1
+                    return self._skip("ignored", reason=str(verdict.get("reason") or "no_wake_word"))
 
             prev_state = self._state if self._state != STATE_RESPONDING else STATE_LISTENING
             self._set_state(STATE_RESPONDING)
@@ -857,12 +1319,13 @@ class DiscordProxyEngine:
             reply = ""
             error = ""
             try:
-                if not prompt:
+                if not prompt and kind == "agent":
                     reply = DEFAULT_CALL_REPLY
                 elif callable(self._chat_fn):
                     self.stats["llm_calls"] = int(self.stats.get("llm_calls", 0)) + 1
                     llm_called = True
-                    result = self._chat_fn(prompt)
+                    composed = build_proxy_prompt(prompt, self._history_pairs(now), self.config, kind=kind)
+                    result = self._chat_fn(composed)
                     if isinstance(result, Mapping):
                         raw_reply = result.get("reply", "")
                         tool_calls = result.get("tool_calls") or []
@@ -880,25 +1343,27 @@ class DiscordProxyEngine:
                     error = "대화 함수(chat_fn)가 연결되지 않았어요."
             except Exception as exc:  # noqa: BLE001 - 응답 실패가 대리 모드를 멈추게 하지 않는다
                 error = f"{type(exc).__name__}: {exc}"
-            reply = str(reply or "").strip()
+            reply = sanitize_spoken_reply(reply, self.config.max_reply_chars)
             if error:
                 self.last_error = error
-            spoken = False
-            if reply and callable(self._speak_fn):
-                self.stats["tts_calls"] = int(self.stats.get("tts_calls", 0)) + 1
-                try:
-                    spoken = bool(self._speak_fn(reply))
-                except Exception as exc:  # noqa: BLE001
-                    self.last_error = f"TTS 송출 실패: {type(exc).__name__}: {exc}"
+            spoken = self._speak(reply)
             if reply:
                 self.last_reply = reply[:300]
                 self.stats["replies"] = int(self.stats.get("replies", 0)) + 1
-            # 응답 중에는 들어온 발화를 저장하지 않는다.
+                self._remember(prompt or raw, reply, now)
+                self._last_reply_at = now
+                self._follow_up_count = (
+                    int(self._follow_up_count) + 1 if kind == "follow_up" else 0
+                )
+                if kind == "follow_up":
+                    self.stats["follow_ups"] = int(self.stats.get("follow_ups", 0)) + 1
+            # 응답 중에는 들어온 발화를 파일로 저장하지 않는다.
             self.stats["saved"] = 0
             self._set_state(prev_state if self._enabled else STATE_OFF)
             return {
                 "handled": True,
                 "action": "responded" if llm_called else "called",
+                "kind": kind,
                 "prompt": prompt,
                 "reply": reply,
                 "llm_called": llm_called,
@@ -1065,15 +1530,36 @@ def probe_vb_cable_devices(
     }
 
 
-def build_discord_proxy_wake_config(base_wake: Any, proxy_config: Any = None, *, listen_device: str = "") -> Any:
-    """기존 호출어 설정을 복제해 디코 대리 모드 전용 리스너 설정을 만든다(호출어 `"아키야"`)."""
+def build_discord_proxy_wake_config(
+    base_wake: Any,
+    proxy_config: Any = None,
+    *,
+    listen_device: str = "",
+    include_owner_phrases: bool = True,
+) -> Any:
+    """기존 호출어 설정을 복제해 디코 대리 모드 전용 리스너 설정을 만든다.
+
+    v1.20.0: `"아키야"` 계열뿐 아니라 하연님을 부르는 이름(`owner_nicknames`)도 리스너 호출어 목록에 넣는다.
+    STT 리스너는 자기 `phrases`에 있는 말만 `on_result`로 넘기기 때문에, 이름을 넣지 않으면
+    "희연아" 같은 이름 호출이 엔진까지 도달하지 못해 자리비움 안내가 나가지 않는다.
+    (실제 대화/자리비움 판정은 엔진이 `classify_proxy_utterance`로 다시 한다.)
+    """
     from aki_agent.wake_word import WakeWordConfig
 
     base_dict = base_wake.to_dict() if hasattr(base_wake, "to_dict") else dict(base_wake or {})
     pcfg = normalize_proxy_config(proxy_config)
     base_dict["enabled"] = True
     # v1.19.3: 기본 호출어면 유사 발음 변형까지, 커스텀 호출어면 그 호출어만 인식한다.
-    base_dict["phrases"] = resolve_wake_phrases(pcfg.wake_word, pcfg.wake_phrases)
+    phrases = resolve_wake_phrases(pcfg.wake_word, pcfg.wake_phrases)
+    # 이름 호출어는 기본 호출어("아키야")일 때만 넣는다 — 커스텀 에이전트(예: "별이야")에 하연님 이름이 새지 않게.
+    is_default_wake = {"".join(str(p).split()).lower() for p in phrases} == {
+        "".join(str(p).split()).lower() for p in DISCORD_PROXY_DEFAULT_WAKE_PHRASES
+    }
+    if include_owner_phrases and is_default_wake:
+        for owner_phrase in resolve_owner_phrases(pcfg):
+            if owner_phrase not in phrases:
+                phrases.append(owner_phrase)
+    base_dict["phrases"] = phrases
     base_dict["ack_phrases"] = []
     base_dict["auto_hide_sec"] = max(1.0, float(base_dict.get("auto_hide_sec", 15.0) or 15.0))
     if listen_device:
@@ -1159,6 +1645,26 @@ __all__ = [
     "DISCORD_PROXY_LLM_MODEL",
     "DISCORD_PROXY_TTS_PROFILE",
     "DISCORD_PROXY_WAKE_WORD",
+    "DEFAULT_AWAY_REPLY",
+    "DEFAULT_AWAY_COOLDOWN_SEC",
+    "DEFAULT_FOLLOW_UP_MAX",
+    "DEFAULT_FOLLOW_UP_SEC",
+    "DEFAULT_MAX_REPLY_CHARS",
+    "DEFAULT_OWNER_DISPLAY_NAME",
+    "DEFAULT_OWNER_NICKNAMES",
+    "OWNER_CALL_SUFFIXES",
+    "PROXY_SYSTEM_NOTE_KO",
+    "SANDBOX_PRIVATE_TOOLS",
+    "build_proxy_prompt",
+    "classify_proxy_utterance",
+    "contains_owner_name",
+    "format_away_reply",
+    "looks_like_continuation",
+    "normalize_nicknames",
+    "render_proxy_history",
+    "resolve_owner_phrases",
+    "sanitize_spoken_reply",
+    "strip_owner_name",
     "DiscordProxyConfig",
     "DiscordProxyEngine",
     "HARD_BLOCKED_TOOL_NAMES",

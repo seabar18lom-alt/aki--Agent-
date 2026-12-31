@@ -1,4 +1,4 @@
-/* aki-agent v1.19.6 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+/* aki-agent v1.20.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
  *
  * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
  * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
@@ -66,7 +66,7 @@ const state = {
   voiceVolume: 1.0,
   voiceVolumeTimer: null,
   voiceVolumeSaving: false,
-  // v1.19.6: 🎙 PC 마이크 수음(음소거) 상태
+  // v1.20.0: 🎙 PC 마이크 수음(음소거) 상태
   mic: { muted: false, enabled: true, label: "" },
   micBusy: false,
 };
@@ -577,7 +577,7 @@ function updateApprovalCounts(count) {
   $("tabApprovalsBtn")?.classList.toggle("attention", count > 0);
 }
 
-/* v1.19.6: PC 마이크 수음 상태(음소거) 표시 + 토글 — 에이전트 탭 히어로 카드 */
+/* v1.20.0: PC 마이크 수음 상태(음소거) 표시 + 토글 — 에이전트 탭 히어로 카드 */
 function renderMicState(mic) {
   const muted = Boolean(mic && mic.muted);
   const enabled = mic && typeof mic.enabled === "boolean" ? mic.enabled : true;
@@ -1544,7 +1544,7 @@ function bindEvents() {
   // 에이전트 탭
   $("btnCapture").onclick = () => captureScreen();
   $("btnAskScreen").onclick = () => sendChat("지금 내 PC 화면에 뭐가 보이는지 봐줘.");
-  // v1.19.6: PC 마이크 수음 중지/재개 토글
+  // v1.20.0: PC 마이크 수음 중지/재개 토글
   $("btnMicToggle").onclick = toggleMicMute;
   $("captureLiveToggle").onchange = () => syncLiveCapture();
   $("captureImg")?.addEventListener("click", () => openLightbox(state.lastCaptureObjectUrl || $("captureImg")?.src));

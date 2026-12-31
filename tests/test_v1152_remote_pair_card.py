@@ -1,4 +1,4 @@
-"""aki-agent v1.19.6 테스트 — 📱 remote.pair_card (5분 1회용 PIN + 나전 페어링 카드 자동 캡처).
+"""aki-agent v1.20.0 테스트 — 📱 remote.pair_card (5분 1회용 PIN + 나전 페어링 카드 자동 캡처).
 
 1. 버전/문서/예시 설정/README/PWA/화이트리스트 16개 계약(1.15.4)
 2. 5분 1회용 6자리 PIN: 메모리 전용 발급·1회 소비·재사용 거부·만료·재발급 대체·레이트리밋
@@ -67,9 +67,9 @@ class TestV1152Contract(unittest.TestCase):
         import aki_agent
         from aki_agent.job_watcher import ALLOWED_ACTIONS
 
-        self.assertEqual(aki_agent.__version__, "1.19.6")
+        self.assertEqual(aki_agent.__version__, "1.20.0")
         example = _example()
-        self.assertEqual(example["version"], "1.19.6")
+        self.assertEqual(example["version"], "1.20.0")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.15.2.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -87,20 +87,20 @@ class TestV1152Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.6", readme)
-        self.assertIn("v1.19.6 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.20.0", readme)
+        self.assertIn("v1.20.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.15.2.md", readme)
         for token in ("remote.pair_card", "issue_one_time_pin", "pair_card_window.py", "15개"):
             self.assertIn(token, readme, token)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.6", index)
-        self.assertIn(">v1.19.6<", index)
+        self.assertIn("aki-agent v1.20.0", index)
+        self.assertIn(">v1.20.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.6", manifest["description"])
+            self.assertIn("v1.20.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1196", sw)
+        self.assertIn("pc-remote-v1200", sw)
 
         # 원격 우체통 화이트리스트 14 → 15 → 16개(v1.15.4 remote.enable)
         self.assertIn("remote.pair_card", ALLOWED_ACTIONS)

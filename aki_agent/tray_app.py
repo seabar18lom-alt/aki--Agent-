@@ -3125,11 +3125,13 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             QHBoxLayout,
             QLabel,
             QLineEdit,
+            QListWidget,
             QMenu,
             QMessageBox,
             QPlainTextEdit,
             QProgressBar,
             QPushButton,
+            QSpinBox,
             QSystemTrayIcon,
             QTabWidget,
             QVBoxLayout,
@@ -4485,6 +4487,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     # v1.13.0: 디코 대리 모드 런타임(흘려듣기 리스너 ↔ 엔진 ↔ VB-Cable 송출) · 나전칠기 HUD 액션
     discord_rt: dict[str, Any] = {"listener": None, "stt_status": "", "last_error": ""}
+    # v1.20.0: 디코 대리 모드 전용 두뇌 캐시(기억 분리·샌드박스 도구)
+    proxy_rt: dict[str, Any] = {"brain": None}
 
     def _stop_discord_proxy_runtime():
         listener = discord_rt.get("listener")
@@ -4495,21 +4499,75 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _proxy_brain() -> Any:
+        """v1.20.0: 디코 대리 모드 전용 두뇌(친구들과의 대화 用).
+
+        - 기억을 `memory/discord_proxy/`로 **분리**한다 — 친구들과의 잡담이 하연님 개인 대화기록에 섞이지 않고,
+          반대로 하연님의 사적인 최근 대화가 친구에게 프롬프트로 새어 나가지 않는다.
+        - 장기 기억(memory_store)·PC 조작(Skydive)·즉답 라우터·외부 유료 API는 끗다(무료 로컬 Ollama만 사용).
+        - 도구는 샌드박스 레지스트리로 감싸 무해한 조회 도구만 실행된다.
+        """
+        brain_cached = proxy_rt.get("brain")
+        if brain_cached is not None:
+            return brain_cached
+        from aki_agent.brain import Brain, DailyCostTracker, LocalMemory
+        from aki_agent.discord_proxy import PROXY_SYSTEM_NOTE_KO, SandboxedToolRegistry
+
+        cfg = controller.cfg
+        memory = LocalMemory(
+            memory_dir=cfg.memory_dir / "discord_proxy",
+            max_history=int(cfg.brain.get("max_history_messages", 20)),
+            auto_summarize_after=int(cfg.brain.get("auto_summarize_after", 16)),
+        )
+        brain_cfg = dict(cfg.brain or {})
+        fb = dict(brain_cfg.get("fallback_api") or {})
+        fb["enabled"] = False  # 친구 질문으로 유료 API를 쓰지 않는다.
+        brain_cfg["fallback_api"] = fb
+        tracker = DailyCostTracker(cfg.api_usage_file, float(fb.get("daily_cost_limit_usd", 0.5) or 0.5))
+        persona = dict(cfg.persona or {})
+        notes = list(persona.get("system_prompt_notes") or [])
+        notes.append(PROXY_SYSTEM_NOTE_KO)
+        persona["system_prompt_notes"] = notes
+        inner_registry = None
+        try:
+            from aki_agent.tool_loop import build_assistant_tool_registry
+
+            inner_registry = build_assistant_tool_registry(
+                cfg,
+                base_dir=cfg.base_dir,
+                stats_provider=getattr(controller, "_stats_provider", None),
+            )
+        except Exception as exc:  # noqa: BLE001 - 레지스트리 생성 실패해도 대화는 된다(도구만 없음)
+            logger.warning("[디코 대리] 도구 레지스트리 생성 실패: %s", exc)
+        engine = controller.discord_proxy_engine()
+        brain = Brain(
+            brain_cfg,
+            persona,
+            memory,
+            tracker,
+            skydive_handler=None,
+            tool_registry=SandboxedToolRegistry(
+                inner_registry,
+                on_block=lambda name, _reason: engine.handle_tool_call(name),
+            ),
+            approval_queue=None,
+            memory_store=None,
+            persona_tone=getattr(cfg, "persona_tone", "default"),
+        )
+        brain._instant_router = None
+        proxy_rt["brain"] = brain
+        return brain
+
     def _proxy_chat(prompt: str) -> str:
         """디코 대리 모드 대화 — 대화 전용 샌드박스(파일·셸·파일럿·브라우저·업데이트 도구 하드 차단)."""
-        from aki_agent.discord_proxy import SandboxedToolRegistry
-
-        brain = controller._default_brain(controller.cfg)
-        engine = controller.discord_proxy_engine()
-        # 디코에서 들어온 요청은 PC 조작·스카이드라이브·즉답 라우터를 거치지 않게 끈다.
-        brain._skydive_handler = None
-        brain._instant_router = None
-        brain._tool_registry = SandboxedToolRegistry(
-            getattr(brain, "_tool_registry", None),
-            on_block=lambda name, _reason: engine.handle_tool_call(name),
-        )
-        reply = brain.chat(prompt)
-        return str(getattr(reply, "text", "") or "")
+        try:
+            brain = _proxy_brain()
+            reply = brain.chat(prompt)
+            return str(getattr(reply, "text", "") or "")
+        except Exception as exc:  # noqa: BLE001 - 대화 실패가 대리 모드를 멈추게 하지 않는다
+            discord_rt["last_error"] = f"대리 모드 대화 실패: {exc}"
+            logger.warning("[디코 대리] 대화 실패: %s", exc)
+            return ""
 
     def _proxy_speak(text: str) -> bool:
         """TTS(v3) → VB-Cable 가상 마이크(CABLE Input) 출력 장치로 송출. 에코 방지를 위해 캡처를 잠시 멈춘다."""
@@ -4579,6 +4637,175 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             discord_rt["listener"] = listener
         else:
             discord_rt["last_error"] = str(msg)
+
+    def _restart_discord_runtime() -> None:
+        """설정(호출어·이름·자리비움)을 바꾼 뒤 리스너를 다시 시작해 즉시 반영한다."""
+        try:
+            engine = controller.discord_proxy_engine()
+            if engine.status().get("enabled"):
+                _start_discord_proxy_runtime()
+        except Exception as exc:  # noqa: BLE001 - 재시작 실패가 HUD를 깨면 안 된다
+            logger.warning("[디코 대리] 리스너 재시작 실패: %s", exc)
+
+    def _discord_routing_report() -> dict[str, Any]:
+        """v1.20.0: 디코 오디오 라우팅 점검(디스코드 클라이언트는 건드리지 않는다)."""
+        from aki_agent.audio_routing import detect_routing, format_routing_report_ko
+
+        try:
+            devices = controller.refresh_discord_devices()
+        except Exception as exc:  # noqa: BLE001
+            devices = {"inputs": [], "outputs": [], "error": str(exc)}
+        report = detect_routing(devices)
+        report["text"] = format_routing_report_ko(report)
+        return report
+
+    def _open_discord_settings_dialog():
+        """v1.20.0: 디코 대리 모드 세부 설정 창 — 부르는 이름(닉네임) 추가·삭제, 자리비움 안내, 연속 대화."""
+        from aki_agent.discord_proxy import (
+            DEFAULT_AWAY_REPLY,
+            DEFAULT_FOLLOW_UP_MAX,
+            DEFAULT_FOLLOW_UP_SEC,
+            DEFAULT_OWNER_DISPLAY_NAME,
+            DEFAULT_OWNER_NICKNAMES,
+            normalize_nicknames,
+        )
+
+        status = controller.discord_proxy_status()
+        dlg = QDialog()
+        dlg.setWindowTitle("디코 대리 모드 세부 설정 (슈퍼 대리 모드)")
+        dlg.resize(620, 620)
+        lay = QVBoxLayout(dlg)
+        guide = QLabel(
+            "디스코드 음성 통화에서 아키가 대신 자리를 지킬 때의 설정이에요.\n"
+            "· '아키야'라고 부르면 지금처럼 수다·간단한 조회로 답해요.\n"
+            "· 아래 이름을 부르면(예: 희연아) 하연님이 자리를 비웠다고 대신 알려 줘요.\n"
+            "· 디스코드 클라이언트·설정 파일은 전혀 건드리지 않아요."
+        )
+        guide.setWordWrap(True)
+        lay.addWidget(guide)
+
+        city_row = QHBoxLayout()
+        city_row.addWidget(QLabel("표시 이름"))
+        name_edit = QLineEdit(str(status.get("owner_display_name") or DEFAULT_OWNER_DISPLAY_NAME))
+        name_edit.setMaxLength(16)
+        name_edit.setObjectName("hudLineEdit")
+        city_row.addWidget(name_edit, 1)
+        lay.addLayout(city_row)
+
+        chk_owner = QCheckBox("하연님 이름을 부를 때도 반응해요 (이름 호출어)")
+        chk_owner.setChecked(bool(status.get("owner_wake_enabled", True)))
+        lay.addWidget(chk_owner)
+
+        lay.addWidget(QLabel("부르는 이름 목록 (서버 닉네임을 자유롭게 추가·삭제)"))
+        name_list = QListWidget()
+        name_list.setObjectName("hudList")
+        name_list.setMinimumHeight(110)
+        for item in normalize_nicknames(status.get("owner_nicknames") or list(DEFAULT_OWNER_NICKNAMES)):
+            name_list.addItem(item)
+        lay.addWidget(name_list)
+
+        add_row = QHBoxLayout()
+        nick_edit = QLineEdit()
+        nick_edit.setPlaceholderText("예: 희연, 하연, 김하연")
+        nick_edit.setMaxLength(16)
+        nick_edit.setObjectName("hudLineEdit")
+        btn_add = QPushButton("추가")
+        btn_del = QPushButton("선택 삭제")
+
+        def _add_nick() -> None:
+            added = normalize_nicknames([nick_edit.text()])
+            if not added:
+                return
+            existing = {name_list.item(i).text() for i in range(name_list.count())}
+            if added[0] in existing:
+                nick_edit.clear()
+                return
+            name_list.addItem(added[0])
+            nick_edit.clear()
+
+        def _del_nick() -> None:
+            row = name_list.currentRow()
+            if row >= 0:
+                name_list.takeItem(row)
+
+        btn_add.clicked.connect(_add_nick)
+        btn_del.clicked.connect(_del_nick)
+        add_row.addWidget(nick_edit, 1)
+        add_row.addWidget(btn_add)
+        add_row.addWidget(btn_del)
+        lay.addLayout(add_row)
+
+        chk_away = QCheckBox("이름을 부르면 자리비움이라고 대신 알려 줘요")
+        chk_away.setChecked(bool(status.get("away_mode", True)))
+        lay.addWidget(chk_away)
+
+        lay.addWidget(QLabel("자리비움 안내 문구 ('{owner}'는 위 표시 이름으로 바뀔어요)"))
+        away_edit = QLineEdit(str(status.get("away_reply") or DEFAULT_AWAY_REPLY))
+        away_edit.setObjectName("hudLineEdit")
+        away_edit.setMaxLength(200)
+        lay.addWidget(away_edit)
+
+        follow_row = QHBoxLayout()
+        follow_row.addWidget(QLabel("연속 대화(호출어 없이 이어서))"))
+        follow_sec = QSpinBox()
+        follow_sec.setRange(0, 120)
+        follow_sec.setSuffix("초")
+        follow_sec.setValue(int(status.get("follow_up_sec", DEFAULT_FOLLOW_UP_SEC) or 0))
+        follow_max = QSpinBox()
+        follow_max.setRange(0, 10)
+        follow_max.setSuffix("회")
+        follow_max.setValue(int(status.get("follow_up_max", DEFAULT_FOLLOW_UP_MAX) or 0))
+        follow_row.addWidget(follow_sec)
+        follow_row.addWidget(follow_max)
+        follow_row.addStretch(1)
+        lay.addLayout(follow_row)
+        tip = QLabel("0초 또는 0회로 두면 호출어를 부를 때만 답해요.")
+        tip.setObjectName("hintLabel")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        route_label = QLabel("")
+        route_label.setObjectName("hintLabel")
+        route_label.setWordWrap(True)
+        lay.addWidget(route_label)
+
+        def _show_routing() -> None:
+            report = _discord_routing_report()
+            route_label.setText(str(report.get("text") or ""))
+
+        btn_route = QPushButton("🎧 디코 장치 점검 (1회 설정 안내)")
+        btn_route.clicked.connect(_show_routing)
+
+        def _save() -> None:
+            names = [name_list.item(i).text() for i in range(name_list.count())]
+            try:
+                controller.update_discord_proxy_settings(
+                    owner_wake_enabled=bool(chk_owner.isChecked()),
+                    owner_nicknames=names,
+                    owner_display_name=name_edit.text().strip() or DEFAULT_OWNER_DISPLAY_NAME,
+                    away_mode=bool(chk_away.isChecked()),
+                    away_reply=away_edit.text().strip() or DEFAULT_AWAY_REPLY,
+                    follow_up_sec=int(follow_sec.value()),
+                    follow_up_max=int(follow_max.value()),
+                )
+            except Exception as exc:  # noqa: BLE001 - 저장 오류는 창에 그대로 알린다
+                QMessageBox.warning(dlg, "저장 실패", f"설정을 저장하지 못했어요: {exc}")
+                return
+            proxy_rt["brain"] = None  # 지침·설정이 바뀌었으니 다음 발화부터 새로 만든다
+            _restart_discord_runtime()
+            route_label.setText("저장했어요. 다음 발화부터 적용돼요.")
+
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(btn_route)
+        btn_row.addStretch(1)
+        btn_save = QPushButton("저장")
+        btn_save.clicked.connect(_save)
+        btn_close = QPushButton("닫기")
+        btn_close.clicked.connect(dlg.reject)
+        btn_row.addWidget(btn_save)
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
+        _show_app_dialog(dlg, "discord_settings")
 
     def _open_voice_enroll_dialog():
         """v1.13.0: HUD 음성 탭에서 여는 독립 Voice ID 3문장 등록 창."""
@@ -4663,6 +4890,14 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             else:
                 _stop_discord_proxy_runtime()
             return controller.discord_proxy_status()
+
+        # v1.20.0: 세부 설정 창(부르는 이름·자리비움 안내) + 디코 장치 점검
+        def _open_discord_settings() -> dict[str, Any]:
+            _open_discord_settings_dialog()
+            return controller.discord_proxy_status()
+
+        def _discord_routing() -> dict[str, Any]:
+            return _discord_routing_report()
 
         def _discord_devices() -> dict[str, Any]:
             return controller.refresh_discord_devices()
@@ -4794,6 +5029,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
         return {
             "discord_toggle": _discord_toggle,
+            "open_discord_settings": _open_discord_settings,
+            "discord_routing": _discord_routing,
             "discord_devices": _discord_devices,
             "set_discord_devices": _set_discord_devices,
             "mic_devices": _mic_devices,

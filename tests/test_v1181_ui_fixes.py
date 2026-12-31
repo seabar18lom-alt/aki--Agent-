@@ -1,4 +1,4 @@
-"""aki-agent v1.19.6 테스트 — 아키 UI 6건 통합 수정.
+"""aki-agent v1.20.0 테스트 — 아키 UI 6건 통합 수정.
 
 1. 버전/문서/예시 설정/README/PWA/체인지로그 계약(1.19.0)
 2. 우하단 호출 팝업·진행 카드 제거 + 오브 단일 상태 표시(트레이 소스 계약)
@@ -48,9 +48,9 @@ class TestV1181Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.6")
+        self.assertEqual(aki_agent.__version__, "1.20.0")
         example = _example()
-        self.assertEqual(example["version"], "1.19.6")
+        self.assertEqual(example["version"], "1.20.0")
         self.assertIn("v1.19.0", example["hud"]["note"])
 
         changelog = PKG_ROOT / "CHANGELOG_v1.18.1.md"
@@ -77,20 +77,20 @@ class TestV1181Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.6", readme)
-        self.assertIn("v1.19.6 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.20.0", readme)
+        self.assertIn("v1.20.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.19.0.md", readme)
         for token in ("우하단 호출 팝업", "테두리", "초소형 다크 캡슐", "configure_app_dialog", "hide_to_tray", "확장 지점"):
             self.assertIn(token, readme, token)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.6", index)
-        self.assertIn(">v1.19.6<", index)
+        self.assertIn("aki-agent v1.20.0", index)
+        self.assertIn(">v1.20.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.6", manifest["description"])
+            self.assertIn("v1.20.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1196", sw)
+        self.assertIn("pc-remote-v1200", sw)
 
     def test_voice_only_and_no_heavy_deps_preserved(self) -> None:
         def _strip_doc(src: str) -> str:

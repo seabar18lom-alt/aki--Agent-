@@ -514,7 +514,7 @@ def build_status_chips(snapshot: Mapping[str, Any] | None) -> list[tuple[str, st
 
 
 def build_discord_proxy_view(snapshot: Mapping[str, Any] | None) -> dict[str, Any]:
-    """홈 탭 디코 대리 모드 표시용 뷰 모델."""
+    """홈 탭 디코 대리 모드 표시용 뷰 모델(v1.20.0: 부르는 이름·자리비움 안내 포함)."""
     snap: Mapping[str, Any] = snapshot if isinstance(snapshot, Mapping) else {}
     dp = snap.get("discord_proxy") if isinstance(snap.get("discord_proxy"), Mapping) else {}
     enabled = bool(dp.get("enabled", False))
@@ -524,8 +524,18 @@ def build_discord_proxy_view(snapshot: Mapping[str, Any] | None) -> dict[str, An
     hint = str(dp.get("hint") or "").strip()
     speak_device = str(dp.get("speak_device") or "").strip()
     listen_device = str(dp.get("listen_device") or "").strip()
+    owner_names = [str(n) for n in (dp.get("owner_nicknames") or []) if str(n).strip()]
+    away_mode = bool(dp.get("away_mode", True))
     if enabled and not hint and speak_device:
         hint = f"송출: {speak_device}" + (f" · 듣기: {listen_device}" if listen_device else "")
+    extra = []
+    if owner_names:
+        extra.append("부르는 이름 " + "·".join(owner_names))
+    extra.append("자리비움 안내 " + ("ON" if away_mode else "OFF"))
+    if hint:
+        hint = hint + "\n" + " · ".join(extra)
+    else:
+        hint = " · ".join(extra)
     return {
         "enabled": enabled,
         "state": state,
@@ -537,6 +547,11 @@ def build_discord_proxy_view(snapshot: Mapping[str, Any] | None) -> dict[str, An
         "device_missing": state == "device_missing",
         "blocked_count": int(dp.get("blocked_count", 0) or 0),
         "reply_count": int(dp.get("reply_count", 0) or 0),
+        "away_count": int(dp.get("away_count", 0) or 0),
+        "owner_nicknames": owner_names,
+        "away_mode": away_mode,
+        "away_reply": str(dp.get("away_reply") or ""),
+        "owner_wake_enabled": bool(dp.get("owner_wake_enabled", True)),
     }
 
 
@@ -932,7 +947,7 @@ def build_hud_stylesheet() -> str:
         background-color: #FFFFFF;
         border: 1px solid rgba(126, 231, 200, 240);
     }
-    /* v1.19.5: 설정 탭 스크롤 영역 — 배경 투명 + 슬림 나전 스크롤바 */
+    /* v1.20.0: 설정 탭 스크롤 영역 — 배경 투명 + 슬림 나전 스크롤바 */
     QScrollArea#hudScroll {
         background-color: transparent;
         border: none;
@@ -1802,9 +1817,18 @@ def create_hud_window(
                 "'아키야' 호출어가 들릴 때만 대화 전용 샌드박스로 응답해요."
             )
             self.discord_toggle.clicked.connect(self._on_discord_toggle_clicked)
+            # v1.20.0: 부르는 이름(닉네임)·자리비움 안내를 직접 설정하는 창을 연다.
+            self.discord_settings_button = QPushButton("⚙ 세부 설정")
+            self.discord_settings_button.setObjectName("hudButton")
+            self.discord_settings_button.setToolTip(
+                "디코 대리 모드 세부 설정 — 하연님을 부르는 이름(서버 닉네임)을 직접 추가·삭제하고, "
+                "자리비움 안내 문구와 연속 대화 시간을 바꿀 수 있어요."
+            )
+            self.discord_settings_button.clicked.connect(self._on_discord_settings_clicked)
             dp_top.addWidget(dp_title)
             dp_top.addWidget(self.discord_state_label)
             dp_top.addStretch(1)
+            dp_top.addWidget(self.discord_settings_button)
             dp_top.addWidget(self.discord_toggle)
             dp_lay.addLayout(dp_top)
 
@@ -1831,7 +1855,7 @@ def create_hud_window(
             dp_lay.addLayout(dp_dev_row)
 
             self.discord_hint_label = QLabel(
-                "기본 OFF · VB-Cable 가상 마이크(CABLE Input)로 TTS(v3)를 송출하고 '아키야' 호출어가 들릴 때만 응답해요."
+                "기본 OFF · '아키야'는 수다·조회, '희연아'처럼 하연님 이름을 부르면 자리비움 안내로 답해요(⚙ 세부 설정)."
             )
             self.discord_hint_label.setObjectName("hintLabel")
             self.discord_hint_label.setWordWrap(True)
@@ -1916,7 +1940,7 @@ def create_hud_window(
             return page
 
         def _build_settings_page(self) -> Any:
-            # v1.19.5: 기본 창(860×600)에서도 버튼이 찌그러지지 않도록 설정 내용을 QScrollArea로 감싼다.
+            # v1.20.0: 기본 창(860×600)에서도 버튼이 찌그러지지 않도록 설정 내용을 QScrollArea로 감싼다.
             # (v1.19.2에서 목소리 크기 패널이 추가되며 세로 요구 높이가 스택 가용 높이 511px를 넘었고,
             #  QPushButton#hudButton이 11px까지 압축돼 라벨이 그려지지 않던 문제)
             scroll = QScrollArea()
@@ -2071,7 +2095,7 @@ def create_hud_window(
             fkey.setObjectName("panelTitle")
             fhint = QLabel("이름·호출어·성격·목소리·초상·테마 → 패키지 1개")
             fhint.setObjectName("hintLabel")
-            # v1.19.5: 폰트 메트릭이 넓은 환경에서도 가로로 넘치지 않게 남는 폭만큼만 쓰고 줄어들 수 있도록 한다.
+            # v1.20.0: 폰트 메트릭이 넓은 환경에서도 가로로 넘치지 않게 남는 폭만큼만 쓰고 줄어들 수 있도록 한다.
             fhint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.btn_factory = QPushButton("🧩 새 에이전트 만들기 (Factory)")
             self.btn_factory.setObjectName("hudButton")
@@ -2092,7 +2116,7 @@ def create_hud_window(
             rkey.setObjectName("panelTitle")
             self.remote_url_label = QLabel("주소: http://127.0.0.1:8765 (대기)")
             self.remote_url_label.setObjectName("panelValue")
-            # v1.19.5: 긴 주소가 들어와도 가로 스크롤/잘림 없이 남는 폭에 맞춰 줄어들도록 한다.
+            # v1.20.0: 긴 주소가 들어와도 가로 스크롤/잘림 없이 남는 폭에 맞춰 줄어들도록 한다.
             self.remote_url_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.btn_copy_remote = QPushButton("📋 주소·토큰 복사")
             self.btn_copy_remote.setObjectName("hudButton")
@@ -2670,6 +2694,10 @@ def create_hud_window(
             if style is not None:
                 style.unpolish(self.discord_hint_label)
                 style.polish(self.discord_hint_label)
+
+        def _on_discord_settings_clicked(self) -> None:
+            """v1.20.0: 디코 대리 모드 세부 설정 창 열기."""
+            self._invoke("open_discord_settings")
 
         def _on_discord_toggle_clicked(self, checked: bool | None = None) -> None:
             if self._syncing:

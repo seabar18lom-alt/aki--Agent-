@@ -1162,6 +1162,15 @@ def update_discord_proxy_config(
     listen_device: str | None = None,
     speak_device: str | None = None,
     sample_rate: int | None = None,
+    owner_wake_enabled: bool | None = None,
+    owner_nicknames: list[str] | tuple[str, ...] | str | None = None,
+    owner_display_name: str | None = None,
+    away_mode: bool | None = None,
+    away_reply: str | None = None,
+    away_cooldown_sec: int | None = None,
+    follow_up_sec: int | None = None,
+    follow_up_max: int | None = None,
+    max_reply_chars: int | None = None,
 ) -> dict[str, Any]:
     """v1.13.0: `config/agent.json`의 `discord_proxy` 섹션만 안전하게 바꿔 저장한다(다른 키 보존)."""
     target, data, example_data = _edit_json_target(base_dir, config_path)
@@ -1225,6 +1234,53 @@ def update_discord_proxy_config(
             raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
         dp["sample_rate"] = sr
         changes["sample_rate"] = sr
+    # v1.20.0: 슈퍼 대리 모드 — 이름 호출어(닉네임)·자리비움 안내·연속 대화
+    if owner_wake_enabled is not None:
+        dp["owner_wake_enabled"] = bool(owner_wake_enabled)
+        changes["owner_wake_enabled"] = bool(owner_wake_enabled)
+    if owner_nicknames is not None:
+        from aki_agent.discord_proxy import normalize_nicknames
+
+        cleaned = normalize_nicknames(owner_nicknames)
+        dp["owner_nicknames"] = cleaned
+        changes["owner_nicknames"] = list(cleaned)
+    if owner_display_name is not None:
+        val = str(owner_display_name).strip()[:16]
+        if not val:
+            raise ConfigError("discord_proxy.owner_display_name은 비어 있을 수 없습니다.")
+        dp["owner_display_name"] = val
+        changes["owner_display_name"] = val
+    if away_mode is not None:
+        dp["away_mode"] = bool(away_mode)
+        changes["away_mode"] = bool(away_mode)
+    if away_reply is not None:
+        val = str(away_reply).strip()[:200]
+        if not val:
+            raise ConfigError("discord_proxy.away_reply는 비어 있을 수 없습니다.")
+        dp["away_reply"] = val
+        changes["away_reply"] = val
+    for key, lo, hi in (
+        ("away_cooldown_sec", 0, 600),
+        ("follow_up_sec", 0, 120),
+        ("follow_up_max", 0, 10),
+        ("max_reply_chars", 60, 600),
+    ):
+        raw_val = {
+            "away_cooldown_sec": away_cooldown_sec,
+            "follow_up_sec": follow_up_sec,
+            "follow_up_max": follow_up_max,
+            "max_reply_chars": max_reply_chars,
+        }[key]
+        if raw_val is None:
+            continue
+        try:
+            num = int(raw_val)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"discord_proxy.{key}는 {lo}~{hi} 사이 정수여야 합니다.") from exc
+        if not (lo <= num <= hi):
+            raise ConfigError(f"discord_proxy.{key}는 {lo}~{hi} 사이 정수여야 합니다.")
+        dp[key] = num
+        changes[key] = num
     _migrate_v1154_rounds_on_save(data, example_data)
     _migrate_v1160_roots_on_save(data)
     _migrate_v1180_models_on_save(data, example_data)

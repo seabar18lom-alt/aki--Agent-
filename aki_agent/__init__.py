@@ -1,4 +1,20 @@
-r"""aki-agent v1.19.6 — 🎙 마이크 수음 중지 버튼(항상 보임) + 호출어 오탐(대화 중 언급) 완화.
+r"""aki-agent v1.20.0 — 🦸 디코 대리 모드 → 슈퍼 대리 모드: 간단한 조회(날씨·환율·뉴스·위키) · 이름으로 부르면 자리비움 안내 · 재미있는 수다(연속 대화).
+
+v1.20.0 (2027-01-01, 하연님 아침 통화 결정 "차라리 그냥 실행되는 모드를 업그레이드해야겠다" → "슈퍼 대리 모드"):
+1) `aki_agent/lookup_tools.py` 신규 — 디코 대리 모드용 **읽기 전용 조회 도구 4종**(`web.weather`·`web.fx`·`web.news`·`web.wiki`).
+   Open-Meteo(날씨·지오코딩, 주요 40개 한국 도시는 좌표 표로 보정) · open.er-api→frankfurter(환율) · 구글뉴스 RSS · 한국어 위키 요약.
+   고정 호스트 외 요청 없음, 쓰기·실행·결제 능력 없음(`RISK_READ_ONLY`), `tools.web_lookup_enabled`·`tools.web_default_place`.
+2) 샌드박스 — `SANDBOX_SAFE_TOOLS`에 위 4개만 추가, `memory.*`·`reminder.*`는 새 `SANDBOX_PRIVATE_TOOLS`로 대리 모드에서 차단.
+3) 이름 호출어 — `owner_nicknames`(기본 `하연`·`희연`, HUD에서 추가·삭제)를 부르는 형태로만 인식(3인칭 언급 무시, `"아키야"` 우선, 커스텀 에이전트 비오염),
+   STT 리스너 `phrases`에도 이름을 넣어(`build_discord_proxy_wake_config`) 이름 호출이 엔진까지 도달하게 배선.
+4) 자리비움 안내 — 이름을 부르면 LLM 없이 `away_reply`(`{owner}` 치환)를 말한다. `away_mode`·`away_cooldown_sec`(60초)·`owner_display_name`.
+5) 재미있는 수다 — `follow_up_sec`(20초)·`follow_up_max`(3회) 연속 대화, 최근 6턴 기억(메모리 안), `sanitize_spoken_reply`(마크다운·URL·이모지 제거·240자),
+   `PROXY_SYSTEM_NOTE_KO` 지침. 트레이는 디코 전용 두뇌를 `memory/discord_proxy/`로 분리하고 장기기억·PC조작·즉답·외부 유료 API를 끈다.
+6) HUD — 홈 탭 디코 패널에 `⚙ 세부 설정`(표시 이름·이름 호출어·닉네임·자리비움 문구·연속 대화) + `🎧 디코 장치 점검`.
+7) `aki_agent/audio_routing.py` 신규 — 디스코드 클라이언트·설정 파일·계정 미접촉. VoiceMeeter(스위칭 0회)·VB-Cable 단독·장치 없음 세 구성을 장치 목록만으로 판정·안내.
+8) 버전 1.20.0 · `CHANGELOG_v1.20.0.md` · `tests/test_v1200_super_proxy.py`. v1.19.6의 🎙 마이크 수음 중지 버튼·호출어 언급 가드·설정 탭 `QScrollArea#hudScroll`은 그대로 유지.
+
+aki-agent v1.19.6 — 🎙 마이크 수음 중지 버튼(항상 보임) + 호출어 오탐(대화 중 언급) 완화.
 
 v1.19.6 (2027-01-01, 하연님 출근길 요청 "아키라는 단어를 설명한다고 꺼내기만 해도 대답을 하더라고. 안 쓸 때는 마이크 수음 멈추게 하는 버튼도 늘, 넣자"):
 1) 마이크 수음 중지 버튼 — 모든 탭·로비 모드에서 항상 보이는 `QPushButton#micToggle`(🎙 듣는 중 / 🔇 수음 중지):
@@ -569,4 +585,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.6"
+__version__ = "1.20.0"
