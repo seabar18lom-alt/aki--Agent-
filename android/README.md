@@ -1,11 +1,12 @@
-# 아키 리모컨 — Android 앱 (`com.aki.remote`, `android/`)
+# PC 리모컨 — Android 앱 (`com.aki.remote`, `android/`)
 
-`aki-agent v1.15.1`의 모바일 나전칠기 리모컨 웹 UI(`web/`)를 **그대로** 감싸 설치형 APK로 제공하는 최소 의존성 Android WebView 앱입니다.
-PC의 `aki_agent/remote_api.py`(Tailscale + 토큰/PIN 인증)에 연결해 홈 리모컨·승인 대기·화면 캡처·음성/직접 명령을 폰 앱으로 씁니다.
+`aki-agent v1.19.0`의 「PC 리모컨」 웹 UI(`web/`, PC 데크·에이전트·승인·설정 4탭)를 **그대로** 감싸 설치형 APK로 제공하는 최소 의존성 Android WebView 앱입니다.
+PC의 `aki_agent/remote_api.py`(Tailscale + 토큰/PIN 인증)에 연결해 PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)·에이전트 대화·승인·설정을 폰 앱으로 씁니다. 앱은 웹 UI를 번들하지 않고 PC 서버의 최신 `web/`를 불러오므로, 서버를 v1.19.0으로 올리면 같은 APK에서도 4탭 UI가 바로 표시됩니다.
 기존 Windows `AkiAgent.exe` 빌드·배포·자동 업데이트(`agent.update`)는 전혀 바꾸지 않습니다.
 
-- 패키지명: `com.aki.remote` · 앱 이름: **아키 리모컨**
-- 버전: `1.0.0` (versionCode 1) · minSdk 26 (Android 8.0+) · targetSdk 34 · compileSdk 35
+- 패키지명: `com.aki.remote` · 앱 이름: **PC 리모컨**
+- 버전: `1.1.0` (versionCode 10100) · minSdk 26 (Android 8.0+) · targetSdk 34 · compileSdk 35
+- v1.1.0: 앱 이름·연결 화면 문구를 「PC 리모컨」으로 변경, 하단 4탭 탭바와 겹치지 않도록 우하단 플로팅 칩을 탭바 위(76dp)로 이동. WebView 보안·토큰 동기화·마이크 권한 로직은 그대로.
 - 권한: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`(음성 입력용, 런타임 허용)
 - 외부 라이브러리 의존성 0개 (AndroidX 미사용, Java + 플랫폼 API만)
 - 릴리스 자산: `aki-remote-android-vX.Y.Z.apk` + `.apk.sha256` (GitHub **prerelease** `android-vX.Y.Z`)

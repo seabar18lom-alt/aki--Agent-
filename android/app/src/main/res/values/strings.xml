@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">아키 리모컨</string>
-    <string name="connect_title">아키 리모컨</string>
-    <string name="connect_subtitle">PC의 나전칠기 리모컨에 연결합니다</string>
+    <string name="app_name">PC 리모컨</string>
+    <string name="connect_title">PC 리모컨</string>
+    <string name="connect_subtitle">PC의 리모컨 서버에 연결합니다</string>
     <string name="label_address">PC 주소</string>
     <string name="hint_address">http://100.x.y.z:8765</string>
     <string name="label_secret">토큰 또는 페어링 PIN</string>
@@ -16,10 +16,10 @@
     <string name="btn_change_settings">설정 바꾸기</string>
     <string name="btn_exit">종료</string>
     <string name="btn_cancel">취소</string>
-    <string name="connect_hint">주소는 http://100.x.y.z:8765 (Tailscale) · http://192.168.x.x:8765 (같은 Wi-Fi) · https://… 만 허용됩니다.\n숫자만 입력하면 페어링 PIN, 그 외에는 토큰으로 연결합니다.\nPC에서 아키 리모컨 서버(remote_api)가 켜져 있어야 합니다.</string>
+    <string name="connect_hint">주소는 http://100.x.y.z:8765 (Tailscale) · http://192.168.x.x:8765 (같은 Wi-Fi) · https://… 만 허용됩니다.\n숫자만 입력하면 페어링 PIN, 그 외에는 토큰으로 연결합니다.\nPC에서 PC 리모컨 서버(remote_api)가 켜져 있어야 합니다.</string>
     <string name="connect_checking">PC에 연결을 확인하는 중…</string>
     <string name="error_title">연결이 끊겼어요</string>
-    <string name="exit_title">아키 리모컨을 종료할까요?</string>
+    <string name="exit_title">PC 리모컨을 종료할까요?</string>
     <string name="chip_refresh">⟳</string>
     <string name="chip_settings">⚙</string>
     <string name="cd_refresh">새로고침</string>

@@ -1107,3 +1107,520 @@ html.apk .shell-footer {
   opacity: 0.45;
   pointer-events: none;
 }
+
+/* =========================================================================
+   v1.19.0 「PC 리모컨」 4탭 개편 — 터치 타깃 44px+ · 하단 탭바 · PC 데크 ·
+   모달 · 버튼판 · 블루프린트 강조색(--accent) · 토스트
+   ========================================================================= */
+:root {
+  --accent: #5CE1E6;
+  --accent2: #B692F6;
+  --accent-soft: rgba(92, 225, 230, 0.16);
+  --accent-border: rgba(92, 225, 230, 0.42);
+  --accent-glow: rgba(92, 225, 230, 0.32);
+  --tabbar-h: 62px;
+}
+
+/* 하단 4탭 탭바 공간 확보 (Android APK는 우하단 플로팅 칩까지 고려) */
+body {
+  padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 26px);
+}
+html.apk body {
+  padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 112px);
+}
+.shell-footer {
+  padding-bottom: 2px;
+}
+
+/* 터치 타깃 44px+ (UI UX Pro Max 기준) */
+.najeon-btn,
+.mini-btn,
+.chip-btn,
+.switch-opt,
+.toggle-pill,
+.mic-btn,
+.btn-approve,
+.btn-reject,
+.copy-btn,
+.lightbox-close,
+.switch-opt {
+  min-height: 44px;
+}
+.najeon-btn,
+.mini-btn,
+.chip-btn,
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.chip-btn {
+  padding: 0 12px;
+  font-size: 12px;
+}
+.mini-btn {
+  padding: 0 12px;
+  font-size: 12px;
+}
+.najeon-btn {
+  padding: 0 14px;
+}
+.najeon-btn.compact {
+  min-height: 44px;
+  padding: 0 12px;
+}
+.najeon-btn.danger {
+  color: #ffe4e6;
+  border-color: rgba(251, 113, 133, 0.6);
+  background: linear-gradient(130deg, rgba(159, 18, 57, 0.7), rgba(127, 29, 29, 0.55));
+  box-shadow: 0 4px 14px rgba(159, 18, 57, 0.3);
+}
+input[type="text"],
+input[type="password"],
+input[type="url"],
+textarea,
+select {
+  min-height: 44px;
+  font-size: 14px;
+}
+select {
+  background: rgba(5, 17, 26, 0.85);
+  color: var(--text);
+  border: 1px solid rgba(92, 225, 230, 0.26);
+  border-radius: 11px;
+  padding: 0 10px;
+  font-family: inherit;
+  outline: none;
+}
+.mic-btn {
+  width: 44px;
+  height: 44px;
+}
+.send-btn {
+  height: 44px;
+  min-width: 64px;
+}
+#chatInput {
+  min-height: 44px;
+  max-height: 96px;
+  font-size: 14px;
+}
+.copy-btn {
+  padding: 0 12px;
+  min-height: 44px;
+}
+.lightbox-close {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+.approval-actions button {
+  min-height: 44px;
+}
+.switch-opt {
+  padding: 0 4px;
+}
+.toggle-pill {
+  padding: 0 10px;
+}
+.speak-toggle,
+.live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.speak-toggle input,
+.live-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+/* 블루프린트 강조색 반영 */
+.seg-btn.active,
+.tab-btn.active {
+  color: #f2fdff;
+}
+.ver-pill {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.card-tag {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.gauge-label {
+  color: var(--accent);
+}
+.najeon-btn.primary {
+  background: linear-gradient(120deg, var(--accent) 0%, var(--accent2) 100%);
+}
+.tab-btn.active .tab-ico {
+  filter: drop-shadow(0 0 8px var(--accent-glow));
+}
+.avatar-halo {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+}
+
+/* 토스트 */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 14px);
+  transform: translateX(-50%);
+  z-index: 70;
+  max-width: min(420px, calc(100vw - 28px));
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(6, 22, 33, 0.96);
+  border: 1px solid var(--accent-border);
+  color: #f2fdff;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 10px 26px rgba(2, 10, 16, 0.6);
+  text-align: center;
+}
+
+/* 하단 4탭 내비게이션 */
+.tabbar {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: min(440px, 100%);
+  z-index: 50;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+  background: rgba(5, 18, 27, 0.94);
+  border-top: 1px solid var(--accent-border);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 -8px 24px rgba(2, 8, 14, 0.5);
+}
+.tab-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 52px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tab-btn .tab-ico {
+  font-size: 18px;
+  line-height: 1.1;
+}
+.tab-btn .tab-lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-btn.active {
+  color: #f2fdff;
+  background: linear-gradient(135deg, var(--accent-soft), rgba(182, 146, 246, 0.18));
+  border-color: var(--accent-border);
+  box-shadow: 0 0 14px var(--accent-soft);
+}
+.tab-btn .count-pill {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  margin-left: 6px;
+  min-width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+.tab-btn.attention {
+  animation: attentionPulse 1.4s ease-in-out infinite;
+}
+.tab-btn:disabled {
+  opacity: 0.4;
+}
+
+/* PC 데크 — 시스템 게이지(디스크 포함) */
+.gauge-wide {
+  grid-column: 1 / -1;
+}
+.fill-disk {
+  background: linear-gradient(90deg, #7EE7C8, #5CE1E6, #B692F6);
+}
+
+/* PC 데크 — 볼륨·미디어·전원·버튼판 */
+.deck-grid {
+  display: grid;
+  gap: 8px;
+}
+.deck-grid-2 { grid-template-columns: 1fr 1fr; }
+.deck-grid-3 { grid-template-columns: repeat(3, 1fr); }
+.deck-grid-4 { grid-template-columns: repeat(4, 1fr); margin-top: 8px; }
+.deck-btn,
+.board-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 8px 4px;
+  border-radius: 14px;
+  border: 1px solid var(--accent-border);
+  background: rgba(7, 25, 36, 0.82);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+.deck-btn:active,
+.board-item:active {
+  transform: scale(0.96);
+  background: var(--accent-soft);
+}
+.deck-btn.primary {
+  background: linear-gradient(135deg, var(--accent-soft), rgba(182, 146, 246, 0.26));
+  border-color: var(--accent);
+}
+.deck-ico {
+  font-size: 20px;
+  line-height: 1;
+}
+.deck-lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.board-item {
+  min-height: 72px;
+}
+
+/* 승인 탭 — 실행 결과 로그 */
+.section-subtitle {
+  margin: 14px 0 4px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-soft);
+}
+.empty-hint {
+  padding: 10px 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 화면 캡처 버튼 행 */
+.capture-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.capture-actions .najeon-btn {
+  flex: 1;
+}
+
+/* 설정 — 버튼판 편집 */
+.board-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.board-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 12px;
+  background: rgba(5, 18, 27, 0.72);
+  border: 1px solid rgba(92, 225, 230, 0.18);
+}
+.board-editor-ico {
+  font-size: 19px;
+  width: 28px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.board-editor-info {
+  flex: 1;
+  min-width: 0;
+}
+.board-editor-label {
+  font-size: 13px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-editor-target {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-editor-ctrls {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--accent-border);
+  background: rgba(9, 28, 39, 0.82);
+  color: var(--text-soft);
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+}
+.icon-btn.danger {
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #ffe4e6;
+}
+.board-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border-radius: 13px;
+  background: rgba(5, 17, 26, 0.56);
+  border: 1px solid rgba(92, 225, 230, 0.16);
+}
+.board-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.board-form-row:last-of-type {
+  grid-template-columns: 0.8fr 1.2fr;
+}
+.board-editor-actions {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+/* 확인 모달 (잠금 · 절전 · 긴급 정지) */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(2, 8, 14, 0.78);
+  backdrop-filter: blur(4px);
+}
+.modal-card {
+  width: min(360px, 100%);
+  padding: 18px 16px 14px;
+  border-color: var(--accent-border);
+}
+.modal-card h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 800;
+}
+.modal-card p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+.modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* 긴급 정지 버튼도 터치 타깃 44px+ */
+.emergency-btn {
+  min-height: 58px;
+  padding: 12px 14px;
+  gap: 8px;
+}
+.emergency-btn small {
+  text-align: right;
+}
+
+/* 체크박스 커스텀(실시간 캡처 · 음성 응답) — 다크 나전 톤에 맞춘 22px 터치 토글 */
+.speak-toggle input[type="checkbox"],
+.live-toggle input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  border-radius: 7px;
+  border: 1.5px solid var(--accent-border);
+  background: rgba(5, 17, 26, 0.85);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.speak-toggle input[type="checkbox"]:checked,
+.live-toggle input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.speak-toggle input[type="checkbox"]:checked::after,
+.live-toggle input[type="checkbox"]:checked::after {
+  content: "✓";
+  color: #051620;
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+/* 탭 승인 배지: 아이콘 오른쪽 위 모서리로 */
+.tab-btn .count-pill {
+  left: auto;
+  right: 6px;
+  top: 4px;
+  margin-left: 0;
+}
+.toast {
+  pointer-events: none;
+}
+
+/* 토스트는 하단 입력칸·탭바를 가리지 않도록 상단 바 아래에 띄운다 */
+.toast {
+  top: calc(env(safe-area-inset-top) + 62px);
+  bottom: auto;
+}

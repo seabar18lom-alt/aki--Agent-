@@ -1,6 +1,19 @@
-# aki-agent v1.18.1
+# aki-agent v1.19.0
 
-Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 PWA 리모컨(Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 「PC 리모컨」 4탭 PWA·Android 리모컨(PC 데크 · 에이전트 탭 · 승인 · 설정, Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.19.0 핵심 변경 (📱 「PC 리모컨」 4탭 개편 — PC 데크 · 에이전트 전용 탭 · 승인 · 설정 + Agent Factory 블루프린트 주입)
+- **앱 정체성 전환**: "아키 리모컨" → 범용 **「PC 리모컨」**. PC 조작(볼륨·음소거·미디어·화면 잠금·절전·앱/URL 버튼판·CPU/RAM/GPU/VRAM/디스크 요약)은 에이전트와 **독립된 PC 데크**로 분리하고, 아키는 전용 탭 1개(`✨ 아키`)로 옮겼습니다.
+- **4탭 구조 (`web/` 전면 개편 · 하단 탭바 · 터치 타깃 44px+)**:
+  ① **🖥️ PC 데크**(기본 홈) — `GET /api/system`의 CPU·RAM·GPU·VRAM·디스크 게이지, `POST /api/deck/action`의 볼륨 −/음소거/볼륨 +·이전/재생·정지/다음/정지, 확인창을 거치는 **화면 잠금·절전**, 사용자가 편집하는 앱/URL **빠른 실행 버튼판**.
+  ② **✨ `{agent_name}`** — 대화·음성 응답·폰 마이크, `POST /api/capture` 화면 캡처(실시간 3초 토글·`👁 화면 봐줘` 버튼), **채팅 취소 버튼**(`AbortController` + `POST /api/chat/cancel`), 뒤로가기 시 이전 탭 복귀와 채팅 로그(`localStorage`) 유지.
+  ③ **🛡️ 승인** — 승인 대기 목록·허용/거부, **실행 결과 로그**(`localStorage`에 최근 20건 유지), **긴급 정지 확인창**.
+  ④ **⚙️ 설정** — 모델 전환(`7b`↔`14b`)·디코 대리 토글, Tailscale·Bearer 토큰·6자리 PIN 인증, **버튼판 편집**(추가·순서 변경·삭제·저장 → `data/remote_deck_board.json`).
+- **신규 백엔드 모듈**: `aki_agent/pc_deck.py`(`DeckController` — Windows 미디어/볼륨 가상 키 `keybd_event`, `LockWorkStation`·`SetSuspendState`, **잠금·절전은 서버도 `confirm: true` 2차 확인**, `remote_jobs.allowed_apps` 별칭만 앱 실행, `http/https` URL만 열기, 버튼판 최대 16개 원자 저장) · `aki_agent/remote_blueprint.py`(블루프린트 JSON 로더·검증 — `#RRGGBB`·같은 출처 경로만 허용).
+- **신규 API(모두 기존 Bearer/세션 토큰 인증 + POST는 CSRF 검사)**: `GET /api/blueprint` · `GET /api/system` · `GET /api/deck` · `POST /api/deck/action` · `POST /api/board`. 기존 `/api/health`(경량)·`/api/status`·`/api/pair`·세션 영속화(`data/remote_sessions.json`)·`remote_api.token` 호환은 그대로입니다.
+- **Agent Factory 블루프린트 주입**: 리모컨 UI의 에이전트 이름·초상·강조색·엔드포인트·탭 구성을 **블루프린트 매니페스트 하나**로 주입합니다(`config/remote_blueprint.json` → `remote_api.blueprint_path` → `config/agent.json`의 `agent_name`·`hud.theme` 파생 → 기본값 `아키`). Agent Factory 패키지의 `manifest.json`에는 `remote_blueprint` 요약이 추가됩니다.
+- **PWA**: `sw.js`를 **network-first**로 바꿔 구버전 캐시 고착을 막고, manifest를 `PC 리모컨`으로 갱신했습니다(아이콘 `/aki-avatar.png` 유지). 나전칠기 다크 톤(`#5CE1E6`·`#B692F6`·`#7EE7C8`·`#F4A8C7`) 유지.
+- **검증**: 신규 `tests/test_v1190_pc_remote.py` — 버전 계약·블루프린트 주입/검증·Factory manifest 주입·PC 데크 동작(볼륨/미디어/잠금·절전 confirm/URL·앱 허용목록)·버튼판 저장/검증·신규 API 인증 401·CSRF·시스템 요약·`/api/health` 경량 유지·`sw.js` network-first·4탭 HTML 계약·터치 타깃 CSS. 자세한 내용은 `CHANGELOG_v1.19.0.md`를 참고하세요.
 
 ## v1.18.1 핵심 변경 (🎨 오브 하나로 상태 통합 · 테두리 파동 · 슬림 진행 아크/캡슐 · 대화상자 최상단 비모달 · HUD 숨김)
 - **우하단 호출 팝업(네모칸) 제거, 화면 위 가운데 원형 오브로 통합**: 트레이 런타임은 `wake_popup`을 더 이상 만들거나 띄우지 않습니다. '아키야' 호출·듣는 중·생각·말하기·도구 작업 상태는 화면 위 가운데 원형 오브(`aki_agent/mini_widget.py`) 하나로만 보여 주고, 상태마다 원 테두리가 잔물결처럼 파동칩니다 — listening 시안(`#38BDF8`) 리플, thinking 바이올렛(`#A78BFA`) 회전 호 + 잔물결, speaking/talking 민트(`#5EEAD4`) 리플, working 앰버(`#F5C86B`) 회전 호, idle 은은한 호흡. (`apply_wake_state()`, `ORB_STATE_COLORS`)
@@ -67,8 +80,8 @@ Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 
 - **트레이·설정·HUD 연동 (`aki_agent/tray_app.py`, `aki_agent/hud_window.py`, `aki_agent/cli.py`)**: 트레이 메뉴 **`📱 폰 리모컨 주소·토큰 복사`**, 트레이 설정 창 및 HUD 설정 탭(텍스트 입력칸 없음 — `v1.2.0` 보이스 전용 유지)에 주소·페어링 토큰 복사 버튼과 **Tailscale 안내 1줄**을 추가했습니다.
 - **금지 사항 준수 · 한계(솔직히)**: 성인/NSFW 모드나 숨겨진 성인 토글은 없으며 Obscura 73MB 바이너리는 번들하지 않습니다. Android Chrome의 `홈 화면에 추가(PWA)` 자동 설치 배너 및 Web Speech API 마이크 음성 입력은 브라우저 정책상 HTTPS(예: `tailscale serve` HTTPS 또는 `localhost`) 환경에서 가장 안정적으로 동작하며, 순수 HTTP(`http://100.x.y.z:8765`)에서는 Chrome 메뉴의 수동 "홈 화면에 추가"와 텍스트 직접 입력으로 사용할 수 있습니다. 자세한 내용은 `CHANGELOG_v1.15.0.md`를 참고하세요.
 
-## 📱 아키 리모컨 Android 앱 (`android/` — 설치형 APK, v1.0.0)
-- v1.15.1 모바일 나전칠기 리모컨(`web/`)을 그대로 감싸는 **최소 의존성 Android WebView 앱** `com.aki.remote`(앱 이름 `아키 리모컨`)를 `android/`에 추가했습니다. Java + 플랫폼 API만 사용하고 외부 라이브러리·AndroidX 의존성은 없습니다.
+## 📱 PC 리모컨 Android 앱 (`android/` — 설치형 APK, v1.1.0)
+- v1.19.0 「PC 리모컨」 웹 UI(`web/`, 4탭)를 그대로 감싸는 **최소 의존성 Android WebView 앱** `com.aki.remote`(앱 이름 `PC 리모컨`)를 `android/`에 둡니다. v1.1.0에서 앱 이름·문구를 「PC 리모컨」으로 바꾸고, 하단 4탭 탭바와 겹치지 않게 우하단 플로팅 칩을 탭바 위로 올렸습니다(패키지·서명 키 그대로 → 덮어쓰기 업그레이드). Java + 플랫폼 API만 사용하고 외부 라이브러리·AndroidX 의존성은 없습니다.
 - 첫 실행 연결 화면(PC 주소 + 토큰/PIN 마스킹 입력) → 주소 허용 검증(`AddressPolicy`: Tailscale `100.64.0.0/10`·`*.ts.net`·루프백·사설 LAN `http` + 모든 `https`만 허용) → 숫자 PIN은 `POST /api/pair`, 토큰은 `GET /api/status`로 확인 → WebView로 `web/` 로드 후 `localStorage["aki_remote_token_v1"]`에 토큰 주입.
 - 웹 UI 풀스크린 + 우측 하단 플로팅 칩(`⟳` 새로고침 / `⚙` 설정) + 오류 안내 화면, SSL 오류 무시 없음, 같은 출처만 허용, 마이크 `AUDIO_CAPTURE` 런타임 권한 처리, 런처 아이콘은 `assets/aki_mini_avatar.png`로 생성.
 - 릴리스: `.github/workflows/build-android-apk.yml`이 `android-v*` 태그/수동 실행으로 APK 빌드·검증·SHA-256·**prerelease** 발행까지 수행합니다. `releases/latest`(Windows `agent.update`)를 건드리지 않도록 `prerelease: true` + `make_latest: false`이고, 별도 잡이 `/releases/latest` 불변을 재확인합니다. Windows 소스·`AkiAgent.exe` 빌드는 변경 없습니다. 자세한 구조·보안·한계는 `android/README.md`를 참고하세요.

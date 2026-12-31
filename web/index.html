@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#09212e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="아키 리모컨" />
-  <title>아키 나전칠기 리모컨 · aki-agent v1.18.1</title>
+  <meta name="apple-mobile-web-app-title" content="PC 리모컨" />
+  <title>PC 리모컨 · aki-agent v1.19.0</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/aki-avatar.png" type="image/png" />
   <link rel="apple-touch-icon" href="/aki-avatar.png" />
@@ -28,76 +28,32 @@
       <div class="brand">
         <span class="brand-glyph" aria-hidden="true">◈</span>
         <div class="brand-copy">
-          <span class="brand-title">아키 리모컨</span>
-          <span id="verBadge" class="ver-pill">v1.18.1</span>
+          <span id="appTitle" class="brand-title">PC 리모컨</span>
+          <span id="verBadge" class="ver-pill">v1.19.0</span>
         </div>
       </div>
       <div class="top-actions">
         <button id="installPwaBtn" class="chip-btn hidden" type="button" title="홈 화면에 앱 추가">📲 설치</button>
-        <button id="pairToggleBtn" class="chip-btn" type="button" title="토큰/PIN 인증 설정">🔐 연결</button>
+        <button id="pairToggleBtn" class="chip-btn" type="button" title="Tailscale · 토큰 인증 설정">🔐 연결</button>
         <span id="connBadge" class="conn-pill">인증 필요</span>
       </div>
     </header>
 
-    <!-- 모바일 뷰 탭 (홈 리모컨 / 승인 대기) -->
-    <nav class="seg-nav" aria-label="리모컨 탭">
-      <button id="tabHomeBtn" class="seg-btn active" type="button" data-tab="home">
-        <span>🏠 홈 리모컨</span>
-      </button>
-      <button id="tabApprovalsBtn" class="seg-btn" type="button" data-tab="approvals">
-        <span>🛡️ 승인 대기</span>
-        <span id="approvalCountBadge" class="count-pill">0</span>
-      </button>
-    </nav>
-
-    <!-- 인증 · 페어링 패널 (토큰 / 6자리 PIN) -->
-    <section id="authCard" class="najeon-card auth-card" aria-label="Tailscale 및 토큰 인증">
-      <span class="corner tl" aria-hidden="true"></span>
-      <span class="corner tr" aria-hidden="true"></span>
-      <span class="corner bl" aria-hidden="true"></span>
-      <span class="corner br" aria-hidden="true"></span>
-
-      <div class="card-head">
-        <h2>🔐 Tailscale · 토큰 인증</h2>
-        <button id="refreshBtn" class="mini-btn" type="button">새로고침</button>
-      </div>
-      <div class="auth-row">
-        <input id="tokenInput" type="password" placeholder="Bearer 토큰 입력 (AKI_REMOTE_TOKEN)" autocomplete="off" />
-        <button id="saveTokenBtn" class="najeon-btn primary" type="button">연결</button>
-      </div>
-      <div id="pinRow" class="auth-row pin-row">
-        <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="또는 6자리 페어링 PIN 입력" autocomplete="off" />
-        <button id="pairPinBtn" class="najeon-btn" type="button">PIN 페어링</button>
-      </div>
-      <p id="statusBox" class="hint-line">Tailscale IP(100.x.y.z)와 토큰으로 안전하게 연결하세요.</p>
-    </section>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
     <!-- ========================================================= -->
-    <!-- 홈 뷰 (카드 1, 3, 4, 5 + 승인 요약 배너)                    -->
+    <!-- ① 🖥️ PC 데크 (기본 홈)                                      -->
     <!-- ========================================================= -->
-    <div id="homeView" class="view-pane">
-      <!-- 카드 1: 아키 초상 + 상태 배지(대기/작업/대화) + CPU·RAM·VRAM·GPU 게이지 -->
-      <section class="najeon-card hero-card" id="cardStatus" aria-label="아키 상태 및 PC 자원">
+    <div id="deckView" class="view-pane" data-view="deck">
+      <section class="najeon-card" id="cardStatus" aria-label="PC 시스템 상태 요약">
         <span class="corner tl" aria-hidden="true"></span>
         <span class="corner tr" aria-hidden="true"></span>
         <span class="corner bl" aria-hidden="true"></span>
         <span class="corner br" aria-hidden="true"></span>
 
-        <div class="hero-top">
-          <div id="avatarHalo" class="avatar-halo state-idle">
-            <img src="/aki-avatar.png" alt="아키 공식 초상" class="avatar-img" width="76" height="76" />
-          </div>
-          <div class="hero-info">
-            <div class="hero-name-row">
-              <strong class="hero-name">아키 · Aki</strong>
-              <span id="akiStateBadge" class="state-badge state-idle">● 대기</span>
-            </div>
-            <div id="heroSubtitle" class="hero-sub">나전칠기 홀로그램 원격 링크 준비됨</div>
-            <div class="hero-meta-row">
-              <span id="modelMetaPill" class="meta-chip">🧠 qwen2.5:7b</span>
-              <span id="discordMetaPill" class="meta-chip">🎧 디코 꺼짐</span>
-            </div>
-          </div>
+        <div class="card-head">
+          <h2>🖥️ PC 상태</h2>
+          <span id="pcHostMeta" class="card-tag">연결 확인 중</span>
         </div>
 
         <div class="gauge-grid" aria-label="시스템 게이지">
@@ -129,31 +85,263 @@
             </div>
             <div class="gauge-track"><div id="barGpu" class="gauge-fill fill-gpu" style="width: 0%"></div></div>
           </div>
-        </div>
-        <div id="gpuNameLine" class="sub-caption">GPU 정보 확인 중...</div>
-      </section>
-
-      <!-- 승인 대기 빠른 배너 (대기 건이 있으면 강조) -->
-      <button id="approvalBannerBtn" class="approval-banner" type="button">
-        <div class="banner-left">
-          <span class="banner-icon">🛡️</span>
-          <div>
-            <div id="approvalBannerTitle" class="banner-title">승인 대기 0건</div>
-            <div id="approvalBannerSub" class="banner-sub">재앙급 명령 3중 차단 활성 · 탭해서 확인</div>
+          <div class="gauge-item gauge-wide">
+            <div class="gauge-head">
+              <span class="gauge-label">디스크</span>
+              <span id="valDisk" class="gauge-val">—</span>
+            </div>
+            <div class="gauge-track"><div id="barDisk" class="gauge-fill fill-disk" style="width: 0%"></div></div>
           </div>
         </div>
-        <span class="banner-arrow">›</span>
-      </button>
+        <div id="gpuNameLine" class="sub-caption">GPU 정보 확인 중...</div>
+        <div id="diskLine" class="sub-caption">디스크 정보 확인 중...</div>
+      </section>
 
-      <!-- 카드 3: 빠른 토글 (7b↔14b · 디코 대리 모드 · 긴급 정지) -->
-      <section class="najeon-card" id="cardQuickToggles" aria-label="빠른 제어 토글">
+      <section class="najeon-card" id="cardMedia" aria-label="볼륨과 미디어 제어">
         <span class="corner tl" aria-hidden="true"></span>
         <span class="corner tr" aria-hidden="true"></span>
         <span class="corner bl" aria-hidden="true"></span>
         <span class="corner br" aria-hidden="true"></span>
 
         <div class="card-head">
-          <h2>⚡ 빠른 제어</h2>
+          <h2>🔊 볼륨 · 🎵 미디어</h2>
+          <span id="deckFeedback" class="card-tag">원터치</span>
+        </div>
+        <div class="deck-grid deck-grid-3" role="group" aria-label="볼륨 제어">
+          <button id="btnVolDown" class="deck-btn" type="button" aria-label="볼륨 내리기">
+            <span class="deck-ico">🔉</span><span class="deck-lbl">볼륨 −</span>
+          </button>
+          <button id="btnMute" class="deck-btn" type="button" aria-label="음소거 전환">
+            <span class="deck-ico">🔇</span><span class="deck-lbl">음소거</span>
+          </button>
+          <button id="btnVolUp" class="deck-btn" type="button" aria-label="볼륨 올리기">
+            <span class="deck-ico">🔊</span><span class="deck-lbl">볼륨 +</span>
+          </button>
+        </div>
+        <div class="deck-grid deck-grid-4" role="group" aria-label="미디어 재생 제어">
+          <button id="btnMediaPrev" class="deck-btn" type="button" aria-label="이전 트랙">
+            <span class="deck-ico">⏮️</span><span class="deck-lbl">이전</span>
+          </button>
+          <button id="btnMediaPlayPause" class="deck-btn primary" type="button" aria-label="재생 또는 일시정지">
+            <span class="deck-ico">⏯️</span><span class="deck-lbl">재생/정지</span>
+          </button>
+          <button id="btnMediaNext" class="deck-btn" type="button" aria-label="다음 트랙">
+            <span class="deck-ico">⏭️</span><span class="deck-lbl">다음</span>
+          </button>
+          <button id="btnMediaStop" class="deck-btn" type="button" aria-label="재생 정지">
+            <span class="deck-ico">⏹️</span><span class="deck-lbl">정지</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="najeon-card" id="cardBoard" aria-label="자주 쓰는 앱과 URL 버튼판">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>⚡ 빠른 실행</h2>
+          <span class="card-tag">버튼판</span>
+        </div>
+        <div id="boardGrid" class="board-grid"></div>
+        <div id="boardEmpty" class="empty-state hidden">
+          <span>🧩</span>
+          <p>아직 버튼이 없어요.<br />⚙️ 설정 → 버튼판 편집에서 앱·URL 버튼을 추가해 보세요.</p>
+        </div>
+      </section>
+
+      <section class="najeon-card" id="cardPower" aria-label="PC 전원 제어">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🔐 PC 전원</h2>
+          <span class="card-tag">확인 후 실행</span>
+        </div>
+        <div class="deck-grid deck-grid-2">
+          <button id="btnLockPc" class="deck-btn" type="button">
+            <span class="deck-ico">🔒</span><span class="deck-lbl">화면 잠금</span>
+          </button>
+          <button id="btnSleepPc" class="deck-btn" type="button">
+            <span class="deck-ico">🌙</span><span class="deck-lbl">절전</span>
+          </button>
+        </div>
+        <p class="hint-line">화면 잠금·절전은 확인창을 한 번 더 거쳐 실행해요.</p>
+      </section>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- ② ✨ {agent_name} — 에이전트 전용 탭                        -->
+    <!-- ========================================================= -->
+    <div id="agentView" class="view-pane hidden" data-view="agent">
+      <section class="najeon-card hero-card" id="cardAgent" aria-label="에이전트 상태">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="hero-top">
+          <div id="avatarHalo" class="avatar-halo state-idle">
+            <img id="agentAvatarImg" src="/aki-avatar.png" alt="에이전트 초상" class="avatar-img" width="76" height="76" />
+          </div>
+          <div class="hero-info">
+            <div class="hero-name-row">
+              <strong class="hero-name" id="agentName">아키</strong>
+              <span id="akiStateBadge" class="state-badge state-idle">● 대기</span>
+            </div>
+            <div id="heroSubtitle" class="hero-sub">PC와 연결되면 상태를 표시해요</div>
+            <div class="hero-meta-row">
+              <span id="modelMetaPill" class="meta-chip">🧠 qwen2.5:7b</span>
+              <span id="discordMetaPill" class="meta-chip">🎧 디코 꺼짐</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="najeon-card" id="cardCapture" aria-label="실시간 화면 캡처">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>📸 실시간 화면 캡처</h2>
+          <label class="live-toggle">
+            <input id="captureLiveToggle" type="checkbox" />
+            <span>실시간</span>
+          </label>
+        </div>
+        <div class="capture-actions">
+          <button id="btnCapture" class="najeon-btn primary compact" type="button">지금 캡처</button>
+          <button id="btnAskScreen" class="najeon-btn compact" type="button">👁 화면 봐줘</button>
+        </div>
+
+        <div id="captureFrame" class="capture-frame empty">
+          <img id="captureImg" class="capture-img hidden" alt="PC 현재 화면 캡처" />
+          <div id="capturePlaceholder" class="capture-placeholder">
+            <span>🖼️</span>
+            <span>버튼을 누르면 PC 최신 화면 1장을 즉시 표시합니다.</span>
+          </div>
+        </div>
+        <div id="captureMeta" class="sub-caption">토큰 인증 스트리밍 · 캐시 안 함</div>
+      </section>
+
+      <section class="najeon-card" id="cardCommand" aria-label="에이전트 음성 및 직접 명령">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2 id="commandTitle">🎙️ 직접 명령</h2>
+          <label class="speak-toggle">
+            <input id="speakToggle" type="checkbox" checked />
+            <span>음성 응답</span>
+          </label>
+        </div>
+
+        <div id="chatLog" class="chat-log" aria-live="polite"></div>
+
+        <div class="cmd-composer">
+          <button id="voiceMicBtn" class="mic-btn" type="button" title="폰 마이크 음성 입력" aria-label="음성 입력">🎙️</button>
+          <textarea id="chatInput" rows="1" placeholder="아키에게 바로 말하거나 명령 입력..."></textarea>
+          <button id="sendChatBtn" class="najeon-btn primary send-btn" type="button">전송</button>
+          <button id="cancelChatBtn" class="najeon-btn danger send-btn hidden" type="button">⏹ 취소</button>
+        </div>
+
+        <div id="audioBar" class="audio-bar hidden">
+          <audio id="replyAudio" controls></audio>
+        </div>
+        <div id="chatStatus" class="hint-line"></div>
+      </section>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- ③ 🛡️ 승인 — 승인 대기 · 실행 결과 로그 · 긴급 정지            -->
+    <!-- ========================================================= -->
+    <div id="approvalsView" class="view-pane hidden" data-view="approvals">
+      <section class="najeon-card" id="cardApprovals" aria-label="승인 요청 목록과 실행 결과 로그">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🛡️ 승인 대기 · 실행 로그</h2>
+          <button id="reloadApprovalsBtn" class="mini-btn" type="button">목록 갱신</button>
+        </div>
+
+        <div class="safety-strip">
+          <span class="safety-icon">🔒</span>
+          <span>재앙급 명령(포맷·재귀삭제·레지스트리 삭제 등)과 비밀번호 입력은 원격 허용을 눌러도 3중 안전 검사로 자동 차단됩니다.</span>
+        </div>
+
+        <div id="approvalsList" class="approvals-list">
+          <div class="empty-state">
+            <span>✨</span>
+            <p>현재 승인 대기 중인 요청이 없습니다.</p>
+          </div>
+        </div>
+
+        <h3 class="section-subtitle">📜 최근 실행 결과</h3>
+        <div id="approvalResults" class="approval-results" aria-label="최근 승인 결과 로그"></div>
+        <div id="approvalFeedback" class="hint-line"></div>
+      </section>
+
+      <section class="najeon-card" id="cardEmergencyStop" aria-label="긴급 정지">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🛑 긴급 정지</h2>
+          <span class="card-tag">확인창</span>
+        </div>
+        <button id="btnEmergencyStop" class="emergency-btn" type="button">
+          <span>🛑 긴급 정지</span>
+          <small>파일럿·화면 제어·음성·진행 요청 즉시 중단</small>
+        </button>
+        <div id="emergencyFeedback" class="hint-line"></div>
+      </section>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- ④ ⚙️ 설정 — 모델 · Tailscale/토큰 · 버튼판 편집               -->
+    <!-- ========================================================= -->
+    <div id="settingsView" class="view-pane hidden" data-view="settings">
+      <section id="authCard" class="najeon-card auth-card" aria-label="Tailscale 및 토큰 인증">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🔐 Tailscale · 토큰 인증</h2>
+          <button id="refreshBtn" class="mini-btn" type="button">새로고침</button>
+        </div>
+        <div class="auth-row">
+          <input id="tokenInput" type="password" placeholder="Bearer 토큰 입력 (AKI_REMOTE_TOKEN)" autocomplete="off" />
+          <button id="saveTokenBtn" class="najeon-btn primary" type="button">연결</button>
+        </div>
+        <div id="pinRow" class="auth-row pin-row">
+          <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="또는 6자리 페어링 PIN 입력" autocomplete="off" />
+          <button id="pairPinBtn" class="najeon-btn" type="button">PIN 페어링</button>
+        </div>
+        <p id="statusBox" class="hint-line">Tailscale IP(100.x.y.z)와 토큰으로 안전하게 연결하세요.</p>
+      </section>
+
+      <section class="najeon-card" id="cardQuickToggles" aria-label="에이전트 설정">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🧠 에이전트 설정</h2>
           <span id="toggleFeedback" class="card-tag">원터치</span>
         </div>
 
@@ -176,98 +364,54 @@
             <div id="discordHint" class="tile-sub">호출어 대화 전용 샌드박스</div>
           </div>
         </div>
-
-        <button id="btnEmergencyStop" class="emergency-btn" type="button">
-          <span>🛑 긴급 정지</span>
-          <small>파일럿·화면 제어·음성 즉시 중단</small>
-        </button>
       </section>
 
-      <!-- 카드 4: 현재 화면 캡처 -->
-      <section class="najeon-card" id="cardCapture" aria-label="현재 화면 캡처">
+      <section class="najeon-card" id="cardBoardEditor" aria-label="버튼판 편집">
         <span class="corner tl" aria-hidden="true"></span>
         <span class="corner tr" aria-hidden="true"></span>
         <span class="corner bl" aria-hidden="true"></span>
         <span class="corner br" aria-hidden="true"></span>
 
         <div class="card-head">
-          <h2>📸 현재 화면 캡처</h2>
-          <button id="btnCapture" class="najeon-btn primary compact" type="button">지금 캡처</button>
+          <h2>🧩 버튼판 편집</h2>
+          <span id="boardHint" class="card-tag">PC 데크 홈</span>
         </div>
 
-        <div id="captureFrame" class="capture-frame empty">
-          <img id="captureImg" class="capture-img hidden" alt="PC 현재 화면 캡처" />
-          <div id="capturePlaceholder" class="capture-placeholder">
-            <span>🖼️</span>
-            <span>버튼을 누르면 PC 최신 화면 1장을 즉시 표시합니다.</span>
+        <div id="boardEditorList" class="board-editor-list"></div>
+
+        <div class="board-form">
+          <div class="board-form-row">
+            <input id="boardLabelInput" type="text" maxlength="24" placeholder="버튼 이름 (예: 유튜브)" />
+            <input id="boardIconInput" type="text" maxlength="8" placeholder="아이콘 (예: ▶️)" />
           </div>
+          <div class="board-form-row">
+            <select id="boardKindSelect" aria-label="버튼 종류">
+              <option value="url">URL 열기</option>
+              <option value="app">허용 앱 실행</option>
+            </select>
+            <input id="boardTargetInput" type="text" maxlength="2048" placeholder="https://... 또는 허용 앱 별칭" />
+          </div>
+          <button id="boardAddBtn" class="najeon-btn compact" type="button">➕ 버튼 추가</button>
         </div>
-        <div id="captureMeta" class="sub-caption">토큰 인증 스트리밍 · 캐시 안 함</div>
+
+        <div class="board-editor-actions">
+          <button id="boardSaveBtn" class="najeon-btn primary" type="button">💾 버튼판 저장</button>
+          <button id="boardReloadBtn" class="najeon-btn compact" type="button">되돌리기</button>
+        </div>
+        <div id="boardAllowedApps" class="sub-caption"></div>
       </section>
 
-      <!-- 카드 5: 음성 / 직접 명령 입력 (피클 미경유 · 아키 직결) -->
-      <section class="najeon-card" id="cardCommand" aria-label="아키 음성 및 직접 명령">
+      <section class="najeon-card" id="cardAbout" aria-label="Tailscale 연결 안내">
         <span class="corner tl" aria-hidden="true"></span>
         <span class="corner tr" aria-hidden="true"></span>
         <span class="corner bl" aria-hidden="true"></span>
         <span class="corner br" aria-hidden="true"></span>
 
         <div class="card-head">
-          <h2>🎙️ 아키 직접 명령</h2>
-          <label class="speak-toggle">
-            <input id="speakToggle" type="checkbox" checked />
-            <span>음성 응답</span>
-          </label>
+          <h2>📡 연결 안내</h2>
+          <span id="blueprintSourceTag" class="card-tag">기본</span>
         </div>
-
-        <div id="chatLog" class="chat-log">
-          <div class="bubble aki">
-            <div class="bubble-text">안녕! 폰에서 바로 말 걸거나 명령을 보내 줘. 피클을 거치지 않고 아키가 직접 응답할게.</div>
-            <div class="meta">아키 직결 · /api/chat</div>
-          </div>
-        </div>
-
-        <div class="cmd-composer">
-          <button id="voiceMicBtn" class="mic-btn" type="button" title="폰 마이크 음성 입력" aria-label="음성 입력">🎙️</button>
-          <textarea id="chatInput" rows="1" placeholder="아키에게 바로 말하거나 명령 입력..."></textarea>
-          <button id="sendChatBtn" class="najeon-btn primary send-btn" type="button">전송</button>
-        </div>
-
-        <div id="audioBar" class="audio-bar hidden">
-          <audio id="replyAudio" controls></audio>
-        </div>
-        <div id="chatStatus" class="hint-line"></div>
-      </section>
-    </div>
-
-    <!-- ========================================================= -->
-    <!-- 카드 2 전용 뷰: 승인 요청(approval.list) 원터치 허용 / 거부   -->
-    <!-- ========================================================= -->
-    <div id="approvalsView" class="view-pane hidden">
-      <section class="najeon-card" id="cardApprovals" aria-label="승인 요청 목록">
-        <span class="corner tl" aria-hidden="true"></span>
-        <span class="corner tr" aria-hidden="true"></span>
-        <span class="corner bl" aria-hidden="true"></span>
-        <span class="corner br" aria-hidden="true"></span>
-
-        <div class="card-head">
-          <h2>🛡️ 승인 대기 요청</h2>
-          <button id="reloadApprovalsBtn" class="mini-btn" type="button">목록 갱신</button>
-        </div>
-
-        <div class="safety-strip">
-          <span class="safety-icon">🔒</span>
-          <span>재앙급 명령(포맷·재귀삭제·레지스트리 삭제 등)과 비밀번호 입력은 원격 허용을 눌러도 3중 안전 검사로 자동 차단됩니다.</span>
-        </div>
-
-        <div id="approvalsList" class="approvals-list">
-          <div class="empty-state">
-            <span>✨</span>
-            <p>현재 승인 대기 중인 요청이 없습니다.</p>
-          </div>
-        </div>
-        <div id="approvalResults" class="approval-results" aria-label="최근 승인 결과"></div>
-        <div id="approvalFeedback" class="hint-line"></div>
+        <p id="tailscaleGuide" class="hint-line">Tailscale 안내: PC와 폰 모두 Tailscale을 설치·로그인한 뒤, PC의 Tailscale IP(100.x.y.z) 주소와 페어링 토큰으로 접속해 홈 화면에 추가하세요.</p>
       </section>
     </div>
 
@@ -275,6 +419,39 @@
       <span>Tailscale / 로컬 루프백 전용 · 공용 인터넷 미노출</span>
     </footer>
   </main>
+
+  <!-- 4탭 하단 내비게이션 (터치 타깃 56px+) -->
+  <nav class="tabbar" role="tablist" aria-label="PC 리모컨 탭">
+    <button id="tabDeckBtn" class="tab-btn active" type="button" role="tab" data-tab="deck" aria-selected="true">
+      <span class="tab-ico" aria-hidden="true">🖥️</span>
+      <span class="tab-lbl">PC 데크</span>
+    </button>
+    <button id="tabAgentBtn" class="tab-btn" type="button" role="tab" data-tab="agent" aria-selected="false">
+      <span class="tab-ico" aria-hidden="true">✨</span>
+      <span class="tab-lbl" id="tabAgentLabel">아키</span>
+    </button>
+    <button id="tabApprovalsBtn" class="tab-btn" type="button" role="tab" data-tab="approvals" aria-selected="false">
+      <span class="tab-ico" aria-hidden="true">🛡️</span>
+      <span class="tab-lbl">승인</span>
+      <span id="approvalCountBadge" class="count-pill">0</span>
+    </button>
+    <button id="tabSettingsBtn" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false">
+      <span class="tab-ico" aria-hidden="true">⚙️</span>
+      <span class="tab-lbl">설정</span>
+    </button>
+  </nav>
+
+  <!-- 확인 모달 (화면 잠금 · 절전 · 긴급 정지) -->
+  <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <div class="modal-card najeon-card">
+      <h3 id="confirmTitle">확인</h3>
+      <p id="confirmBody"></p>
+      <div class="modal-actions">
+        <button id="confirmCancelBtn" class="najeon-btn" type="button">취소</button>
+        <button id="confirmOkBtn" class="najeon-btn primary" type="button">확인</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 캡처 이미지 탭 확대(라이트박스) -->
   <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="화면 캡처 확대 보기">

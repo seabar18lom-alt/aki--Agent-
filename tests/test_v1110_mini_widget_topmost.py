@@ -63,9 +63,9 @@ class TestV1110Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.18.1")
+        self.assertEqual(aki_agent.__version__, "1.19.0")
         example = _example()
-        self.assertEqual(example["version"], "1.18.1")
+        self.assertEqual(example["version"], "1.19.0")
 
         hud = example["hud"]
         self.assertTrue(hud["mini_widget_enabled"])
@@ -114,7 +114,7 @@ class TestV1110Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.18.1", readme)
+        self.assertIn("# aki-agent v1.19.0", readme)
         self.assertIn("v1.11.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.0.md", readme)
         for token in (
@@ -135,7 +135,7 @@ class TestV1110Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.18.1")
+            self.assertEqual(cfg.version, "1.19.0")
             self.assertTrue(cfg.hud["mini_widget_enabled"])
             self.assertTrue(cfg.hud["always_on_top"])
             self.assertFalse(cfg.hud["click_through"])
@@ -1021,7 +1021,7 @@ class TestTrayControllerV1110(unittest.TestCase):
         self.assertIn("_show_mini_widget()", block)
         self.assertIn("_hide_mini_widget()", block)
 
-        # v1.18.1: wake_popup 대신 화면 위 가운데 오브(미니 위젯)의 테두리 파동으로 상태를 표시한다
+        # v1.19.0: wake_popup 대신 화면 위 가운데 오브(미니 위젯)의 테두리 파동으로 상태를 표시한다
         idx = tray_src.index("def _on_wake_popup_state(state: str, label: str = \"\"):")
         state_block = tray_src[idx : idx + 500]
         self.assertIn("_orb_apply_wake_state(state, label)", state_block)

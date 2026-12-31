@@ -2,9 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
-def akiVersionName = (project.findProperty('akiVersionName') ?: '1.0.0').toString().trim()
+def akiVersionName = (project.findProperty('akiVersionName') ?: '1.1.0').toString().trim()
 // versionCode 규칙: major*10000 + minor*100 + patch (예: 1.0.0 → 10000). CI가 -PakiVersionCode로 계산해 넘긴다.
-def akiVersionCode = (project.findProperty('akiVersionCode') ?: '10000').toString().toInteger()
+def akiVersionCode = (project.findProperty('akiVersionCode') ?: '10100').toString().toInteger()
 
 android {
     namespace 'com.aki.remote'

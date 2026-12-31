@@ -1576,6 +1576,27 @@ def _collect_package_files(pkg_dir: Path) -> list[tuple[str, Path]]:
     return out
 
 
+def _remote_blueprint_summary(bp: AgentBlueprint) -> dict[str, Any]:
+    """v1.19.0: Agent Factory 블루프린트 →「PC 리모컨」 UI 주입용 매니페스트 요약.
+
+    생성된 에이전트 패키지의 `manifest.json["remote_blueprint"]`에 들어가며, 같은 리모컨 UI의
+    에이전트 탭 이름·초상·강조색이 이 값으로 자동으로 바뀐다(표시 전용 · 실행 권한 없음).
+    """
+    try:
+        from aki_agent.remote_blueprint import blueprint_from_agent
+
+        tokens = theme_tokens(_clean_text(bp.hud_theme))
+        rb = blueprint_from_agent(
+            agent_name=_clean_text(bp.agent_name),
+            accent=tokens.get("accent"),
+            accent2=tokens.get("accent2"),
+            blueprint_id=f"factory-{safe_slug(_clean_text(bp.agent_name))}",
+        )
+        return rb.manifest(source="agent-factory")
+    except Exception:  # noqa: BLE001 - 요약 실패가 패키지 생성을 막지 않는다
+        return {}
+
+
 def _build_manifest(
     bp: AgentBlueprint,
     slug: str,
@@ -1591,6 +1612,7 @@ def _build_manifest(
         "slug": slug,
         "blueprint": bp.summary_dict(),
         "hud_theme": theme_tokens(_clean_text(bp.hud_theme)),
+        "remote_blueprint": _remote_blueprint_summary(bp),
         "files": files,
         "file_count": len(files),
         "total_bytes": sum(int(f["size"]) for f in files),

@@ -1,24 +1,70 @@
+/* aki-agent v1.19.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+ *
+ * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
+ * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
+ * - 채팅 로그는 localStorage에 보관해 뒤로가기·새로고침 뒤에도 유지한다.
+ */
 const STORAGE_KEY = "aki_remote_token_v1";
+const CHAT_LOG_KEY = "aki_remote_chatlog_v1";
+const APPROVAL_LOG_KEY = "aki_remote_approval_log_v1";
+const MAX_CHAT_ENTRIES = 80;
+
 const $ = (id) => document.getElementById(id);
+
+const TABS = ["deck", "agent", "approvals", "settings"];
+
+const DEFAULT_BLUEPRINT = {
+  ok: true,
+  schema_version: 1,
+  blueprint_id: "aki-default",
+  app_name: "PC 리모컨",
+  agent: {
+    name: "아키",
+    avatar: "/aki-avatar.png",
+    accent: "#5CE1E6",
+    accent2: "#B692F6",
+    endpoint: "/api/chat",
+    greeting: "안녕! 폰에서 바로 말 걸거나 명령을 보내 줘. 피클을 거치지 않고 아키가 직접 응답할게.",
+  },
+  tabs: [
+    { id: "deck", icon: "🖥️", label: "PC 데크" },
+    { id: "agent", icon: "✨", label: "아키" },
+    { id: "approvals", icon: "🛡️", label: "승인" },
+    { id: "settings", icon: "⚙️", label: "설정" },
+  ],
+  features: { deck_power: true, live_capture: true, screen_look: true },
+  deck: { power_enabled: true, default_board: [] },
+  source: "default",
+};
 
 const state = {
   token: localStorage.getItem(STORAGE_KEY) || "",
-  activeTab: "home",
+  activeTab: "deck",
   status: null,
+  system: null,
+  blueprint: null,
+  features: { deck_power: true, live_capture: true, screen_look: true },
+  deck: null,
+  boardDraft: [],
   approvals: [],
   approvalResults: {},
   deciding: new Set(),
   sending: false,
+  chatAbort: null,
   lastApprovalId: "",
+  chatEntries: [],
   lastAudioObjectUrl: null,
   lastCaptureObjectUrl: null,
+  captureBusy: false,
+  captureTimer: null,
   deferredInstallPrompt: null,
   recognition: null,
   listening: false,
-  pollTimer: null,
+  confirmResolver: null,
+  toastTimer: null,
 };
 
-// Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩(⟳/⚙)과 겹치지 않도록 아래 여백을 늘린다.
+// Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩과 겹치지 않도록 아래 여백을 늘린다.
 if (/AkiRemoteAndroid/i.test(navigator.userAgent || "")) {
   document.documentElement.classList.add("apk");
 }
@@ -51,6 +97,22 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function hexToRgba(hex, alpha) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(String(hex || ""));
+  if (!m) return `rgba(92, 225, 230, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function showToast(text, ms = 2400) {
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = String(text ?? "");
+  el.classList.remove("hidden");
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => el.classList.add("hidden"), ms);
+}
+
 function setConnBadge(text, cls = "") {
   const el = $("connBadge");
   if (!el) return;
@@ -58,18 +120,71 @@ function setConnBadge(text, cls = "") {
   el.className = "conn-pill" + (cls ? ` ${cls}` : "");
 }
 
-function switchTab(tab) {
-  state.activeTab = tab === "approvals" ? "approvals" : "home";
-  const isHome = state.activeTab === "home";
-  $("homeView")?.classList.toggle("hidden", !isHome);
-  $("approvalsView")?.classList.toggle("hidden", isHome);
-  $("tabHomeBtn")?.classList.toggle("active", isHome);
-  $("tabApprovalsBtn")?.classList.toggle("active", !isHome);
-  if (!isHome && state.token) {
-    fetchApprovals();
+/* =========================================================================
+   탭 전환 (4탭 · 히스토리 연동으로 Android 뒤로가기 = 이전 탭)
+   ========================================================================= */
+function viewIdForTab(tab) {
+  if (tab === "agent") return "agentView";
+  if (tab === "approvals") return "approvalsView";
+  if (tab === "settings") return "settingsView";
+  return "deckView";
+}
+
+function buttonIdForTab(tab) {
+  if (tab === "agent") return "tabAgentBtn";
+  if (tab === "approvals") return "tabApprovalsBtn";
+  if (tab === "settings") return "tabSettingsBtn";
+  return "tabDeckBtn";
+}
+
+function switchTab(tab, { push = true, fromPop = false } = {}) {
+  const target = TABS.includes(tab) ? tab : "deck";
+  state.activeTab = target;
+  TABS.forEach((t) => {
+    $(viewIdForTab(t))?.classList.toggle("hidden", t !== target);
+    const btn = $(buttonIdForTab(t));
+    if (btn) {
+      const on = t === target;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", String(on));
+    }
+  });
+  if (push && !fromPop) {
+    try {
+      history.pushState({ tab: target }, "", `#${target}`);
+    } catch {
+      /* WebView에서 history API가 막혀도 탭 전환은 계속한다 */
+    }
+  }
+  if (target !== "agent") stopLiveCapture();
+  else syncLiveCapture();
+
+  if (state.token) {
+    if (target === "deck") fetchSystem();
+    if (target === "approvals") fetchApprovals();
+    if (target === "settings") fetchDeck();
+  }
+  if (target === "settings" && !state.token) {
+    $("authCard")?.classList.remove("hidden");
   }
 }
 
+function openConnectionSettings() {
+  switchTab("settings");
+  const card = $("authCard");
+  if (card) {
+    try {
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch {
+      card.scrollIntoView();
+    }
+  }
+  $("tokenInput")?.focus?.();
+}
+
+/* =========================================================================
+   API 공통
+   ========================================================================= */
 async function apiFetch(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (state.token && !opts.skipAuth) {
@@ -85,15 +200,8 @@ async function apiFetch(path, opts = {}) {
   }
   if (res.status === 401 && !opts.skipAuth) {
     setConnBadge("인증 실패", "err");
-    const card = $("authCard");
-    if (card) {
-      card.classList.remove("hidden");
-      try {
-        card.scrollIntoView({ behavior: "smooth", block: "start" });
-      } catch {
-        card.scrollIntoView();
-      }
-    }
+    $("authCard")?.classList.remove("hidden");
+    openConnectionSettings();
     const err = new Error(data?.error || "인증 토큰이 올바르지 않습니다 (401).");
     err.status = 401;
     throw err;
@@ -107,6 +215,97 @@ async function apiFetch(path, opts = {}) {
   return data;
 }
 
+/* =========================================================================
+   블루프린트(에이전트 이름·초상·강조색·탭 주입)
+   ========================================================================= */
+function sourceLabel(source) {
+  if (source === "agent-config") return "에이전트 설정";
+  if (source === "agent-factory") return "Agent Factory";
+  if (String(source || "").startsWith("file:")) return "블루프린트 파일";
+  if (source === "injected") return "주입됨";
+  return "기본";
+}
+
+function applyBlueprint(bp) {
+  if (!bp || typeof bp !== "object") bp = DEFAULT_BLUEPRINT;
+  state.blueprint = bp;
+  const appName = bp.app_name || "PC 리모컨";
+  const agent = bp.agent || {};
+  const agentName = agent.name || "아키";
+  const accent = /^#[0-9A-Fa-f]{6}$/.test(agent.accent || "") ? agent.accent : "#5CE1E6";
+  const accent2 = /^#[0-9A-Fa-f]{6}$/.test(agent.accent2 || "") ? agent.accent2 : "#B692F6";
+
+  document.documentElement.style.setProperty("--accent", accent);
+  document.documentElement.style.setProperty("--accent2", accent2);
+  document.documentElement.style.setProperty("--accent-soft", hexToRgba(accent, 0.16));
+  document.documentElement.style.setProperty("--accent-border", hexToRgba(accent, 0.42));
+  document.documentElement.style.setProperty("--accent-glow", hexToRgba(accent, 0.32));
+
+  if ($("appTitle")) $("appTitle").textContent = appName;
+  document.title = `${appName} · ${agentName}`;
+  if ($("agentName")) $("agentName").textContent = agentName;
+  if ($("tabAgentLabel")) $("tabAgentLabel").textContent = agentName;
+  if ($("commandTitle")) $("commandTitle").textContent = `🎙️ ${agentName}에게 직접 명령`;
+  if ($("agentAvatarImg") && agent.avatar) {
+    $("agentAvatarImg").src = agent.avatar;
+    $("agentAvatarImg").alt = `${agentName} 초상`;
+  }
+  if ($("chatInput")) $("chatInput").placeholder = `${agentName}에게 바로 말하거나 명령 입력...`;
+  if ($("blueprintSourceTag")) $("blueprintSourceTag").textContent = sourceLabel(bp.source);
+
+  state.features = { deck_power: true, live_capture: true, screen_look: true, ...(bp.features || {}) };
+  $("cardPower")?.classList.toggle("hidden", state.features.deck_power === false);
+  $("btnAskScreen")?.classList.toggle("hidden", state.features.screen_look === false);
+  $("captureLiveToggle")?.closest(".live-toggle")?.classList.toggle("hidden", state.features.live_capture === false);
+
+  applyBlueprintTabs(bp.tabs);
+  renderChatLog();
+}
+
+function applyBlueprintTabs(tabs) {
+  const bar = document.querySelector(".tabbar");
+  if (!bar || !Array.isArray(tabs) || !tabs.length) return;
+  const byId = {};
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    byId[b.dataset.tab] = b;
+  });
+  const enabled = [];
+  tabs.forEach((t) => {
+    const id = typeof t === "string" ? t : t && t.id;
+    if (!id || !TABS.includes(id) || enabled.includes(id)) return;
+    enabled.push(id);
+  });
+  if (!enabled.includes("deck")) enabled.unshift("deck");
+  TABS.forEach((id) => {
+    const btn = byId[id];
+    if (!btn) return;
+    btn.classList.toggle("hidden", !enabled.includes(id));
+  });
+  // 블루프린트가 정한 순서대로 버튼을 재배치한다.
+  enabled.forEach((id) => {
+    if (byId[id]) bar.appendChild(byId[id]);
+  });
+  if (!enabled.includes(state.activeTab)) switchTab("deck", { push: false });
+}
+
+async function loadBlueprint() {
+  if (!state.token) return;
+  try {
+    const bp = await apiFetch("/api/blueprint");
+    if (bp && bp.ok) applyBlueprint(bp);
+  } catch {
+    /* 블루프린트를 못 받아도 기본값으로 UI는 동작한다 */
+  }
+}
+
+function defaultBoardFromBlueprint() {
+  const d = state.blueprint?.deck;
+  return d && Array.isArray(d.default_board) ? d.default_board : [];
+}
+
+/* =========================================================================
+   PC 데크 — 시스템 요약 · 볼륨/미디어 · 전원 · 버튼판
+   ========================================================================= */
 function setGauge(valId, barId, pct, labelText) {
   const valEl = $(valId);
   const barEl = $(barId);
@@ -117,32 +316,8 @@ function setGauge(valId, barId, pct, labelText) {
   }
 }
 
-function renderStatus(data) {
-  state.status = data;
-  if (data.version && $("verBadge")) {
-    $("verBadge").textContent = `v${data.version}`;
-  }
-  setConnBadge("연결됨", "ok");
-
-  // 1) 아키 상태 배지(대기/작업/대화) + 홀로 링
-  const aki = data.aki_state || { base: "idle", label: "대기" };
-  const base = ["idle", "working", "talking"].includes(aki.base) ? aki.base : "idle";
-  const halo = $("avatarHalo");
-  if (halo) halo.className = `avatar-halo state-${base}`;
-  const badge = $("akiStateBadge");
-  if (badge) {
-    badge.className = `state-badge state-${base}`;
-    badge.textContent = `● ${aki.label || "대기"}`;
-  }
-
-  const pilot = data.pilot || {};
-  const sub = $("heroSubtitle");
-  if (sub) {
-    const pilotLbl = pilot.state_label || "대기";
-    sub.textContent = `${data.bind_host}:${data.bind_port} · 파일럿 ${pilotLbl}`;
-  }
-
-  // 2) CPU / RAM / VRAM / GPU 게이지
+function renderSystem(data) {
+  state.system = data;
   const st = data.stats || {};
   const cpuPct = st.cpu_percent;
   setGauge("valCpu", "barCpu", cpuPct, typeof cpuPct === "number" ? `${Math.round(cpuPct)}%` : "—");
@@ -166,16 +341,189 @@ function renderStatus(data) {
   const gpuPct = st.gpu_percent;
   setGauge("valGpu", "barGpu", gpuPct, typeof gpuPct === "number" ? `${Math.round(gpuPct)}%` : "—");
 
-  const gpuLine = $("gpuNameLine");
-  if (gpuLine) {
-    gpuLine.textContent = st.gpu_name
+  if ($("gpuNameLine")) {
+    $("gpuNameLine").textContent = st.gpu_name
       ? `GPU · ${st.gpu_name}`
       : st.gpu_error
       ? `GPU 미감지 (${st.gpu_error})`
       : "GPU 정보 없음";
   }
 
-  // 3) 모델 스위치 (7b ↔ 14b)
+  const disk = data.disk;
+  if (disk && typeof disk.percent === "number") {
+    const diskText = `${Number(disk.used_gb || 0).toFixed(0)}/${Number(disk.total_gb || 0).toFixed(0)}GB`;
+    setGauge("valDisk", "barDisk", disk.percent, diskText);
+    if ($("diskLine")) {
+      $("diskLine").textContent = `디스크 ${disk.drive || ""} · 여유 ${Number(disk.free_gb || 0).toFixed(0)}GB (${Math.round(disk.percent)}% 사용)`;
+    }
+  } else {
+    setGauge("valDisk", "barDisk", 0, "—");
+    if ($("diskLine")) $("diskLine").textContent = "디스크 정보 없음";
+  }
+}
+
+async function fetchSystem() {
+  if (!state.token) return;
+  try {
+    const data = await apiFetch("/api/system");
+    renderSystem(data);
+  } catch (err) {
+    if (err && err.status !== 401) {
+      if ($("pcHostMeta")) $("pcHostMeta").textContent = "연결 오류";
+      if ($("gpuNameLine")) $("gpuNameLine").textContent = `시스템 정보 오류: ${err.message}`;
+    }
+  }
+}
+
+async function deckAction(body, pendingMsg = "실행 중...") {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  const fb = $("deckFeedback");
+  if (fb) fb.textContent = pendingMsg;
+  try {
+    const res = await apiFetch("/api/deck/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const msg = res.message || "완료";
+    if (fb) fb.textContent = msg;
+    showToast(msg);
+  } catch (err) {
+    if (fb) fb.textContent = `오류: ${err.message}`;
+    showToast(`❌ ${err.message}`, 3200);
+  }
+}
+
+function renderBoard() {
+  const grid = $("boardGrid");
+  const empty = $("boardEmpty");
+  if (!grid) return;
+  const items = Array.isArray(state.deck?.board) ? state.deck.board : [];
+  grid.innerHTML = "";
+  empty?.classList.toggle("hidden", items.length > 0);
+  items.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "board-item";
+    btn.dataset.kind = item.kind || "url";
+    btn.title = item.kind === "app" ? `PC에서 ${item.target} 실행` : item.target;
+    const ico = document.createElement("span");
+    ico.className = "deck-ico";
+    ico.setAttribute("aria-hidden", "true");
+    ico.textContent = item.icon || "▶";
+    const lbl = document.createElement("span");
+    lbl.className = "deck-lbl";
+    lbl.textContent = item.label || item.target;
+    btn.appendChild(ico);
+    btn.appendChild(lbl);
+    btn.onclick = () => {
+      const body =
+        item.kind === "app"
+          ? { action: "open_app", alias: item.target }
+          : { action: "open_url", url: item.target };
+      deckAction(body, `${item.label} 여는 중...`);
+    };
+    grid.appendChild(btn);
+  });
+}
+
+async function fetchDeck() {
+  if (!state.token) return;
+  try {
+    const d = await apiFetch("/api/deck");
+    state.deck = d;
+    if (!Array.isArray(d.board) || !d.board.length) {
+      // 저장된 버튼판이 비어 있고 서버가 준 게 없으면 블루프린트 기본 버튼판을 보여 준다.
+      if (!Array.isArray(d.board)) d.board = defaultBoardFromBlueprint();
+    }
+    if (d.power_enabled === false) $("cardPower")?.classList.add("hidden");
+    renderBoard();
+    state.boardDraft = (d.board || []).map((x) => ({ ...x }));
+    renderBoardEditor();
+    renderAllowedApps();
+  } catch (err) {
+    if (err && err.status !== 401) {
+      if ($("deckFeedback")) $("deckFeedback").textContent = `버튼판 불러오기 실패: ${err.message}`;
+    }
+  }
+}
+
+/* ----- 확인 모달 (화면 잠금 · 절전 · 긴급 정지) ----- */
+function confirmAction({ title, body, okText = "확인", danger = false }) {
+  return new Promise((resolve) => {
+    const modal = $("confirmModal");
+    if (!modal) {
+      resolve(false);
+      return;
+    }
+    if ($("confirmTitle")) $("confirmTitle").textContent = title || "확인";
+    if ($("confirmBody")) $("confirmBody").textContent = body || "";
+    const okBtn = $("confirmOkBtn");
+    if (okBtn) {
+      okBtn.textContent = okText;
+      okBtn.classList.toggle("danger", Boolean(danger));
+      okBtn.classList.toggle("primary", !danger);
+    }
+    state.confirmResolver = resolve;
+    modal.classList.remove("hidden");
+    okBtn?.focus?.();
+  });
+}
+
+function closeConfirm(result) {
+  $("confirmModal")?.classList.add("hidden");
+  const resolve = state.confirmResolver;
+  state.confirmResolver = null;
+  if (typeof resolve === "function") resolve(Boolean(result));
+}
+
+async function requestPowerAction(action) {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  const isLock = action === "lock";
+  const ok = await confirmAction({
+    title: isLock ? "🔒 PC 화면을 잠글까요?" : "🌙 PC를 절전 모드로 보낼까요?",
+    body: isLock
+      ? "PC가 즉시 잠금 화면으로 전환돼요. 원격 연결은 그대로 유지됩니다."
+      : "PC가 절전에 들어가면 원격 연결이 끊기고, 켜져 있던 작업이 멈출 수 있어요.",
+    okText: isLock ? "화면 잠금" : "절전",
+    danger: !isLock,
+  });
+  if (!ok) return;
+  await deckAction({ action, confirm: true }, isLock ? "화면을 잠그는 중..." : "절전 모드로 전환 중...");
+}
+
+/* =========================================================================
+   상태(/api/status) — 에이전트 상태 · 모델 · 디코 · 승인 건수
+   ========================================================================= */
+function renderStatus(data) {
+  state.status = data;
+  if (data.version && $("verBadge")) $("verBadge").textContent = `v${data.version}`;
+  setConnBadge("연결됨", "ok");
+
+  const aki = data.aki_state || { base: "idle", label: "대기" };
+  const base = ["idle", "working", "talking"].includes(aki.base) ? aki.base : "idle";
+  const halo = $("avatarHalo");
+  if (halo) halo.className = `avatar-halo state-${base}`;
+  const badge = $("akiStateBadge");
+  if (badge) {
+    badge.className = `state-badge state-${base}`;
+    badge.textContent = `● ${aki.label || "대기"}`;
+  }
+
+  const pilot = data.pilot || {};
+  if ($("heroSubtitle")) {
+    $("heroSubtitle").textContent = `${data.bind_host}:${data.bind_port} · 파일럿 ${pilot.state_label || "대기"}`;
+  }
+  if ($("pcHostMeta")) {
+    $("pcHostMeta").textContent = `${data.bind_host}:${data.bind_port}`;
+  }
+
   const model = data.model || {};
   const tier = model.tier || "7b";
   const curModel = model.current || "qwen2.5:7b";
@@ -184,15 +532,14 @@ function renderStatus(data) {
   if ($("modelHint")) $("modelHint").textContent = curModel;
   if ($("modelMetaPill")) $("modelMetaPill").textContent = `🧠 ${curModel}`;
 
-  // 4) 디코 대리 모드 ON/OFF
-  const dp = data.discord_proxy || {};
-  renderDiscordState(dp);
-
-  // 5) 승인 대기 건수 동기화
+  renderDiscordState(data.discord_proxy || {});
   updateApprovalCounts(Number(data.approvals_count || 0));
 
   if ($("statusBox")) {
     $("statusBox").textContent = `Tailscale/로컬 안전 연결 중 (${data.bind_host}:${data.bind_port})`;
+  }
+  if (data.tailscale_guide && $("tailscaleGuide")) {
+    $("tailscaleGuide").textContent = data.tailscale_guide;
   }
 }
 
@@ -205,15 +552,9 @@ function renderDiscordState(dp) {
     btn.classList.toggle("off", !enabled);
     btn.setAttribute("aria-pressed", String(enabled));
   }
-  if ($("discordToggleText")) {
-    $("discordToggleText").textContent = `${enabled ? "ON" : "OFF"} · ${label}`;
-  }
-  if ($("discordHint")) {
-    $("discordHint").textContent = (dp && dp.hint) || "호출어 대화 전용 샌드박스";
-  }
-  if ($("discordMetaPill")) {
-    $("discordMetaPill").textContent = `🎧 디코 ${label}`;
-  }
+  if ($("discordToggleText")) $("discordToggleText").textContent = `${enabled ? "ON" : "OFF"} · ${label}`;
+  if ($("discordHint")) $("discordHint").textContent = (dp && dp.hint) || "호출어 대화 전용 샌드박스";
+  if ($("discordMetaPill")) $("discordMetaPill").textContent = `🎧 디코 ${label}`;
 }
 
 function updateApprovalCounts(count) {
@@ -222,16 +563,50 @@ function updateApprovalCounts(count) {
     badge.textContent = String(count);
     badge.classList.toggle("has-items", count > 0);
   }
-  const banner = $("approvalBannerBtn");
-  if (banner) banner.classList.toggle("urgent", count > 0);
-  if ($("approvalBannerTitle")) {
-    $("approvalBannerTitle").textContent = count > 0 ? `승인 대기 ${count}건 — 확인 필요` : "승인 대기 0건";
+  $("tabApprovalsBtn")?.classList.toggle("attention", count > 0);
+}
+
+async function fetchStatus() {
+  if (!state.token) {
+    setConnBadge("인증 필요", "");
+    return;
   }
-  if ($("approvalBannerSub")) {
-    $("approvalBannerSub").textContent =
-      count > 0
-        ? "원터치 허용/거부 가능 · 재앙급 명령은 3중 차단"
-        : "재앙급 명령 3중 차단 활성 · 탭해서 확인";
+  try {
+    const data = await apiFetch("/api/status");
+    renderStatus(data);
+  } catch (err) {
+    if (err && err.status !== 401) {
+      setConnBadge("연결 끊김", "err");
+      if ($("statusBox")) $("statusBox").textContent = `연결 오류: ${err.message}`;
+    }
+  }
+}
+
+/* =========================================================================
+   승인 — 대기 목록 · 실행 결과 로그 · 긴급 정지
+   ========================================================================= */
+function loadApprovalResults() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(APPROVAL_LOG_KEY) || "{}");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) state.approvalResults = raw;
+  } catch {
+    state.approvalResults = {};
+  }
+}
+
+function saveApprovalResults() {
+  try {
+    const entries = Object.values(state.approvalResults || {})
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+      .slice(0, 20);
+    const obj = {};
+    entries.forEach((e) => {
+      if (e && e.action_id) obj[e.action_id] = e;
+    });
+    state.approvalResults = obj;
+    localStorage.setItem(APPROVAL_LOG_KEY, JSON.stringify(obj));
+  } catch {
+    /* 저장 실패해도 화면 표시는 유지 */
   }
 }
 
@@ -241,8 +616,7 @@ function renderApprovalsList(items) {
   const host = $("approvalsList");
   if (!host) return;
   if (!state.approvals.length) {
-    host.innerHTML =
-      `<div class="empty-state"><span>✨</span><p>현재 승인 대기 중인 요청이 없습니다.</p></div>`;
+    host.innerHTML = `<div class="empty-state"><span>✨</span><p>현재 승인 대기 중인 요청이 없습니다.</p></div>`;
     return;
   }
   host.innerHTML = state.approvals
@@ -285,7 +659,7 @@ function renderApprovalResults() {
   if (!host) return;
   const cards = Object.values(state.approvalResults || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0));
   if (!cards.length) {
-    host.innerHTML = "";
+    host.innerHTML = `<div class="empty-hint">아직 실행 결과 로그가 없습니다.</div>`;
     return;
   }
   host.innerHTML = cards
@@ -293,6 +667,7 @@ function renderApprovalResults() {
       const cls = c.blocked ? "blocked" : c.ok ? "ok" : "warn";
       const icon = c.blocked ? "⛔" : c.ok ? "✅" : "⚠️";
       const out = c.output_excerpt ? String(c.output_excerpt) : "";
+      const when = c.ts ? formatKstTime(new Date(c.ts).toISOString()) : "";
       return (
         `<article class="approval-result-card ${cls}" data-action-id="${esc(c.action_id)}">` +
         `<div class="approval-top">` +
@@ -300,6 +675,7 @@ function renderApprovalResults() {
         `<span class="approval-id">${esc(c.action_id)}</span>` +
         `</div>` +
         `<div class="approval-summary">${esc(c.chat_message || "")}</div>` +
+        (when ? `<div class="meta">${esc(when)}</div>` : "") +
         (out
           ? `<details class="bubble-detail"><summary>출력 보기</summary><pre class="bubble-pre">${esc(out)}</pre>` +
             `<button class="copy-btn" type="button" data-copy="${esc(c.action_id)}">출력 복사</button></details>`
@@ -335,27 +711,12 @@ function copyText(text) {
   } catch {}
 }
 
-async function fetchStatus() {
-  if (!state.token) {
-    setConnBadge("인증 필요", "");
-    return;
-  }
-  try {
-    const data = await apiFetch("/api/status");
-    renderStatus(data);
-  } catch (err) {
-    if (err && err.status !== 401) {
-      setConnBadge("연결 끊김", "err");
-    }
-    if ($("statusBox")) $("statusBox").textContent = `연결 오류: ${err.message}`;
-  }
-}
-
 async function fetchApprovals() {
   if (!state.token) return;
   try {
     const data = await apiFetch("/api/approvals");
     renderApprovalsList(data.items || []);
+    if (data.list_error && $("approvalFeedback")) $("approvalFeedback").textContent = `승인 목록 오류: ${data.list_error}`;
   } catch (err) {
     if ($("approvalFeedback")) $("approvalFeedback").textContent = `승인 목록 조회 실패: ${err.message}`;
   }
@@ -378,10 +739,9 @@ function handleApprovalResult(actionId, decision, res) {
     output_excerpt: res.output_excerpt || res.result_text || "",
     ts: Date.now(),
   };
+  saveApprovalResults();
   renderApprovalResults();
-  if (res.audio_url) {
-    playAuthenticatedAudio(res.audio_url);
-  }
+  if (res.audio_url) playAuthenticatedAudio(res.audio_url);
 }
 
 async function decideApproval(actionId, decision, btnEl) {
@@ -416,86 +776,56 @@ async function decideApproval(actionId, decision, btnEl) {
         : `처리 실패: ${err.message}`;
     }
   }
-  if (outcome) {
-    handleApprovalResult(actionId, decision, outcome);
-  }
+  if (outcome) handleApprovalResult(actionId, decision, outcome);
   state.deciding.delete(actionId);
   await fetchApprovals();
   await fetchStatus();
 }
 
-async function switchModel(tier) {
-  if (!state.token) {
-    $("authCard")?.classList.remove("hidden");
-    return;
-  }
-  if ($("toggleFeedback")) $("toggleFeedback").textContent = `${tier} 전환 중...`;
-  try {
-    const res = await apiFetch("/api/model/switch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: tier }),
-    });
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = `${res.tier || tier} 적용됨`;
-    if ($("modelHint")) $("modelHint").textContent = res.message || res.model || tier;
-    await fetchStatus();
-  } catch (err) {
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = "전환 실패";
-    if ($("modelHint")) $("modelHint").textContent = err.message;
-  }
-}
-
-async function toggleDiscord() {
-  if (!state.token) {
-    $("authCard")?.classList.remove("hidden");
-    return;
-  }
-  const currentlyOn = Boolean(state.status?.discord_proxy?.enabled);
-  const next = !currentlyOn;
-  if ($("toggleFeedback")) $("toggleFeedback").textContent = `디코 ${next ? "켜는 중" : "끄는 중"}...`;
-  try {
-    const res = await apiFetch("/api/discord/toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: next }),
-    });
-    renderDiscordState(res.discord_proxy || { enabled: next });
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = next ? "디코 ON" : "디코 OFF";
-    await fetchStatus();
-  } catch (err) {
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = "토글 실패";
-    if ($("discordHint")) $("discordHint").textContent = err.message;
-  }
-}
-
 async function triggerEmergencyStop() {
   if (!state.token) {
-    $("authCard")?.classList.remove("hidden");
+    openConnectionSettings();
     return;
   }
-  if ($("toggleFeedback")) $("toggleFeedback").textContent = "긴급 정지 중...";
+  const ok = await confirmAction({
+    title: "🛑 긴급 정지를 실행할까요?",
+    body: "진행 중인 대화·도구 실행·파일럿·화면 제어·음성 재생을 즉시 멈춰요. 되돌릴 수 없으니 확인 후 눌러 주세요.",
+    okText: "🛑 긴급 정지",
+    danger: true,
+  });
+  if (!ok) return;
+  const fb = $("emergencyFeedback");
+  if (fb) fb.textContent = "긴급 정지 중...";
   try {
     const res = await apiFetch("/api/emergency-stop", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason: "mobile_remote_stop" }),
     });
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = "🛑 중단 완료";
-    appendBubble("aki", res.message || "긴급 정지를 실행했습니다.", "긴급 정지");
+    const msg = res.message || "긴급 정지를 실행했습니다.";
+    if (fb) fb.textContent = `🛑 ${msg}`;
+    showToast("🛑 긴급 정지 완료");
+    appendBubble("agent", msg, "긴급 정지");
     await fetchStatus();
   } catch (err) {
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = `오류: ${err.message}`;
+    if (fb) fb.textContent = `오류: ${err.message}`;
+    showToast(`❌ ${err.message}`, 3200);
   }
 }
 
-async function captureScreen() {
+/* =========================================================================
+   에이전트 — 상태 · 화면 캡처(실시간) · 채팅(취소/로그 유지)
+   ========================================================================= */
+async function captureScreen({ silent = false } = {}) {
   if (!state.token) {
-    $("authCard")?.classList.remove("hidden");
+    openConnectionSettings();
     return;
   }
+  if (state.captureBusy) return;
+  state.captureBusy = true;
   const btn = $("btnCapture");
-  if (btn) btn.disabled = true;
-  if ($("captureMeta")) $("captureMeta").textContent = "PC 화면을 캡처하는 중...";
+  if (btn && !silent) btn.disabled = true;
+  if (!silent && $("captureMeta")) $("captureMeta").textContent = "PC 화면을 캡처하는 중...";
   try {
     const res = await apiFetch("/api/capture", {
       method: "POST",
@@ -524,10 +854,40 @@ async function captureScreen() {
       $("captureMeta").textContent = `${dim} · ${res.source || "screen"} · ${formatKstTime(res.captured_at) || res.captured_at || ""}`;
     }
   } catch (err) {
-    if ($("captureMeta")) $("captureMeta").textContent = `캡처 실패: ${err.message}`;
+    if (!silent && $("captureMeta")) $("captureMeta").textContent = `캡처 실패: ${err.message}`;
+    if (silent && (err?.status === 401 || err?.status === 503)) stopLiveCapture(true);
   } finally {
+    state.captureBusy = false;
     if (btn) btn.disabled = false;
   }
+}
+
+function stopLiveCapture(forceOff = false) {
+  if (state.captureTimer) {
+    clearInterval(state.captureTimer);
+    state.captureTimer = null;
+  }
+  if (forceOff) {
+    const toggle = $("captureLiveToggle");
+    if (toggle) toggle.checked = false;
+  }
+}
+
+function syncLiveCapture() {
+  const toggle = $("captureLiveToggle");
+  const want = Boolean(toggle && toggle.checked && state.features.live_capture !== false);
+  if (!want || state.activeTab !== "agent" || !state.token || document.hidden) {
+    if (state.captureTimer) {
+      clearInterval(state.captureTimer);
+      state.captureTimer = null;
+    }
+    return;
+  }
+  if (state.captureTimer) return;
+  captureScreen({ silent: true });
+  state.captureTimer = setInterval(() => {
+    if (state.activeTab === "agent" && !document.hidden) captureScreen({ silent: true });
+  }, 3000);
 }
 
 function openLightbox(src) {
@@ -542,26 +902,48 @@ function closeLightbox() {
   $("lightbox")?.classList.add("hidden");
 }
 
-function appendBubble(role, text, meta = "", detail = "") {
-  const box = $("chatLog");
-  if (!box) return;
+/* ----- 채팅 로그(로컬 보관 · 뒤로가기/새로고침 유지) ----- */
+function loadChatLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CHAT_LOG_KEY) || "[]");
+    if (Array.isArray(raw)) {
+      state.chatEntries = raw.filter((e) => e && (e.role === "user" || e.role === "agent")).slice(-MAX_CHAT_ENTRIES);
+    }
+  } catch {
+    state.chatEntries = [];
+  }
+}
+
+function saveChatLog() {
+  try {
+    state.chatEntries = state.chatEntries.slice(-MAX_CHAT_ENTRIES);
+    localStorage.setItem(CHAT_LOG_KEY, JSON.stringify(state.chatEntries));
+  } catch {
+    /* 저장 공간이 꽉 차도 표시는 유지 */
+  }
+}
+
+function buildBubbleEl(entry) {
   const div = document.createElement("div");
-  div.className = `bubble ${role}`;
-  div.innerHTML = `<div class="bubble-text">${esc(text).replace(/\n/g, "<br>")}</div>`;
-  if (detail) {
+  div.className = `bubble ${entry.role === "user" ? "user" : "aki"}`;
+  const text = document.createElement("div");
+  text.className = "bubble-text";
+  text.textContent = String(entry.text || "");
+  div.appendChild(text);
+  if (entry.detail) {
     const details = document.createElement("details");
     details.className = "bubble-detail";
     const summary = document.createElement("summary");
     summary.textContent = "출력 보기 (접기/펼치기)";
     const pre = document.createElement("pre");
     pre.className = "bubble-pre";
-    pre.textContent = String(detail);
+    pre.textContent = String(entry.detail);
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "copy-btn";
     copyBtn.textContent = "출력 복사";
     copyBtn.onclick = () => {
-      copyText(detail);
+      copyText(entry.detail);
       copyBtn.textContent = "복사됨";
       setTimeout(() => (copyBtn.textContent = "출력 복사"), 1500);
     };
@@ -570,13 +952,38 @@ function appendBubble(role, text, meta = "", detail = "") {
     details.appendChild(copyBtn);
     div.appendChild(details);
   }
-  if (meta) {
+  if (entry.meta) {
     const m = document.createElement("div");
     m.className = "meta";
-    m.textContent = meta;
+    m.textContent = String(entry.meta);
     div.appendChild(m);
   }
-  box.appendChild(div);
+  return div;
+}
+
+function renderChatLog() {
+  const box = $("chatLog");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!state.chatEntries.length) {
+    const greeting = state.blueprint?.agent?.greeting || DEFAULT_BLUEPRINT.agent.greeting;
+    const agentName = state.blueprint?.agent?.name || "아키";
+    box.appendChild(buildBubbleEl({ role: "agent", text: greeting, meta: `${agentName} 직결 · /api/chat` }));
+  } else {
+    state.chatEntries.forEach((entry) => box.appendChild(buildBubbleEl(entry)));
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendBubble(role, text, meta = "", detail = "", { persist = true } = {}) {
+  const entry = { role: role === "user" ? "user" : "agent", text: String(text ?? ""), meta: String(meta || ""), detail: String(detail || ""), ts: Date.now() };
+  if (persist) {
+    state.chatEntries.push(entry);
+    saveChatLog();
+  }
+  const box = $("chatLog");
+  if (!box) return;
+  box.appendChild(buildBubbleEl(entry));
   box.scrollTop = box.scrollHeight;
 }
 
@@ -599,51 +1006,83 @@ async function playAuthenticatedAudio(audioUrl) {
   } catch {}
 }
 
-async function sendChat() {
+function setSendingUI(sending) {
+  state.sending = sending;
+  $("sendChatBtn")?.classList.toggle("hidden", sending);
+  $("cancelChatBtn")?.classList.toggle("hidden", !sending);
+  if ($("sendChatBtn")) $("sendChatBtn").disabled = sending;
+}
+
+async function sendChat(presetText) {
   if (state.sending) return;
   const input = $("chatInput");
-  const msg = (input?.value || "").trim();
+  const hasPreset = typeof presetText === "string";
+  const msg = (hasPreset ? presetText : input?.value || "").trim();
   if (!msg) return;
   if (!state.token) {
-    $("authCard")?.classList.remove("hidden");
-    if ($("chatStatus")) $("chatStatus").textContent = "먼저 상단에서 토큰 또는 PIN으로 연결하세요.";
+    openConnectionSettings();
+    if ($("chatStatus")) $("chatStatus").textContent = "먼저 ⚙️ 설정에서 토큰 또는 PIN으로 연결하세요.";
     return;
   }
-  state.sending = true;
-  input.value = "";
+  setSendingUI(true);
+  if (!hasPreset && input) input.value = "";
   appendBubble("user", msg);
-  if ($("sendChatBtn")) $("sendChatBtn").disabled = true;
-  if ($("chatStatus")) $("chatStatus").textContent = "아키에게 직접 전송 중...";
+  if ($("chatStatus")) $("chatStatus").textContent = "전송 중... ⏹ 취소 버튼으로 멈출 수 있어요.";
+
+  const controller = new AbortController();
+  state.chatAbort = controller;
   try {
-    const res = await apiFetch("/api/chat", {
+    const endpoint = state.blueprint?.agent?.endpoint || "/api/chat";
+    const res = await apiFetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: msg, speak: Boolean($("speakToggle")?.checked) }),
+      signal: controller.signal,
     });
     const meta = [res.provider, res.model, res.voice_status].filter(Boolean).join(" · ");
-    appendBubble("aki", res.reply || "(응답 없음)", meta);
+    appendBubble("agent", res.reply || "(응답 없음)", meta, res.tool_loop_error || "");
     if (res.approval_required) {
       state.lastApprovalId = res.approval_id || "";
       if ($("chatStatus")) {
-        $("chatStatus").textContent = `승인이 필요해요 — 🛡️ 승인 대기 탭에서 허용해 주세요${res.approval_id ? ` (승인 번호: ${res.approval_id})` : ""}`;
+        $("chatStatus").textContent = `승인이 필요해요 — 🛡️ 승인 탭에서 허용해 주세요${res.approval_id ? ` (승인 번호: ${res.approval_id})` : ""}`;
       }
-      $("approvalBannerBtn")?.classList.add("attention");
       $("tabApprovalsBtn")?.classList.add("attention");
       fetchApprovals();
       fetchStatus();
     } else {
-      $("approvalBannerBtn")?.classList.remove("attention");
       $("tabApprovalsBtn")?.classList.remove("attention");
       if ($("chatStatus")) $("chatStatus").textContent = res.audio_url ? "음성 응답 수신 완료" : "응답 완료";
     }
-    if (res.audio_url) {
-      await playAuthenticatedAudio(res.audio_url);
-    }
+    if (res.audio_url) await playAuthenticatedAudio(res.audio_url);
   } catch (err) {
-    if ($("chatStatus")) $("chatStatus").textContent = `전송 오류: ${err.message}`;
+    if (controller.signal.aborted || err?.name === "AbortError") {
+      appendBubble("agent", "⏹ 요청을 취소했어요.", "취소됨");
+      if ($("chatStatus")) $("chatStatus").textContent = "요청을 취소했어요.";
+    } else {
+      if ($("chatStatus")) $("chatStatus").textContent = `전송 오류: ${err.message}`;
+      appendBubble("agent", `전송 오류: ${err.message}`, "오류", "", { persist: false });
+    }
   } finally {
-    state.sending = false;
-    if ($("sendChatBtn")) $("sendChatBtn").disabled = false;
+    state.chatAbort = null;
+    setSendingUI(false);
+  }
+}
+
+async function cancelChat() {
+  if (!state.sending) return;
+  if ($("chatStatus")) $("chatStatus").textContent = "취소 신호를 보내는 중...";
+  try {
+    state.chatAbort?.abort();
+  } catch {}
+  if (!state.token) return;
+  try {
+    await apiFetch("/api/chat/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "mobile_cancel_button" }),
+    });
+  } catch {
+    /* 클라이언트 중단(AbortController)만으로도 화면은 멈춘다 */
   }
 }
 
@@ -686,6 +1125,211 @@ function toggleVoiceMic() {
   rec.start();
 }
 
+/* =========================================================================
+   설정 — 모델 전환 · 디코 토글 · 버튼판 편집
+   ========================================================================= */
+async function switchModel(tier) {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  if ($("toggleFeedback")) $("toggleFeedback").textContent = `${tier} 전환 중...`;
+  try {
+    const res = await apiFetch("/api/model/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: tier }),
+    });
+    if ($("toggleFeedback")) $("toggleFeedback").textContent = `${res.tier || tier} 적용됨`;
+    if ($("modelHint")) $("modelHint").textContent = res.message || res.model || tier;
+    showToast(`${res.tier || tier} 모델로 전환됨`);
+    await fetchStatus();
+  } catch (err) {
+    if ($("toggleFeedback")) $("toggleFeedback").textContent = "전환 실패";
+    if ($("modelHint")) $("modelHint").textContent = err.message;
+    showToast(`❌ ${err.message}`, 3200);
+  }
+}
+
+async function toggleDiscord() {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  const currentlyOn = Boolean(state.status?.discord_proxy?.enabled);
+  const next = !currentlyOn;
+  if ($("toggleFeedback")) $("toggleFeedback").textContent = `디코 ${next ? "켜는 중" : "끄는 중"}...`;
+  try {
+    const res = await apiFetch("/api/discord/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    });
+    renderDiscordState(res.discord_proxy || { enabled: next });
+    if ($("toggleFeedback")) $("toggleFeedback").textContent = next ? "디코 ON" : "디코 OFF";
+    await fetchStatus();
+  } catch (err) {
+    if ($("toggleFeedback")) $("toggleFeedback").textContent = "토글 실패";
+    if ($("discordHint")) $("discordHint").textContent = err.message;
+    showToast(`❌ ${err.message}`, 3200);
+  }
+}
+
+function renderAllowedApps() {
+  const el = $("boardAllowedApps");
+  if (!el) return;
+  const apps = Array.isArray(state.deck?.allowed_apps) ? state.deck.allowed_apps : [];
+  el.textContent = apps.length
+    ? `허용 앱 별칭: ${apps.join(", ")}`
+    : "허용 앱 별칭 없음 — 앱 버튼은 PC 설정 remote_jobs.allowed_apps에 등록한 별칭만 실행돼요.";
+}
+
+function renderBoardEditor() {
+  const host = $("boardEditorList");
+  if (!host) return;
+  if (!state.boardDraft.length) {
+    host.innerHTML = `<div class="empty-hint">버튼이 없습니다. 아래에서 추가하거나 💾 저장을 누르면 빈 버튼판이 저장됩니다.</div>`;
+    return;
+  }
+  host.innerHTML = "";
+  state.boardDraft.forEach((item, idx) => {
+    const row = document.createElement("div");
+    row.className = "board-editor-row";
+
+    const iconSpan = document.createElement("span");
+    iconSpan.className = "board-editor-ico";
+    iconSpan.textContent = item.icon || "▶";
+
+    const info = document.createElement("div");
+    info.className = "board-editor-info";
+    const label = document.createElement("div");
+    label.className = "board-editor-label";
+    label.textContent = item.label || "(이름 없음)";
+    const target = document.createElement("div");
+    target.className = "board-editor-target";
+    target.textContent = `${item.kind === "app" ? "앱" : "URL"} · ${item.target}`;
+    info.appendChild(label);
+    info.appendChild(target);
+
+    const controls = document.createElement("div");
+    controls.className = "board-editor-ctrls";
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "icon-btn";
+    up.textContent = "↑";
+    up.setAttribute("aria-label", "위로");
+    up.disabled = idx === 0;
+    up.onclick = () => {
+      if (idx <= 0) return;
+      const tmp = state.boardDraft[idx - 1];
+      state.boardDraft[idx - 1] = state.boardDraft[idx];
+      state.boardDraft[idx] = tmp;
+      renderBoardEditor();
+    };
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "icon-btn";
+    down.textContent = "↓";
+    down.setAttribute("aria-label", "아래로");
+    down.disabled = idx === state.boardDraft.length - 1;
+    down.onclick = () => {
+      if (idx >= state.boardDraft.length - 1) return;
+      const tmp = state.boardDraft[idx + 1];
+      state.boardDraft[idx + 1] = state.boardDraft[idx];
+      state.boardDraft[idx] = tmp;
+      renderBoardEditor();
+    };
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn danger";
+    del.textContent = "✕";
+    del.setAttribute("aria-label", "삭제");
+    del.onclick = () => {
+      state.boardDraft.splice(idx, 1);
+      renderBoardEditor();
+    };
+    controls.appendChild(up);
+    controls.appendChild(down);
+    controls.appendChild(del);
+
+    row.appendChild(iconSpan);
+    row.appendChild(info);
+    row.appendChild(controls);
+    host.appendChild(row);
+  });
+}
+
+function addBoardItem() {
+  const label = ($("boardLabelInput")?.value || "").trim();
+  const icon = ($("boardIconInput")?.value || "").trim();
+  const kind = $("boardKindSelect")?.value === "app" ? "app" : "url";
+  const target = ($("boardTargetInput")?.value || "").trim();
+  if (!label) {
+    showToast("버튼 이름을 입력해 주세요.");
+    $("boardLabelInput")?.focus?.();
+    return;
+  }
+  if (!target) {
+    showToast(kind === "app" ? "허용 앱 별칭을 입력해 주세요." : "https:// 주소를 입력해 주세요.");
+    $("boardTargetInput")?.focus?.();
+    return;
+  }
+  if (kind === "url" && !/^https?:\/\//i.test(target)) {
+    showToast("URL은 http:// 또는 https://로 시작해야 해요.");
+    $("boardTargetInput")?.focus?.();
+    return;
+  }
+  if (state.boardDraft.length >= 16) {
+    showToast("버튼판은 최대 16개까지 넣을 수 있어요.");
+    return;
+  }
+  state.boardDraft.push({
+    id: `item-${Date.now().toString(36)}`,
+    label: label.slice(0, 24),
+    icon: (icon || "▶").slice(0, 8),
+    kind,
+    target: target.slice(0, 2048),
+  });
+  if ($("boardLabelInput")) $("boardLabelInput").value = "";
+  if ($("boardIconInput")) $("boardIconInput").value = "";
+  if ($("boardTargetInput")) $("boardTargetInput").value = "";
+  if ($("boardHint")) $("boardHint").textContent = "수정됨 · 저장 필요";
+  renderBoardEditor();
+}
+
+async function saveBoard() {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  if ($("boardHint")) $("boardHint").textContent = "저장 중...";
+  try {
+    const res = await apiFetch("/api/board", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: state.boardDraft }),
+    });
+    if (state.deck) state.deck.board = res.board || [];
+    state.boardDraft = (res.board || []).map((x) => ({ ...x }));
+    renderBoard();
+    renderBoardEditor();
+    if ($("boardHint")) $("boardHint").textContent = `${res.count ?? state.boardDraft.length}개 저장됨`;
+    showToast("💾 버튼판을 저장했어요.");
+  } catch (err) {
+    if ($("boardHint")) $("boardHint").textContent = `저장 실패: ${err.message}`;
+    showToast(`❌ ${err.message}`, 3200);
+  }
+}
+
+function reloadBoardDraft() {
+  state.boardDraft = (state.deck?.board || []).map((x) => ({ ...x }));
+  if ($("boardHint")) $("boardHint").textContent = "되돌림";
+  renderBoardEditor();
+}
+
+/* =========================================================================
+   인증 · 페어링 · 전체 갱신
+   ========================================================================= */
 async function pairWithPin() {
   const pin = ($("pinInput")?.value || "").trim();
   if (!pin) return;
@@ -702,8 +1346,8 @@ async function pairWithPin() {
       localStorage.setItem(STORAGE_KEY, state.token);
       if ($("tokenInput")) $("tokenInput").value = state.token;
       if ($("pinInput")) $("pinInput").value = "";
-      $("authCard")?.classList.add("hidden");
       await refreshAll();
+      switchTab("deck");
     }
   } catch (err) {
     setConnBadge("PIN 오류", "err");
@@ -712,52 +1356,98 @@ async function pairWithPin() {
 }
 
 async function refreshAll() {
+  if (!state.token) {
+    setConnBadge("인증 필요", "");
+    return;
+  }
   await fetchStatus();
+  await loadBlueprint();
+  await fetchDeck();
+  await fetchSystem();
   await fetchApprovals();
 }
 
+/* =========================================================================
+   이벤트 바인딩 · 초기화
+   ========================================================================= */
 function bindEvents() {
   if ($("tokenInput")) $("tokenInput").value = state.token;
-  if (state.token) {
-    $("authCard")?.classList.add("hidden");
-  }
 
-  $("pairToggleBtn").onclick = () => $("authCard")?.classList.toggle("hidden");
-  $("tabHomeBtn").onclick = () => switchTab("home");
+  $("pairToggleBtn").onclick = openConnectionSettings;
+  $("tabDeckBtn").onclick = () => switchTab("deck");
+  $("tabAgentBtn").onclick = () => switchTab("agent");
   $("tabApprovalsBtn").onclick = () => switchTab("approvals");
-  $("approvalBannerBtn").onclick = () => switchTab("approvals");
+  $("tabSettingsBtn").onclick = () => switchTab("settings");
 
   $("saveTokenBtn").onclick = async () => {
     state.token = ($("tokenInput")?.value || "").trim();
     localStorage.setItem(STORAGE_KEY, state.token);
-    if (state.token) $("authCard")?.classList.add("hidden");
     await refreshAll();
+    if (state.token) switchTab("deck");
   };
   $("pairPinBtn").onclick = pairWithPin;
   $("refreshBtn").onclick = refreshAll;
   $("reloadApprovalsBtn").onclick = fetchApprovals;
 
-  $("btnModel7b").onclick = () => switchModel("7b");
-  $("btnModel14b").onclick = () => switchModel("14b");
-  $("btnDiscordToggle").onclick = toggleDiscord;
-  $("btnEmergencyStop").onclick = triggerEmergencyStop;
-  $("btnCapture").onclick = captureScreen;
+  // PC 데크 — 볼륨/미디어
+  $("btnVolDown").onclick = () => deckAction({ action: "volume_down", steps: 2 }, "볼륨 내리는 중...");
+  $("btnVolUp").onclick = () => deckAction({ action: "volume_up", steps: 2 }, "볼륨 올리는 중...");
+  $("btnMute").onclick = () => deckAction({ action: "mute" }, "음소거 전환 중...");
+  $("btnMediaPrev").onclick = () => deckAction({ action: "media_prev" }, "이전 트랙...");
+  $("btnMediaPlayPause").onclick = () => deckAction({ action: "media_play_pause" }, "재생/일시정지...");
+  $("btnMediaNext").onclick = () => deckAction({ action: "media_next" }, "다음 트랙...");
+  $("btnMediaStop").onclick = () => deckAction({ action: "media_stop" }, "재생 정지...");
+  // PC 데크 — 전원(확인창)
+  $("btnLockPc").onclick = () => requestPowerAction("lock");
+  $("btnSleepPc").onclick = () => requestPowerAction("sleep");
+
+  // 에이전트 탭
+  $("btnCapture").onclick = () => captureScreen();
+  $("btnAskScreen").onclick = () => sendChat("지금 내 PC 화면에 뭐가 보이는지 봐줘.");
+  $("captureLiveToggle").onchange = () => syncLiveCapture();
   $("captureImg")?.addEventListener("click", () => openLightbox(state.lastCaptureObjectUrl || $("captureImg")?.src));
   $("lightbox")?.addEventListener("click", closeLightbox);
   $("lightboxClose")?.addEventListener("click", (e) => {
     e.stopPropagation();
     closeLightbox();
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeLightbox();
-  });
-
   $("voiceMicBtn").onclick = toggleVoiceMic;
-  $("sendChatBtn").onclick = sendChat;
+  $("sendChatBtn").onclick = () => sendChat();
+  $("cancelChatBtn").onclick = cancelChat;
   $("chatInput")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendChat();
+    }
+  });
+
+  // 승인 탭
+  $("btnEmergencyStop").onclick = triggerEmergencyStop;
+
+  // 설정 탭
+  $("btnModel7b").onclick = () => switchModel("7b");
+  $("btnModel14b").onclick = () => switchModel("14b");
+  $("btnDiscordToggle").onclick = toggleDiscord;
+  $("boardAddBtn").onclick = addBoardItem;
+  $("boardSaveBtn").onclick = saveBoard;
+  $("boardReloadBtn").onclick = reloadBoardDraft;
+  $("boardKindSelect")?.addEventListener("change", () => {
+    const kind = $("boardKindSelect")?.value;
+    if ($("boardTargetInput")) {
+      $("boardTargetInput").placeholder = kind === "app" ? "허용 앱 별칭 (예: notepad)" : "https://...";
+    }
+  });
+
+  // 확인 모달
+  $("confirmOkBtn").onclick = () => closeConfirm(true);
+  $("confirmCancelBtn").onclick = () => closeConfirm(false);
+  $("confirmModal")?.addEventListener("click", (e) => {
+    if (e.target === $("confirmModal")) closeConfirm(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeLightbox();
+      if (!$("confirmModal")?.classList.contains("hidden")) closeConfirm(false);
     }
   });
 
@@ -770,6 +1460,12 @@ function bindEvents() {
     state.deferredInstallPrompt = null;
     $("installPwaBtn")?.classList.add("hidden");
   };
+
+  window.addEventListener("popstate", (e) => {
+    const tab = (e.state && e.state.tab) || "deck";
+    switchTab(tab, { push: false, fromPop: true });
+  });
+  document.addEventListener("visibilitychange", () => syncLiveCapture());
 }
 
 window.addEventListener("beforeinstallprompt", (e) => {
@@ -782,18 +1478,32 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
-// URL 해시(#approvals)로 바로 승인 뷰 진입 지원
-if (window.location.hash === "#approvals") {
-  switchTab("approvals");
-}
-
+loadApprovalResults();
+loadChatLog();
 bindEvents();
+applyBlueprint(DEFAULT_BLUEPRINT);
+renderApprovalResults();
+
+const initialHash = (window.location.hash || "").replace("#", "");
+const initialTab = TABS.includes(initialHash) ? initialHash : "deck";
+try {
+  history.replaceState({ tab: initialTab }, "", `#${initialTab}`);
+} catch {}
+switchTab(initialTab, { push: false, fromPop: true });
+
 if (state.token) {
   refreshAll();
 }
-state.pollTimer = setInterval(() => {
-  if (state.token && !document.hidden) {
-    fetchStatus();
-    if (state.activeTab === "approvals") fetchApprovals();
-  }
+
+// 5초마다: 현재 탭에 맞는 가벼운 조회(PC 데크 시스템 요약 · 승인 목록)
+setInterval(() => {
+  if (!state.token || document.hidden) return;
+  if (state.activeTab === "deck") fetchSystem();
+  if (state.activeTab === "approvals") fetchApprovals();
 }, 5000);
+
+// 15초마다: 에이전트 상태·모델·승인 건수
+setInterval(() => {
+  if (!state.token || document.hidden) return;
+  fetchStatus();
+}, 15000);

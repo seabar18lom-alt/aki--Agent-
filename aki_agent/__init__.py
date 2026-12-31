@@ -1,4 +1,21 @@
-r"""aki-agent v1.18.1 — 🎨 아키 UI 6건 통합 수정(오브 단일 상태 표시·테두리 파동·슬림 진행 아크/캡슐·대화상자 최상단 비모달·HUD 숨김).
+r"""aki-agent v1.19.0 — 📱 「PC 리모컨」 4탭 개편(PC 데크 · 에이전트 전용 탭 · 승인 · 설정) + Agent Factory 블루프린트 주입.
+
+v1.19.0 (2026-12-31, 하연님 승인 "2 그래" — PC 리모컨 4탭 개편):
+1) 앱 정체성 전환: "아키 리모컨" → 범용 「PC 리모컨」. 아키는 전용 탭 1개로 분리하고
+   PC 조작(볼륨·음소거·미디어·화면 잠금·절전·앱/URL 버튼판·시스템 요약)은 에이전트와 독립인 PC 데크로 분리.
+2) 4탭 구조 (`web/` 전면 개편): ① 🖥️ PC 데크(기본 홈) ② ✨ {agent_name}(대화·음성·실시간 화면 캡처·명령)
+   ③ 🛡️ 승인(대기·실행 결과 로그·긴급 정지 확인창) ④ ⚙️ 설정(모델 7b/14b·Tailscale/토큰·버튼판 편집).
+3) 백엔드 신규 모듈: `aki_agent/pc_deck.py`(볼륨·미디어 가상 키, 잠금·절전 confirm=true 2차 확인,
+   허용 앱 별칭·http/https URL만 열기, 버튼판 원자 저장) · `aki_agent/remote_blueprint.py`(블루프린트 JSON 로더·검증).
+   신규 API: `GET /api/blueprint` · `GET /api/system` · `GET /api/deck` · `POST /api/deck/action` · `POST /api/board`.
+4) Agent Factory 블루프린트 주입: 리모컨 UI의 에이전트 이름·초상·강조색·엔드포인트·탭 구성을 블루프린트
+   매니페스트 하나로 주입(파일 `config/remote_blueprint.json` · `remote_api.blueprint_path` · `config/agent.json`
+   이름/HUD 테마 파생 · Factory manifest `remote_blueprint` 요약).
+5) UX: `sw.js` network-first(구버전 캐시 고착 방지), 터치 타깃 44px+, 채팅 취소 UI + AbortController,
+   뒤로가기(히스토리) 시 이전 탭 복귀·채팅 로그 localStorage 유지, 승인 결과 로그 영속화, 나전칠기 다크 톤 유지.
+6) 버전 1.19.0 · `CHANGELOG_v1.19.0.md` · `tests/test_v1190_pc_remote.py`.
+
+v1.18.1 — 🎨 아키 UI 6건 통합 수정(오브 단일 상태 표시·테두리 파동·슬림 진행 아크/캡슐·대화상자 최상단 비모달·HUD 숨김).
 
 v1.18.1 (2026-12-31, 하연님 실기기 피드백 "말걸면 오른쪽밑에 자꾸 네모칸 나오고 … 가운데 위에 떠있는 원 저거면
 충분하다 말할때나 일할때는 저 원 테두리가 파동치는거면 충분해 … 다운로드든 뭐든 게이지 바도 쓸데없이 커 …
@@ -466,4 +483,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.18.1"
+__version__ = "1.19.0"

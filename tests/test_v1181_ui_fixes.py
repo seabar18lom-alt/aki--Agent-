@@ -1,6 +1,6 @@
-"""aki-agent v1.18.1 테스트 — 아키 UI 6건 통합 수정.
+"""aki-agent v1.19.0 테스트 — 아키 UI 6건 통합 수정.
 
-1. 버전/문서/예시 설정/README/PWA/체인지로그 계약(1.18.1)
+1. 버전/문서/예시 설정/README/PWA/체인지로그 계약(1.19.0)
 2. 우하단 호출 팝업·진행 카드 제거 + 오브 단일 상태 표시(트레이 소스 계약)
 3. 오브 테두리 파동(listening/thinking/speaking/working/idle) 렌더 차이 · 진행 아크/초소형 캡슐/높이/자동 숨김
 4. compact_progress_label 순수 함수 · 진행 카드·HUD 게이지 슬림 상수
@@ -48,10 +48,10 @@ class TestV1181Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.18.1")
+        self.assertEqual(aki_agent.__version__, "1.19.0")
         example = _example()
-        self.assertEqual(example["version"], "1.18.1")
-        self.assertIn("v1.18.1", example["hud"]["note"])
+        self.assertEqual(example["version"], "1.19.0")
+        self.assertIn("v1.19.0", example["hud"]["note"])
 
         changelog = PKG_ROOT / "CHANGELOG_v1.18.1.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -77,20 +77,20 @@ class TestV1181Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.18.1", readme)
-        self.assertIn("v1.18.1 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.18.1.md", readme)
+        self.assertIn("# aki-agent v1.19.0", readme)
+        self.assertIn("v1.19.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.19.0.md", readme)
         for token in ("우하단 호출 팝업", "테두리", "초소형 다크 캡슐", "configure_app_dialog", "hide_to_tray", "확장 지점"):
             self.assertIn(token, readme, token)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.18.1", index)
-        self.assertIn(">v1.18.1<", index)
+        self.assertIn("aki-agent v1.19.0", index)
+        self.assertIn(">v1.19.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.18.1", manifest["description"])
+            self.assertIn("v1.19.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("aki-remote-najeon-v1181", sw)
+        self.assertIn("pc-remote-v1190", sw)
 
     def test_voice_only_and_no_heavy_deps_preserved(self) -> None:
         def _strip_doc(src: str) -> str:
@@ -430,7 +430,7 @@ class TestV1181DialogAndHudQt(unittest.TestCase):
             win.show()
             self.app.processEvents()
             self.assertTrue(win.isVisible())
-            # v1.18.1: 나전 게이지 슬림화(34→26px)
+            # v1.19.0: 나전 게이지 슬림화(34→26px)
             self.assertEqual(win.gauges["CPU"].height(), 26)
             # 최소화 버튼 → OS 최소화 대신 hide()
             win.min_button.click()

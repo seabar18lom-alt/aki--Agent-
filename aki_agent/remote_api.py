@@ -52,6 +52,8 @@ from aki_agent.cancel import (
     cancel_all_active,
 )
 from aki_agent.job_watcher import ALLOWED_ACTIONS, JobWatcher
+from aki_agent.pc_deck import DeckActionError, DeckController
+from aki_agent.remote_blueprint import RemoteBlueprint, load_remote_blueprint
 
 logger = logging.getLogger("aki_agent.remote_api")
 
@@ -532,6 +534,8 @@ class RemoteAPIServer:
         one_time_pin_consumed_callback: Callable[[], Any] | None = None,
         session_store_path: Path | str | None = None,
         approval_list_error_provider: Callable[[], str] | None = None,
+        deck_controller: DeckController | None = None,
+        blueprint: RemoteBlueprint | Mapping[str, Any] | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -593,6 +597,17 @@ class RemoteAPIServer:
         self._one_time_pin_ttl: float = 0.0
         self._one_time_pin_consumed_callback = one_time_pin_consumed_callback
         self._last_capture_path: Path | None = None
+        # v1.19.0: 「PC 리모컨」 PC 데크(볼륨·미디어·잠금·절전·앱/URL·버튼판) — 에이전트와 독립.
+        allow_power = cfg.get("deck_allow_power", True)
+        if isinstance(cfg.get("deck"), Mapping) and "allow_power" in cfg["deck"]:
+            allow_power = cfg["deck"].get("allow_power")
+        self.deck = deck_controller or DeckController(
+            base_dir=self.base_dir,
+            allow_power=bool(allow_power),
+            board_store_path=(self.base_dir / "data" / "remote_deck_board.json"),
+        )
+        # v1.19.0: Agent Factory 블루프린트 주입(없으면 config/agent.json·기본값에서 로드).
+        self._blueprint_injected = blueprint
 
         self._httpd: _ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -1134,6 +1149,92 @@ class RemoteAPIServer:
             payload["approvals_error"] = self._last_approval_list_error
         return payload
 
+    # ------------------------------------------------------------------
+    # v1.19.0 「PC 리모컨」 4탭 개편 — 블루프린트 · PC 시스템 · PC 데크
+    # ------------------------------------------------------------------
+    def _resolve_blueprint(self) -> tuple[RemoteBlueprint, str]:
+        """주입된 블루프린트가 있으면 그것을, 없으면 파일·에이전트 설정·기본값 순으로 로드한다."""
+        injected = self._blueprint_injected
+        if isinstance(injected, RemoteBlueprint):
+            return injected.normalized(), "injected"
+        if isinstance(injected, Mapping):
+            return RemoteBlueprint.from_dict(injected), "injected"
+        return load_remote_blueprint(self.base_dir, api_cfg=self.cfg)
+
+    def _build_blueprint_payload(self) -> dict[str, Any]:
+        bp, source = self._resolve_blueprint()
+        return bp.manifest(source=source)
+
+    def _collect_disk_summary(self) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """디스크 요약(시스템 드라이브 우선) — 읽기 전용, 실패해도 예외 없이 비운다."""
+        try:
+            from aki_agent.system_stats import collect_disk_stats
+
+            raw_disks = collect_disk_stats()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[RemoteAPI] 디스크 통계 수집 실패: %s", exc)
+            raw_disks = []
+        disks: list[dict[str, Any]] = []
+        if isinstance(raw_disks, list):
+            for d in raw_disks[:8]:
+                if not isinstance(d, Mapping):
+                    continue
+                try:
+                    disks.append(
+                        {
+                            "drive": str(d.get("drive") or d.get("mount") or ""),
+                            "total_gb": round(float(d.get("total_gb") or 0), 1),
+                            "used_gb": round(float(d.get("used_gb") or 0), 1),
+                            "free_gb": round(float(d.get("free_gb") or 0), 1),
+                            "percent": round(max(0.0, min(100.0, float(d.get("percent") or 0))), 1),
+                        }
+                    )
+                except (TypeError, ValueError):
+                    continue
+        primary: dict[str, Any] | None = None
+        if disks:
+            for d in disks:
+                drive = str(d.get("drive") or "").upper()
+                if drive.startswith("C") or drive == "/":
+                    primary = d
+                    break
+            if primary is None:
+                primary = disks[0]
+        return primary, disks
+
+    def _build_system_payload(self) -> dict[str, Any]:
+        """PC 데크 홈의 CPU·RAM·GPU·VRAM·디스크 요약(`GET /api/system`)."""
+        stats = self._collect_stats({})
+        disk, disks = self._collect_disk_summary()
+        return {
+            "ok": True,
+            "version": PACKAGE_VERSION,
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "platform": sys.platform,
+            "stats": stats,
+            "disk": disk,
+            "disks": disks,
+        }
+
+    def _build_deck_payload(self) -> dict[str, Any]:
+        bp, _source = self._resolve_blueprint()
+        board = self.deck.load_board(bp.default_board)
+        return {
+            "ok": True,
+            "platform": self.deck.platform_name,
+            "key_controls_supported": bool(self.deck.key_controls_supported()),
+            "actions": self.deck.available_actions(),
+            "power_enabled": bool(self.deck.allow_power and bp.deck_power_enabled),
+            "board": board,
+            "allowed_apps": sorted(self.job_watcher.allowed_apps.keys()),
+        }
+
+    def _deck_execute(self, action: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+        def _launch_alias(alias: str) -> Mapping[str, Any]:
+            return self.job_watcher._handle_app_launch({"alias": alias})
+
+        return self.deck.execute(action, body, app_alias_launcher=_launch_alias)
+
     def _default_capture_screen(self) -> dict[str, Any]:
         """Skydive 우선 → Pillow ImageGrab 폴백으로 현재 화면 1장을 안전하게 캡처한다."""
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -1475,6 +1576,27 @@ class RemoteAPIServer:
                     self._send_json(HTTPStatus.OK, api_server._build_status_payload())
                     return
 
+                if path == "/api/blueprint":
+                    # v1.19.0: 리모컨 UI에 주입할 에이전트 블루프린트(이름·초상·강조색·탭).
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_blueprint_payload())
+                    return
+
+                if path == "/api/system":
+                    # v1.19.0: PC 데크 홈용 시스템 요약(CPU/RAM/GPU/VRAM + 디스크).
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_system_payload())
+                    return
+
+                if path == "/api/deck":
+                    # v1.19.0: PC 데크 상태(플랫폼·허용 동작·버튼판·허용 앱 별칭).
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_deck_payload())
+                    return
+
                 if path == "/api/approvals":
                     if not self._require_auth():
                         return
@@ -1604,6 +1726,43 @@ class RemoteAPIServer:
 
                 body = self._read_json_body()
                 if body is None:
+                    return
+
+                if path == "/api/deck/action":
+                    # v1.19.0: PC 데크 동작(볼륨·음소거·미디어·잠금·절전·URL/앱 열기).
+                    try:
+                        res = api_server._deck_execute(body.get("action"), body)
+                    except DeckActionError as exc:
+                        self._send_json(exc.status_code, exc.to_dict())
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[RemoteAPI] PC 데크 동작 실패")
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error_code": "deck_failed", "error": f"PC 데크 동작 오류: {exc}"},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/board":
+                    # v1.19.0: 설정 탭의 버튼판 편집 저장(data/remote_deck_board.json).
+                    try:
+                        saved = api_server.deck.save_board(body.get("items"))
+                    except DeckActionError as exc:
+                        self._send_json(exc.status_code, exc.to_dict())
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[RemoteAPI] 버튼판 저장 실패")
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error_code": "board_save_failed", "error": f"버튼판 저장 오류: {exc}"},
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "board": saved, "count": len(saved), "message": "버튼판을 저장했어요."},
+                    )
                     return
 
                 if path == "/api/chat":

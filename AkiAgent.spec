@@ -47,6 +47,9 @@ hiddenimports = [
     "aki_agent.agent_loop",
     "aki_agent.comfy_worker",
     "aki_agent.remote_api",
+    # v1.19.0: 「PC 리모컨」 PC 데크(볼륨·미디어·잠금·절전·버튼판) + 에이전트 블루프린트 로더
+    "aki_agent.pc_deck",
+    "aki_agent.remote_blueprint",
     "aki_agent.wake_word",
     "aki_agent.wake_popup",
     "aki_agent.skydive",
