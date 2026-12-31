@@ -1156,6 +1156,7 @@ def update_discord_proxy_config(
     config_path: str | Path | None = None,
     enabled: bool | None = None,
     wake_word: str | None = None,
+    wake_phrases: list[str] | tuple[str, ...] | str | None = None,
     llm_model: str | None = None,
     stt_backend: str | None = None,
     listen_device: str | None = None,
@@ -1178,6 +1179,25 @@ def update_discord_proxy_config(
             raise ConfigError("discord_proxy.wake_word는 비어 있을 수 없습니다.")
         dp["wake_word"] = val
         changes["wake_word"] = val
+    if wake_phrases is not None:
+        # v1.19.3: 선택적 호출어 변형 목록. 빈 목록이면 기본값(기본 호출어일 때만 변형 6개)으로 되돌린다.
+        if isinstance(wake_phrases, str):
+            raw_items: list[Any] = wake_phrases.replace("\n", ",").split(",")
+        elif isinstance(wake_phrases, (list, tuple)):
+            raw_items = list(wake_phrases)
+        else:
+            raise ConfigError("discord_proxy.wake_phrases는 문자열 목록이어야 합니다.")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            if isinstance(item, str):
+                text = item.strip()[:40]
+                key = "".join(text.split()).lower()
+                if text and key not in seen:
+                    seen.add(key)
+                    cleaned.append(text)
+        dp["wake_phrases"] = cleaned[:24]
+        changes["wake_phrases"] = list(dp["wake_phrases"])
     if llm_model is not None:
         val = str(llm_model).strip()[:120] or "qwen2.5:7b"
         dp["llm_model"] = val

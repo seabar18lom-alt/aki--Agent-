@@ -50,9 +50,9 @@ class TestV1130Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.2")
+        self.assertEqual(aki_agent.__version__, "1.19.3")
         example = _example()
-        self.assertEqual(example["version"], "1.19.2")
+        self.assertEqual(example["version"], "1.19.3")
         self.assertEqual(example["persona_tone"], "default")
         dp = example["discord_proxy"]
         self.assertIs(dp["enabled"], False)
@@ -91,7 +91,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.2", readme)
+        self.assertIn("# aki-agent v1.19.3", readme)
         self.assertIn("v1.13.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다(기존 계약 테스트).
@@ -294,7 +294,7 @@ class TestConfigV1130(unittest.TestCase):
                 ):
                     self.assertIn(key, snap, key)
                 self.assertEqual(snap["persona_tone"], "friendly")
-                self.assertEqual(snap["version"], "1.19.2")
+                self.assertEqual(snap["version"], "1.19.3")
                 self.assertIn("is_virtual_mic", snap["wake"])
                 self.assertIn("mic_warning", snap["wake"])
             finally:
@@ -913,9 +913,13 @@ class TestDiscordProxyEngine(unittest.TestCase):
         base = WakeWordConfig(enabled=True, phrases=["아키야", "헤이 아키"], input_device="USB Mic")
         wcfg = build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
         self.assertTrue(wcfg.enabled)
-        self.assertEqual(wcfg.phrases, ["아키야"])
+        # v1.19.3: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
+        self.assertEqual(wcfg.phrases, ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
         self.assertEqual(wcfg.ack_phrases, [])
         self.assertEqual(wcfg.input_device, "스테레오 믹스")
+        # 커스텀 호출어에는 아키 변형을 끌어오지 않는다.
+        wcfg_custom = build_discord_proxy_wake_config(base, {"wake_word": "별이야"})
+        self.assertEqual(wcfg_custom.phrases, ["별이야"])
         # 원본은 바뀌지 않는다
         self.assertEqual(base.input_device, "USB Mic")
         self.assertEqual(base.phrases, ["아키야", "헤이 아키"])

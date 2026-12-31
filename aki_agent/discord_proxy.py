@@ -9,6 +9,8 @@
 핵심 안전 규칙
 1. **기본 꺼짐(OFF)**: 사용자가 HUD의 `디코 대리 모드` 토글을 켤 때만 동작한다.
 2. **호출어 게이트**: `"아키야"` 호출어가 포함된 발화만 STT → LLM(qwen2.5:7b) → TTS(v3)로 응답한다.
+   v1.19.3: 일반 마이크 `wake_word.phrases`와 똑같이 유사 발음 변형(`아키야`·`아키아`·`아기야`·`악기야`·`아키`·`aki`, 대소문자·공백·문장부호 무시)도
+   호출어로 인식한다(기본 호출어 `"아키야"`일 때만 — 커스텀 호출어에는 변형을 끌어오지 않는다. 선택적 `wake_phrases`로 직접 지정 가능).
    호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않는다(무상태 흘려듣기, `saved` 항상 0).
 3. **대화 전용 샌드박스(하드 차단)**: 디코 대리 모드에서 들어온 요청은 대화·일상 질문 전용이다.
    `file.*`, `shell.*`, `pilot.*`, `approval.*`, `agent.*`, `browser.*`, `app.*`, `comfy.*`, `skydive.*` 는
@@ -26,19 +28,23 @@
 from __future__ import annotations
 
 import math
+import re
 import sys
 import threading
 import time
+import unicodedata
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # 상수
 # ---------------------------------------------------------------------------
 
 DISCORD_PROXY_WAKE_WORD = "아키야"
+#: v1.19.3: 기본 호출어 `"아키야"`의 유사 발음 변형 — 일반 마이크 `wake_word.DEFAULT_WAKE_PHRASES`와 동일한 목록.
+DISCORD_PROXY_DEFAULT_WAKE_PHRASES: tuple[str, ...] = ("아키야", "아키아", "아기야", "악기야", "아키", "aki")
 DISCORD_PROXY_LLM_MODEL = "qwen2.5:7b"
 DISCORD_PROXY_TTS_PROFILE = "v3"
 DEFAULT_CALL_REPLY = "네, 아키예요. 무슨 일이에요?"
@@ -193,12 +199,80 @@ def _clean_device(value: Any) -> str:
     return str(value or "").strip()[:200]
 
 
+_WAKE_PHRASE_MAX_ITEMS = 24
+_WAKE_PHRASE_MAX_CHARS = 40
+_WAKE_PARTICLES: frozenset[str] = frozenset(
+    {"", "야", "아", "요", "여", "이", "이야", "님", "씨", "가", "는", "도", "만", "를", "와", "과", "랑"}
+)
+_WAKE_TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ]+")
+
+
+def _squash_no_space(text: Any) -> str:
+    return "".join(str(text or "").split()).lower()
+
+
+def _normalize_wake_phrase_list(value: Any) -> list[str]:
+    """v1.19.3: `wake_phrases` 설정값을 정리한다(문자열 목록 또는 쉼표 구분 문자열, 중복·빈 항목 제거)."""
+    if isinstance(value, str):
+        items: list[Any] = re.split(r"[,\n]", value)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = list(value)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()[:_WAKE_PHRASE_MAX_CHARS]
+        if not text:
+            continue
+        key = _squash_no_space(unicodedata.normalize("NFKC", text))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+        if len(out) >= _WAKE_PHRASE_MAX_ITEMS:
+            break
+    return out
+
+
+def resolve_wake_phrases(wake_word: Any = DISCORD_PROXY_WAKE_WORD, wake_phrases: Any = None) -> list[str]:
+    """v1.19.3: 실제로 인식할 호출어 목록을 돌려준다.
+
+    - `wake_phrases`가 비어 있고 `wake_word`가 기본값(`"아키야"`)이면 기본 변형 6개
+      (`아키야`, `아키아`, `아기야`, `악기야`, `아키`, `aki`).
+    - `wake_phrases`가 비어 있고 커스텀 호출어(예: `"별이야"`)이면 **그 호출어 하나만** 쓴다
+      (Agent Factory 커스텀 에이전트에 아키 변형이 새지 않게).
+    - `wake_phrases`를 직접 지정하면 호출어(`wake_word`) + 지정한 변형 목록을 쓴다.
+    """
+    primary = str(wake_word or "").strip()[:_WAKE_PHRASE_MAX_CHARS] or DISCORD_PROXY_WAKE_WORD
+    explicit = _normalize_wake_phrase_list(wake_phrases)
+    if explicit:
+        out = [primary]
+        seen = {_squash_no_space(unicodedata.normalize("NFKC", primary))}
+        for phrase in explicit:
+            key = _squash_no_space(unicodedata.normalize("NFKC", phrase))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(phrase)
+        return out
+    default_key = _squash_no_space(DISCORD_PROXY_WAKE_WORD)
+    if _squash_no_space(unicodedata.normalize("NFKC", primary)) == default_key:
+        return list(DISCORD_PROXY_DEFAULT_WAKE_PHRASES)
+    return [primary]
+
+
 @dataclass
 class DiscordProxyConfig:
     """`config.discord_proxy` 섹션 — 기본값은 전부 꺼짐/안전."""
 
     enabled: bool = False
     wake_word: str = DISCORD_PROXY_WAKE_WORD
+    # v1.19.3: 선택적 호출어 변형 목록. 비어 있으면 wake_word가 기본값("아키야")일 때만 기본 변형 6개를,
+    # 커스텀 호출어(예: "별이야")일 때는 그 호출어 하나만 쓴다.
+    wake_phrases: list[str] = field(default_factory=list)
     llm_model: str = DISCORD_PROXY_LLM_MODEL
     tts_profile: str = DISCORD_PROXY_TTS_PROFILE
     stt_backend: str = "auto"
@@ -213,6 +287,7 @@ class DiscordProxyConfig:
             return cfg
         cfg.enabled = _as_bool(raw.get("enabled"), cfg.enabled)
         cfg.wake_word = _as_str(raw.get("wake_word"), cfg.wake_word, max_chars=40)
+        cfg.wake_phrases = _normalize_wake_phrase_list(raw.get("wake_phrases"))
         cfg.llm_model = _as_str(raw.get("llm_model"), cfg.llm_model, max_chars=120)
         cfg.tts_profile = _as_str(raw.get("tts_profile"), cfg.tts_profile, max_chars=40)
         backend = str(raw.get("stt_backend", cfg.stt_backend) or cfg.stt_backend).strip().lower().replace("-", "_")
@@ -238,6 +313,7 @@ class DiscordProxyConfig:
         return {
             "enabled": bool(self.enabled),
             "wake_word": self.wake_word,
+            "wake_phrases": list(self.wake_phrases),
             "llm_model": self.llm_model,
             "tts_profile": self.tts_profile,
             "stt_backend": self.stt_backend,
@@ -466,41 +542,91 @@ class SandboxedToolRegistry:
 # ---------------------------------------------------------------------------
 
 
-def _squash(text: str) -> str:
-    return "".join(str(text or "").split())
+_WAKE_STRIP_CHARS = " \t\r\n,.!?~…·:;-_\"'()[]{}<>「」『』“”‘’"
 
 
-def contains_wake_word(text: Any, wake_word: str = DISCORD_PROXY_WAKE_WORD) -> bool:
-    """발화에 호출어가 포함됐는지(공백·대소문자 무시)."""
+def _wake_tokens(raw: str) -> list[tuple[str, int, int]]:
+    """원문에서 호출어 비교용 토큰(정규화 문자열, 원문 시작·끝 인덱스)을 만든다."""
+    out: list[tuple[str, int, int]] = []
+    for m in _WAKE_TOKEN_RE.finditer(raw):
+        norm = unicodedata.normalize("NFKC", m.group(0)).lower()
+        if norm:
+            out.append((norm, m.start(), m.end()))
+    return out
+
+
+def _find_wake_match(raw: str, phrases: Sequence[str]) -> tuple[int, int, str] | None:
+    """v1.19.3: 가장 긴 구문 우선으로 호출어 위치 (시작, 끝, 구문)을 찾는다. 없으면 None.
+
+    - 문장 속 토큰: "아키야, 오늘 뭐해?" / "어 아키야"
+    - 조사 결합: "아키가", "아키야!", "aki야"
+    - 띄어쓰기 오인식: "아 키 야", "아키 야"
+    - 무관한 단어 거부: "아키텍처", "making" → None
+    """
+    tokens = _wake_tokens(raw)
+    if not tokens:
+        return None
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for phrase in phrases:
+        text = str(phrase or "").strip()
+        if not text:
+            continue
+        norm = unicodedata.normalize("NFKC", text).lower()
+        compact = "".join(m.group(0) for m in _WAKE_TOKEN_RE.finditer(norm))
+        if not compact or compact in seen:
+            continue
+        seen.add(compact)
+        candidates.append((text, compact))
+    # 긴 구문 우선: "아키야"가 "아키"보다 먼저 매칭돼야 "야 …"가 남지 않는다.
+    candidates.sort(key=lambda item: len(item[1]), reverse=True)
+    for raw_phrase, compact in candidates:
+        for i in range(len(tokens)):
+            acc = ""
+            for j in range(i, min(i + 4, len(tokens))):
+                acc += tokens[j][0]
+                if acc == compact or (acc.startswith(compact) and acc[len(compact) :] in _WAKE_PARTICLES):
+                    return tokens[i][1], tokens[j][2], raw_phrase
+                if not compact.startswith(acc) and not acc.startswith(compact):
+                    break
+                if len(acc) > len(compact) + 2:
+                    break
+    return None
+
+
+def contains_wake_word(
+    text: Any,
+    wake_word: str = DISCORD_PROXY_WAKE_WORD,
+    wake_phrases: Sequence[str] | None = None,
+) -> bool:
+    """발화에 호출어(기본 호출어면 유사 발음 변형 포함)가 포함됐는지(대소문자·공백·문장부호 무시)."""
     raw = str(text or "").strip()
-    wake = str(wake_word or DISCORD_PROXY_WAKE_WORD).strip()
-    if not raw or not wake:
+    if not raw:
         return False
-    return _squash(wake).lower() in _squash(raw).lower()
+    return _find_wake_match(raw, resolve_wake_phrases(wake_word, wake_phrases)) is not None
 
 
-def strip_wake_word(text: Any, wake_word: str = DISCORD_PROXY_WAKE_WORD) -> tuple[bool, str]:
-    """호출어를 떼어내고 (호출어 포함 여부, 남은 요청 문장)을 돌려준다(공백·대소문자 무시)."""
+def strip_wake_word(
+    text: Any,
+    wake_word: str = DISCORD_PROXY_WAKE_WORD,
+    wake_phrases: Sequence[str] | None = None,
+) -> tuple[bool, str]:
+    """호출어를 떼어내고 (호출어 포함 여부, 남은 요청 문장)을 돌려준다.
+
+    v1.19.3: 긴 구문 우선 제거 — "아키야 오늘 날씨" → "오늘 날씨" ("아키"가 먼저 떼어져
+    "야 오늘 날씨"가 남지 않는다). 대소문자·공백·문장부호 무시.
+    """
     raw = str(text or "").strip()
-    wake = str(wake_word or DISCORD_PROXY_WAKE_WORD).strip()
-    if not raw or not wake:
+    if not raw:
         return False, raw
-    wake_sq = _squash(wake).lower()
-    positions: list[int] = []
-    chars: list[str] = []
-    for i, ch in enumerate(raw):
-        if not ch.isspace():
-            positions.append(i)
-            chars.append(ch.lower())
-    squashed = "".join(chars)
-    idx = squashed.find(wake_sq)
-    if idx < 0:
+    match = _find_wake_match(raw, resolve_wake_phrases(wake_word, wake_phrases))
+    if match is None:
         return False, raw
-    start_raw = positions[idx]
-    end_raw = positions[idx + len(wake_sq) - 1] + 1
-    rest = (raw[:start_raw] + raw[end_raw:]).strip()
-    # 호출어 뒤에 붙은 구두점 정리
-    rest = rest.lstrip(",.!?~…·:;-_ ").strip()
+    start, end, _phrase = match
+    left = raw[:start]
+    right = raw[end:].lstrip(_WAKE_STRIP_CHARS)
+    rest = re.sub(r"[ \t]+", " ", (left + right)).strip()
+    rest = rest.lstrip(_WAKE_STRIP_CHARS).strip()
     return True, rest
 
 
@@ -669,6 +795,7 @@ class DiscordProxyEngine:
                 "state": self._state,
                 "state_label": STATE_LABELS_KO.get(self._state, self._state),
                 "wake_word": self.config.wake_word,
+                "wake_phrases": resolve_wake_phrases(self.config.wake_word, self.config.wake_phrases),
                 "llm_model": self.config.llm_model,
                 "tts_profile": self.config.tts_profile,
                 "listen_device": str(probe.get("listen_device") or self.config.listen_device or ""),
@@ -708,7 +835,7 @@ class DiscordProxyEngine:
                     "blocked_tools": [],
                 }
             raw = str(text or "").strip()
-            has_wake, prompt = strip_wake_word(raw, self.config.wake_word)
+            has_wake, prompt = strip_wake_word(raw, self.config.wake_word, self.config.wake_phrases)
             if not has_wake:
                 # 평소 대화(호출어 없음): 저장 안 함 · LLM 전송 안 함
                 self.stats["ignored"] = int(self.stats.get("ignored", 0)) + 1
@@ -944,7 +1071,8 @@ def build_discord_proxy_wake_config(base_wake: Any, proxy_config: Any = None, *,
     base_dict = base_wake.to_dict() if hasattr(base_wake, "to_dict") else dict(base_wake or {})
     pcfg = normalize_proxy_config(proxy_config)
     base_dict["enabled"] = True
-    base_dict["phrases"] = [pcfg.wake_word or DISCORD_PROXY_WAKE_WORD]
+    # v1.19.3: 기본 호출어면 유사 발음 변형까지, 커스텀 호출어면 그 호출어만 인식한다.
+    base_dict["phrases"] = resolve_wake_phrases(pcfg.wake_word, pcfg.wake_phrases)
     base_dict["ack_phrases"] = []
     base_dict["auto_hide_sec"] = max(1.0, float(base_dict.get("auto_hide_sec", 15.0) or 15.0))
     if listen_device:
@@ -1026,6 +1154,7 @@ def play_wav_to_output_device(wav_source: Any, device_name: str, *, timeout_sec:
 
 __all__ = [
     "DEFAULT_CALL_REPLY",
+    "DISCORD_PROXY_DEFAULT_WAKE_PHRASES",
     "DISCORD_PROXY_LLM_MODEL",
     "DISCORD_PROXY_TTS_PROFILE",
     "DISCORD_PROXY_WAKE_WORD",
@@ -1059,5 +1188,6 @@ __all__ = [
     "pick_speak_device",
     "play_wav_to_output_device",
     "probe_vb_cable_devices",
+    "resolve_wake_phrases",
     "strip_wake_word",
 ]

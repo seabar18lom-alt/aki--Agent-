@@ -1,4 +1,17 @@
-r"""aki-agent v1.19.2 — 🎚️ 아키 목소리 음량 슬라이더 UI (PC HUD 설정 탭 + 폰 리모컨 ⚙️ 설정 탭, 재시작 없이 바로 반영).
+r"""aki-agent v1.19.3 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식 (일반 마이크와 동일한 6개 변형 + 긴 구문 우선 제거).
+
+v1.19.3 (2026-12-31, 하연님 승인 "그랴" — 친구와 디코 대리 모드 테스트에서 호출어 무반응 수정):
+1) `aki_agent/discord_proxy.py`: `contains_wake_word`/`strip_wake_word`가 `discord_proxy.wake_word` 기본값(`"아키야"`)일 때
+   일반 마이크 `wake_word.phrases`와 같은 유사 발음 변형(`아키야`·`아키아`·`아기야`·`악기야`·`아키`·`aki`, 대소문자·공백·문장부호 무시)을 인식.
+   `resolve_wake_phrases()` — 기본 호출어일 때만 기본 변형 6개, 커스텀 `wake_word`(예: `"별이야"`)는 그 이름만(아키 변형 비오염),
+   선택적 `wake_phrases`(최대 24개)로 직접 지정 가능. 토큰 경계·조사(`_PARTICLES`) 매칭으로 `아키텍처`·`making` 같은 무관한 단어는 거부.
+2) `strip_wake_word()`는 **긴 구문 우선** — `"아키야 오늘 날씨"` → `"오늘 날씨"` (`"아키"`가 먼저 매칭돼 `"야 오늘 날씨"`가 남지 않음).
+3) `DiscordProxyConfig.wake_phrases` · `config.update_discord_proxy_config(wake_phrases=...)` · `agent.example.json`에 `wake_phrases: []`와 설명 추가.
+   `build_discord_proxy_wake_config()`의 전용 리스너 phrases에도 같은 유효 목록을 넣어 일반 마이크 호출어 매칭과 일관.
+4) 안전 불변식 유지: 호출어 없는 평소 대화는 `ignored_count`만 증가(LLM 0회 · `saved_transcripts` 0), 샌드박스 하드 차단(`file.*`·`shell.*`·`pilot.*` 등) 그대로.
+5) 버전 1.19.3 · `CHANGELOG_v1.19.3.md` · `tests/test_v1193_discord_wake_variants.py`.
+
+v1.19.2 — 🎚️ 아키 목소리 음량 슬라이더 UI (PC HUD 설정 탭 + 폰 리모컨 ⚙️ 설정 탭, 재시작 없이 바로 반영).
 
 v1.19.2 (2026-12-31, 하연님 요청 "내가 슬라이더로 조절하는게 좋은데"):
 1) LIVE 반영: `VoiceEngine.set_output_volume(val)` · `output_volume()` 추가 — 재시작 없이 다음 발화부터 적용.
@@ -508,4 +521,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.2"
+__version__ = "1.19.3"

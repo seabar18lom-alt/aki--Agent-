@@ -202,9 +202,9 @@ class TestV180Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.2")
+        self.assertEqual(aki_agent.__version__, "1.19.3")
         example = _example()
-        self.assertEqual(example["version"], "1.19.2")
+        self.assertEqual(example["version"], "1.19.3")
         tools = example["tools"]
         self.assertEqual(tools["file_roots"], [])
         self.assertTrue(tools["shell_enabled"])
@@ -230,7 +230,7 @@ class TestV180Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.2", readme)
+        self.assertIn("# aki-agent v1.19.3", readme)
         self.assertIn("v1.8.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.8.0.md", readme)
         for token in ("file.search", "file.read", "shell.read", "shell.exec", "보이스 전용"):
@@ -240,7 +240,7 @@ class TestV180Contract(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root)
             cfg = load_config(base_dir=root)
-            self.assertEqual(cfg.version, "1.19.2")
+            self.assertEqual(cfg.version, "1.19.3")
             self.assertEqual(cfg.tools.get("file_roots"), [])
             self.assertTrue(cfg.tools.get("shell_enabled"))
             self.assertEqual(cfg.tools.get("shell_timeout_sec"), 15)

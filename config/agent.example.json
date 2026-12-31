@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.19.2",
+  "version": "1.19.3",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -362,13 +362,14 @@
   "discord_proxy": {
     "enabled": false,
     "wake_word": "아키야",
+    "wake_phrases": [],
     "llm_model": "qwen2.5:7b",
     "tts_profile": "v3",
     "stt_backend": "auto",
     "listen_device": "",
     "speak_device": "",
     "sample_rate": 16000,
-    "note": "v1.13.0 디코 대리 모드(Discord Proxy Mode): 디스코드 API·계정 토큰은 절대 건드리지 않고 오디오 입출력만 연결합니다. 듣기(listen_device, \"\"=자동 스테레오 믹스/루프백)로 디코에서 들리는 소리를 흘려듣고, \"아키야\" 호출어가 들릴 때만 STT → LLM(qwen2.5:7b) → TTS(v3)를 VB-Cable 가상 마이크(speak_device, \"\"=자동 CABLE Input)로 송출합니다. 호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않습니다. 디코에서 들어온 요청은 대화 전용 샌드박스로 file.*·shell.*·pilot.*·approval.*·agent.*·browser.* 등 모든 고위험 도구가 하드 차단됩니다. 기본 OFF. VB-Cable 미설치 시 HUD에 친절한 설치 안내가 표시되고 \"장치 미설치\" 상태로 멈춥니다."
+    "note": "v1.13.0 디코 대리 모드(Discord Proxy Mode): 디스코드 API·계정 토큰은 절대 건드리지 않고 오디오 입출력만 연결합니다. 듣기(listen_device, \"\"=자동 스테레오 믹스/루프백)로 디코에서 들리는 소리를 흘려듣고, \"아키야\" 호출어가 들릴 때만 STT → LLM(qwen2.5:7b) → TTS(v3)를 VB-Cable 가상 마이크(speak_device, \"\"=자동 CABLE Input)로 송출합니다. 호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않습니다. 디코에서 들어온 요청은 대화 전용 샌드박스로 file.*·shell.*·pilot.*·approval.*·agent.*·browser.* 등 모든 고위험 도구가 하드 차단됩니다. 기본 OFF. VB-Cable 미설치 시 HUD에 친절한 설치 안내가 표시되고 \"장치 미설치\" 상태로 멈춥니다. v1.19.3: wake_phrases(선택, 빈 목록=자동)는 호출어 변형 목록입니다. 비어 있고 wake_word가 기본값(\"아키야\")이면 일반 마이크(wake_word.phrases)와 같은 유사 발음 변형(아키야·아키아·아기야·악기야·아키·aki, 대소문자·공백·문장부호 무시)을 호출어로 인식하고, 커스텀 에이전트의 다른 wake_word(예: \"별이야\")면 그 이름만 인식합니다(아키 변형을 끌어오지 않음). 긴 구문을 먼저 제거합니다(\"아키야 오늘 날씨\" → \"오늘 날씨\"). 호출어 없는 평소 대화 비저장·LLM 0회와 샌드박스 하드 차단은 그대로입니다."
   },
   "tools": {
     "disabled": [],
