@@ -199,9 +199,9 @@ def _wait_until(pred, timeout: float = 3.0) -> bool:
 
 class TestV070VersionAndDefaults(unittest.TestCase):
     def test_version_example_defaults_and_packaging_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.19.3")
+        self.assertEqual(aki_agent.__version__, "1.19.4")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.19.3")
+        self.assertEqual(cfg.version, "1.19.4")
         wake = cfg.raw["wake_word"]
         self.assertTrue(wake["enabled"])
         self.assertEqual(wake["stt_backend"], "auto")

@@ -133,6 +133,77 @@ from aki_agent.wake_word import (
 logger = logging.getLogger("aki_agent.tray_app")
 
 
+def resume_discord_proxy_on_startup(
+    controller: Any,
+    start_runtime: Callable[[], Any],
+    *,
+    refresh: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """v1.19.4: 앱 시작 시 `discord_proxy.enabled=true`이면 HUD를 열지 않아도 대리 모드를 자동 재개한다.
+
+    순서: 설정 확인 → 오디오 장치 캐시 자동 갱신(실패해도 앱 시작을 막지 않음) → 엔진 probe 재실행 →
+    VB-Cable이 실제로 있고 `device_missing`이 아니면 리스너(`start_runtime`) 자동 시작.
+    반환 dict는 로그·테스트 확인용이며, 어떤 오류가 나도 예외를 밖으로 던지지 않는다.
+    """
+    result: dict[str, Any] = {
+        "enabled": False,
+        "refreshed": False,
+        "started": False,
+        "state": "off",
+        "vb_cable_present": False,
+        "reason": "",
+    }
+    try:
+        from aki_agent.discord_proxy import DiscordProxyConfig
+
+        pcfg = DiscordProxyConfig.from_agent(getattr(controller, "cfg", None))
+    except Exception as exc:  # noqa: BLE001 - 설정 해석 실패가 앱 시작을 막지 않는다
+        result["reason"] = f"config_error: {exc}"
+        logger.warning("[디코 대리] 시작 자동 재개 설정 확인 실패: %s", exc)
+        return result
+    result["enabled"] = bool(pcfg.enabled)
+    if not pcfg.enabled:
+        result["reason"] = "disabled"
+        return result
+
+    # 1) HUD를 열지 않아도 장치 목록 캐시를 채운다(장치 열거 예외는 안전하게 무시).
+    try:
+        if refresh is not None:
+            refresh()
+        else:
+            controller.refresh_discord_devices()
+        result["refreshed"] = True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[디코 대리] 시작 시 오디오 장치 캐시 갱신 실패: %s", exc)
+        result["reason"] = f"refresh_error: {exc}"
+
+    # 2) 캐시된 장치 목록으로 엔진 probe를 다시 돌린다.
+    try:
+        engine = controller.discord_proxy_engine()
+        engine.probe_devices()
+        status = dict(engine.status())
+    except Exception as exc:  # noqa: BLE001 - 장치 조회 실패는 device_missing 폴백으로
+        logger.warning("[디코 대리] 시작 시 장치 probe 실패: %s", exc)
+        result["state"] = "device_missing"
+        result["reason"] = f"probe_error: {exc}"
+        return result
+    result["state"] = str(status.get("state") or "")
+    result["vb_cable_present"] = bool(status.get("vb_cable_present", False))
+    if not status.get("enabled") or status.get("state") == "device_missing" or status.get("device_missing"):
+        result["reason"] = "device_missing"
+        return result
+
+    # 3) VB-Cable이 준비돼 있으면 흘려듣기 리스너를 자동으로 다시 켠다.
+    try:
+        start_runtime()
+        result["started"] = True
+        result["reason"] = "started"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[디코 대리] 시작 시 리스너 자동 시작 실패: %s", exc)
+        result["reason"] = f"start_error: {exc}"
+    return result
+
+
 def effective_app_version(cfg_version: str | None = None, package_version: str = PACKAGE_VERSION) -> str:
     """패키지 코드 버전과 설정 파일 버전 중 더 높은 값을 반환한다(업데이트 후 루프 방지)."""
     pkg = str(package_version or "0.0.0").strip().lstrip("vV")
@@ -3026,6 +3097,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         wake_notice = Signal(str)
         wake_alert = Signal(str)
         wake_startup = Signal()
+        # v1.19.4: 앱 시작 시 디코 대리 모드 자동 재개(설정 enabled=true면 HUD 없이 리스너 시작)
+        discord_startup = Signal()
         progress_changed = Signal(object)
         # v1.4.0: 외형(agent-appearance-tool v0.4) 상태 신호 — 작업 스레드에서 emit해도 GUI 스레드로 안전하게 전달
         appearance_state = Signal(object)
@@ -3527,6 +3600,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         )
     )
     bridge.wake_startup.connect(lambda: _start_wake_runtime(notify_missing=True))
+    # v1.19.4: 앱 시작 시 디코 대리 모드 자동 재개 — HUD를 열지 않아도 장치 캐시 갱신·probe·리스너 시작
+    bridge.discord_startup.connect(lambda: resume_discord_proxy_on_startup(controller, _start_discord_proxy_runtime))
 
     # --- v0.8.0 실제 측정 기반 진행률 표시 — v1.18.1: 오브의 슬림 진행 아크 + 초소형 캡슐(우하단 카드·팝업 없음) ---
     icon_busy = _create_default_icon(busy=True)
@@ -4952,6 +5027,8 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         st = controller.startup()
         bridge.server_ready.emit(st.message)
         bridge.wake_startup.emit()
+        # v1.19.4: 디코 대리 모드가 설정에서 켜져 있으면 재시작 뒤에도 자동으로 흘려듣기(listening)로 복귀
+        bridge.discord_startup.emit()
         # v1.7.0: 리마인더 백그라운드 폴러 시작(설정 reminders.enabled=false면 내부에서 건너뜀)
         controller.start_reminder_scheduler()
         last_err = controller.pop_update_last_error()

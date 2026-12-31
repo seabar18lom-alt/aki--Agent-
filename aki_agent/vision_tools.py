@@ -82,8 +82,10 @@ VISION_DEFAULT_QUESTION_KO = (
 VISION_TOOL_DESCRIPTION_KO = (
     "화면 보기(`screen.look`) 도구: 현재 PC 주 모니터 화면을 그 순간 한 번 캡처해 비전 모델(Gemini Vision)에게 보여 주고, "
     "화면에 무엇이 보이는지·무엇을 눌러야 하는지 한국어로 답합니다(읽기 전용, 마우스·키보드·화면을 바꾸지 않음). "
-    "사용자가 '화면에 뭐가 보여?', '이 화면에서 뭘 눌러야 해?'처럼 화면 내용을 물을 때만 호출하세요. "
-    "상시 캡처·주기적 확인·미리보기 용도로 부르지 말고 같은 화면을 이유 없이 반복 호출하지 마세요."
+    "사용자가 '화면에 뭐가 보여?', '이 화면에서 뭘 눌러야 해?', '화면 좀 봐 줘'처럼 화면 내용을 물을 때만 호출하세요. "
+    "인사·농담·감탄·'그냥 쉬어' 같은 일반 잡담에서는 절대 호출하지 말고, 화면을 물은 적이 없는데 "
+    "비전 모델·API 키·도구 설정 안내를 말하지 마세요. 상시 캡처·주기적 확인·미리보기 용도로 부르지 말고 "
+    "같은 화면을 이유 없이 반복 호출하지 마세요."
 )
 
 VISION_TOOL_PARAMETERS: dict[str, Any] = {
@@ -734,7 +736,13 @@ class VisionLookController:
         if not can:
             msg = _unavailable_message_ko(why, self._api_key_env())
             # 프라이버시: 쓸 수 없는 API면 화면을 캡처조차 하지 않는다.
-            return {"ok": False, "status": "vision_unavailable", "reason": why, "message": msg}
+            return {
+                "ok": False,
+                "status": "vision_unavailable",
+                "reason": why,
+                "message": msg,
+                "instruction": "사용자에게 이 비전 설정 안내를 그대로 읽지 말고, 화면 보기가 필요 없다면 짧게 사과하거나 원래 대화 주제로 답하세요.",
+            }
         q = str(question or "").strip()[:1000] or VISION_DEFAULT_QUESTION_KO
         in_rate = float(self.fallback.get("estimated_cost_per_1k_input_usd", 0.0003) or 0.0)
         out_rate = float(self.fallback.get("estimated_cost_per_1k_output_usd", 0.0025) or 0.0)

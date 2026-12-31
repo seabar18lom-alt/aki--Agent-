@@ -91,8 +91,11 @@ WINDOWS_SHELL_PATH_RULE_KO = (
     "새 폴더 만들기는 승인 없이 `file.mkdir`을 쓰고, PowerShell 명령(New-Item·Get-ChildItem 등)은 `shell.exec`에서 자동으로 PowerShell로 실행됩니다."
 )
 # v1.18.0: 화면 보기(비전) 도구는 사용자가 화면을 볼 때만 호출 — 상시 캡처 금지
+# v1.19.4: 일반 잡담(농담·인사·'그냥 쉬어')에서 엔둣한 screen.look 호출·비전 설정 안내 낭독 방지 보강
 VISION_SCREEN_RULE_KO = (
-    "화면 보기 규칙: `screen.look` 도구는 사용자가 화면에 무엇이 보이는지·무엇을 눌러야 하는지 물을 때만 호출하세요. "
+    "화면 보기 규칙: `screen.look` 도구는 사용자가 화면에 무엇이 보이는지·무엇을 눌러야 하는지·화면을 봐 달라고 "
+    "물을 때만 호출하세요. 인사·농담·감탄·'그냥 쉬어' 같은 일반 잡담에서는 호출하지 말고 도구 없이 대화로만 "
+    "답하세요. 화면을 물은 적이 없으면 비전 모델·API 키·도구 설정 안내를 꺼내지 마세요. "
     "상시 캡처·주기적 확인·미리보기 용도로 부르지 말고, 같은 화면을 이유 없이 반복 호출하지 마세요."
 )
 
@@ -107,6 +110,10 @@ _INLINE_CODE_RE = re.compile(r"`[^`]*`")
 _URL_RE = re.compile(r"https?://\S+")
 _WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|\\\\)[^\s'\"<>|）]*")
 _POSIX_PATH_RE = re.compile(r"(?<!\w)/(?:[\w.\-]+/)+[\w.\-]*")
+# v1.19.4: 도구 이름(browser.extract·youtube.search_and_play)·환경변수 이름(GEMINI_API_KEY) 같은
+# 기술 토큰은 언어 판정에서 빼서, 한국어 답변에 기술 이름이 섞였다고 비한국어로 오탐하지 않는다.
+_DOTTED_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]+)+\b")
+_CONST_IDENT_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 _HANGUL_RE = re.compile(r"[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]")
 _CJK_RE = re.compile(r"[\u4E00-\u9FFF\u3040-\u30FF\u3400-\u4DBF]")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
@@ -118,7 +125,14 @@ def _strip_code_and_paths(text: str) -> str:
     t = _URL_RE.sub(" ", t)
     t = _WIN_PATH_RE.sub(" ", t)
     t = _POSIX_PATH_RE.sub(" ", t)
+    t = _DOTTED_IDENT_RE.sub(" ", t)
+    t = _CONST_IDENT_RE.sub(" ", t)
     return t
+
+
+def count_korean_chars(text: str) -> int:
+    """언어 판정용(코드·경로·기술 토큰 제거 후) 한글 음절 수."""
+    return len(_HANGUL_RE.findall(_strip_code_and_paths(text)))
 
 
 def is_non_korean_response(text: str) -> bool:
@@ -724,20 +738,34 @@ def _safe_arguments_for_trace(args: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def _ensure_korean_tool_loop_final(client: Any, working: Sequence[Mapping[str, Any]], schemas: Any, text: str) -> str:
-    """v1.16.0: 최종 응답이 중국어·일본어·영어 위주면 한국어로 1회 재요청(실패 시 한국어 안내로 대체)."""
+    """v1.16.0: 최종 응답이 중국어·일본어·영어 위주면 한국어로 1회 재요청(실패 시 한국어 안내로 대체).
+
+    v1.19.4: 재요청 지시를 `user` 메시지로 보내고(일부 채팅 템플릿은 중간 system 메시지를 무시한다),
+    도구를 다시 부르지 말고 바로 한국어 문장으로 답하도록 명시한다. 재요청이 도구 호출만 돌려주거나
+    또 비한국어라 안내 문구로 대체될 상황이라도, 원문에 의미 있는 한국어가 있으면(오탐·혼합 응답)
+    쓸모없는 사과 대신 원문을 그대로 돌려준다.
+    """
     if not is_non_korean_response(text):
         return text
 
     def _retry(prev_text: str) -> str:
         retry_messages: list[dict[str, Any]] = [dict(m) for m in working]
         retry_messages.append({"role": "assistant", "content": prev_text})
-        retry_messages.append({"role": "system", "content": KOREAN_RETRY_INSTRUCTION})
+        retry_messages.append(
+            {
+                "role": "user",
+                "content": KOREAN_RETRY_INSTRUCTION + " 도구를 다시 부르지 말고 지금 바로 한국어 문장으로만 답하세요.",
+            }
+        )
         turn2 = client.complete(retry_messages, schemas)
         if isinstance(turn2, Mapping):
             return str(turn2.get("text") or "")
         return str(getattr(turn2, "text", "") or "")
 
-    return ensure_korean_text(text, _retry)
+    result = ensure_korean_text(text, _retry)
+    if result == KOREAN_FALLBACK_NOTICE and count_korean_chars(text) >= 5:
+        return text
+    return result
 
 
 def run_tool_loop(
@@ -1531,6 +1559,14 @@ def build_assistant_tool_registry(
                 register_browser_tools(registry, browser_controller)
         except Exception as exc:  # noqa: BLE001 - 브라우저 도구 생성 실패가 다른 도구를 막지 않는다
             logger.warning("[도구] 브라우저 도구 등록 실패: %s", exc)
+    # v1.19.4: 유튜브 검색 후 바로 재생(youtube.search_and_play) — API 키·Playwright 없이 검색 HTML 파싱
+    if bool(tools_cfg.get("youtube_enabled", True)):
+        try:
+            from aki_agent.youtube_tools import register_youtube_tools
+
+            register_youtube_tools(registry)
+        except Exception as exc:  # noqa: BLE001 - 유튜브 도구 등록 실패가 다른 도구를 막지 않는다
+            logger.warning("[도구] 유튜브 도구 등록 실패: %s", exc)
     # v1.18.0: 화면 보기(비전) 도구 screen.look — 호출할 때만 캡처(상시 캡처 없음), 읽기 전용, 디코 대리 모드 하드 차단
     vision_cfg = raw.get("vision") if isinstance(raw.get("vision"), Mapping) else {}
     if bool(vision_cfg.get("enabled", True)):

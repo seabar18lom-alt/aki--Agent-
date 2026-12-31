@@ -1,6 +1,6 @@
-"""aki-agent v1.19.3 테스트 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식.
+"""aki-agent v1.19.4 테스트 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식.
 
-1. 버전/문서/체인지로그/README/예시 설정/PWA 계약(1.19.3)
+1. 버전/문서/체인지로그/README/예시 설정/PWA 계약(1.19.4)
 2. 변형 6개(아키야·아키아·아기야·악기야·아키·aki) 인식 — 대소문자·공백·문장부호 무시 + 긴 구문 우선 strip
 3. 무관한 단어 거부(아키텍처·making) · 조사 결합(아키가)
 4. 커스텀 wake_word 비오염(별이야) · 선택적 wake_phrases
@@ -39,17 +39,17 @@ def _web(name: str) -> str:
 # ---------------------------------------------------------------------------
 class TestV1193Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.19.3")
+        self.assertEqual(aki_agent.__version__, "1.19.4")
         example = _example()
-        self.assertEqual(example["version"], "1.19.3")
+        self.assertEqual(example["version"], "1.19.4")
         dp_ex = example["discord_proxy"]
         self.assertEqual(dp_ex["wake_word"], "아키야")
         self.assertEqual(dp_ex["wake_phrases"], [])
-        self.assertIn("v1.19.3", dp_ex["note"])
+        self.assertIn("v1.19.4", dp_ex["note"])
         for token in ("wake_phrases", "아키아", "악기야", "aki", "별이야", "샌드박스"):
             self.assertIn(token, dp_ex["note"], token)
 
-        changelog = PKG_ROOT / "CHANGELOG_v1.19.3.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.19.4.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -64,15 +64,15 @@ class TestV1193Contract(unittest.TestCase):
             "별이야",
             "saved_transcripts",
             "샌드박스",
-            "pc-remote-v1193",
+            "pc-remote-v1194",
             "한계",
         ):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.3", readme)
-        self.assertIn("v1.19.3 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.19.3.md", readme)
+        self.assertIn("# aki-agent v1.19.4", readme)
+        self.assertIn("v1.19.4 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.19.4.md", readme)
         self.assertIn("wake_phrases", readme)
         self.assertIn("아키아", readme)
         # 이전 버전 기록은 그대로 남아 있어야 한다.
@@ -80,13 +80,13 @@ class TestV1193Contract(unittest.TestCase):
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.19.3", index)
-        self.assertIn(">v1.19.3<", index)
+        self.assertIn("aki-agent v1.19.4", index)
+        self.assertIn(">v1.19.4<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.19.3", manifest["description"])
+            self.assertIn("v1.19.4", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1193", sw)
+        self.assertIn("pc-remote-v1194", sw)
         self.assertNotIn("pc-remote-v1192", sw)
 
     def test_default_variant_list_matches_normal_mic(self) -> None:

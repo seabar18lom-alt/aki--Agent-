@@ -1,4 +1,4 @@
-"""aki-agent v1.19.3 테스트 — 우체통 전용 무승인 `shell.run` 액션 + 버전 계약.
+"""aki-agent v1.19.4 테스트 — 우체통 전용 무승인 `shell.run` 액션 + 버전 계약.
 
 1. 버전/문서/예시 설정/README/PWA/화이트리스트 17개 계약(1.19.0)
 2. 우체통(inbox) 출처 실행 ok — stdout/returncode/결과 .json·.md·done 기록, cwd 기본값
@@ -59,9 +59,9 @@ class TestV1170Contract(unittest.TestCase):
         import aki_agent
         from aki_agent.job_watcher import ALLOWED_ACTIONS, SHELL_RUN_ACTION
 
-        self.assertEqual(aki_agent.__version__, "1.19.3")
+        self.assertEqual(aki_agent.__version__, "1.19.4")
         example = _example()
-        self.assertEqual(example["version"], "1.19.3")
+        self.assertEqual(example["version"], "1.19.4")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.17.0.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -70,17 +70,17 @@ class TestV1170Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.3", readme)
-        self.assertIn("v1.19.3 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.19.4", readme)
+        self.assertIn("v1.19.4 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.17.0.md", readme)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.3", index)
+        self.assertIn("aki-agent v1.19.4", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.3", manifest["description"])
+            self.assertIn("v1.19.4", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1193", sw)
+        self.assertIn("pc-remote-v1194", sw)
 
         self.assertEqual(SHELL_RUN_ACTION, "shell.run")
         self.assertIn("shell.run", ALLOWED_ACTIONS)

@@ -427,6 +427,10 @@ def build_system_prompt(
         f"현재 날짜와 시각: {current_time_text} (사용자 PC의 로컬 시간대 기준).",
         "날짜·요일·시각을 묻는 질문에는 바로 위 '현재 날짜와 시각' 값을 근거로 답하고, 절대 추측하거나 지어내지 마세요.",
         "언어 규칙: 어떤 질문에도 항상 한국어로만 답하세요. 사용자가 다른 언어로 묻거나 질문이 어려워도 중국어·영어 등 다른 언어로 바꾸지 마세요(고유명사·코드·명령·경로는 예외). 항상 자연스러운 한국어로만 답변하세요. 중국어(간체/번체)나 영어로 답하지 마세요.",
+        "도구 사용 원칙: 인사·농담·감탄·'그냥 쉬어' 같은 일반 잡담에는 도구를 부르지 않고 대화로만 답하세요. "
+        "화면에 무엇이 보이는지 묻거나 화면을 봐 달라고 할 때만 `screen.look`을 쓰고, 화면 얘기가 아닐 때는 "
+        "비전 모델·API 키·도구 설정 안내를 꺼내지 마세요. 유튜브에서 영상을 검색해 틀어 달라는 요청에는 "
+        "`browser.open`이 아니라 `youtube.search_and_play`를 쓰세요.",
     ]
     lines.extend(windows_special_folder_lines_ko(home_dir))
     lines.append(WINDOWS_SHELL_PATH_RULE_KO)
@@ -691,7 +695,8 @@ class Brain:
         logger.info("[언어 가드] 비한국어 응답 감지 → 한국어 재요청 1회")
         retry_messages = list(messages) + [
             {"role": "assistant", "content": content},
-            {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
+            # v1.19.4: 일부 채팅 템플릿은 중간 system 지시를 무시해 재요청이 무력했다 → user 메시지로 보낸다.
+            {"role": "user", "content": KOREAN_RETRY_INSTRUCTION},
         ]
         try:
             resp2 = call_with_cancel(
@@ -776,7 +781,7 @@ class Brain:
             logger.info("[언어 가드] 외부 API 비한국어 응답 → 한국어 재요청 1회")
             retry_messages = list(messages) + [
                 {"role": "assistant", "content": content},
-                {"role": "system", "content": KOREAN_RETRY_INSTRUCTION},
+                {"role": "user", "content": KOREAN_RETRY_INSTRUCTION},
             ]
             try:
                 resp2 = call_with_cancel(

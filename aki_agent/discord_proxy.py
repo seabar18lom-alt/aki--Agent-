@@ -110,6 +110,7 @@ HARD_BLOCKED_TOOL_NAMES: frozenset[str] = frozenset(
         "reminder.add",
         "reminder.cancel",
         "screen.look",
+        "youtube.search_and_play",
     }
 )
 

@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.19.3",
+  "version": "1.19.4",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -369,7 +369,7 @@
     "listen_device": "",
     "speak_device": "",
     "sample_rate": 16000,
-    "note": "v1.13.0 디코 대리 모드(Discord Proxy Mode): 디스코드 API·계정 토큰은 절대 건드리지 않고 오디오 입출력만 연결합니다. 듣기(listen_device, \"\"=자동 스테레오 믹스/루프백)로 디코에서 들리는 소리를 흘려듣고, \"아키야\" 호출어가 들릴 때만 STT → LLM(qwen2.5:7b) → TTS(v3)를 VB-Cable 가상 마이크(speak_device, \"\"=자동 CABLE Input)로 송출합니다. 호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않습니다. 디코에서 들어온 요청은 대화 전용 샌드박스로 file.*·shell.*·pilot.*·approval.*·agent.*·browser.* 등 모든 고위험 도구가 하드 차단됩니다. 기본 OFF. VB-Cable 미설치 시 HUD에 친절한 설치 안내가 표시되고 \"장치 미설치\" 상태로 멈춥니다. v1.19.3: wake_phrases(선택, 빈 목록=자동)는 호출어 변형 목록입니다. 비어 있고 wake_word가 기본값(\"아키야\")이면 일반 마이크(wake_word.phrases)와 같은 유사 발음 변형(아키야·아키아·아기야·악기야·아키·aki, 대소문자·공백·문장부호 무시)을 호출어로 인식하고, 커스텀 에이전트의 다른 wake_word(예: \"별이야\")면 그 이름만 인식합니다(아키 변형을 끌어오지 않음). 긴 구문을 먼저 제거합니다(\"아키야 오늘 날씨\" → \"오늘 날씨\"). 호출어 없는 평소 대화 비저장·LLM 0회와 샌드박스 하드 차단은 그대로입니다."
+    "note": "v1.13.0 디코 대리 모드(Discord Proxy Mode): 디스코드 API·계정 토큰은 절대 건드리지 않고 오디오 입출력만 연결합니다. 듣기(listen_device, \"\"=자동 스테레오 믹스/루프백)로 디코에서 들리는 소리를 흘려듣고, \"아키야\" 호출어가 들릴 때만 STT → LLM(qwen2.5:7b) → TTS(v3)를 VB-Cable 가상 마이크(speak_device, \"\"=자동 CABLE Input)로 송출합니다. 호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않습니다. 디코에서 들어온 요청은 대화 전용 샌드박스로 file.*·shell.*·pilot.*·approval.*·agent.*·browser.* 등 모든 고위험 도구가 하드 차단됩니다. 기본 OFF. VB-Cable 미설치 시 HUD에 친절한 설치 안내가 표시되고 \"장치 미설치\" 상태로 멈춥니다. v1.19.3: wake_phrases(선택, 빈 목록=자동)는 호출어 변형 목록입니다. 비어 있고 wake_word가 기본값(\"아키야\")이면 일반 마이크(wake_word.phrases)와 같은 유사 발음 변형(아키야·아키아·아기야·악기야·아키·aki, 대소문자·공백·문장부호 무시)을 호출어로 인식하고, 커스텀 에이전트의 다른 wake_word(예: \"별이야\")면 그 이름만 인식합니다(아키 변형을 끌어오지 않음). 긴 구문을 먼저 제거합니다(\"아키야 오늘 날씨\" → \"오늘 날씨\"). 호출어 없는 평소 대화 비저장·LLM 0회와 샌드박스 하드 차단은 그대로입니다. v1.19.4: 앱 시작 시 enabled=true면 HUD를 열지 않아도 오디오 장치 캐시를 갱신하고 VB-Cable 준비 상태를 확인해 흘려듣기 리스너를 자동 재개합니다(재시작 뒤 device_missing 방지). youtube.search_and_play도 하드 차단됩니다."
   },
   "tools": {
     "disabled": [],
@@ -381,7 +381,8 @@
     "browser_timeout_sec": 20,
     "browser_backend": "auto",
     "obscura_path": "",
-    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다. v1.12.0: browser_backend(auto 기본: obscura → playwright → stdlib)와 obscura_path(선택, 비어 있으면 tools/obscura/obscura.exe → PATH)를 추가했다. Obscura는 Apache-2.0 오픈소스 CLI(h4ckf0r0day/obscura v0.3.0)이며 73MB 바이너리는 압축에 번들하지 않는다. 사용자가 `aki-agent install-obscura`로 공식 릴리스 SHA-256 검증 후 tools/obscura에 설치하면 auto가 자동 탐지한다. browser.status로 활성 백엔드·경로·버전을 확인한다."
+    "youtube_enabled": true,
+    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다. v1.12.0: browser_backend(auto 기본: obscura → playwright → stdlib)와 obscura_path(선택, 비어 있으면 tools/obscura/obscura.exe → PATH)를 추가했다. Obscura는 Apache-2.0 오픈소스 CLI(h4ckf0r0day/obscura v0.3.0)이며 73MB 바이너리는 압축에 번들하지 않는다. 사용자가 `aki-agent install-obscura`로 공식 릴리스 SHA-256 검증 후 tools/obscura에 설치하면 auto가 자동 탐지한다. browser.status로 활성 백엔드·경로·버전을 확인한다. v1.19.4: youtube_enabled=false면 youtube.search_and_play(YouTube 검색 결과 HTML의 ytInitialData에서 첫 영상을 찾아 watch URL로 바로 재생) 도구를 등록하지 않는다. YouTube Data API 키·Playwright 없이 동작하며 videoId 11자 정규식 검증을 통과한 watch URL만 연다. 디코 대리 모드 샌드박스에서는 youtube.*가 하드 차단된다."
   },
   "memory": {
     "enabled": true,

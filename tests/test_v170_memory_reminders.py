@@ -176,9 +176,9 @@ class TestV170Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.3")
+        self.assertEqual(aki_agent.__version__, "1.19.4")
         example = _example()
-        self.assertEqual(example["version"], "1.19.3")
+        self.assertEqual(example["version"], "1.19.4")
         mem = example["memory"]
         self.assertIs(mem["enabled"], True)
         self.assertTrue(str(mem["db_path"]).endswith("aki_memory.db"))
@@ -238,7 +238,7 @@ class TestV170Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.3", readme)
+        self.assertIn("# aki-agent v1.19.4", readme)
         self.assertIn("v1.7.0 핵심 변경 (기억 · 리마인더 · 스케줄러", readme)
         self.assertIn("v1.6.0 핵심 변경 (LLM tool-call 루프", readme)
         self.assertIn("v1.5.0 핵심 변경 (Pilot 1", readme)
@@ -262,7 +262,7 @@ class TestV170Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.19.3")
+        self.assertEqual(cfg.version, "1.19.4")
         self.assertIs(cfg.memory["enabled"], True)
         self.assertIs(cfg.reminders["enabled"], True)
         self.assertEqual(cfg.reminders["poll_interval_sec"], 20)

@@ -929,6 +929,25 @@ _OPEN_VERB_RE = re.compile(
 _OPEN_SUBJECT_RE = re.compile(
     r"(웹\s?사이트|사이트|브라우저|크롬|엣지|메모장|계산기|탐색기|그림판|유튜브|네이버|구글|노션|카카오톡|카톡)"
 )
+# v1.19.4: 열기/켜기 뒤에 검색·재생 같은 후속 동작이 이어지는 복합 명령은 단발 '열기'로 가로채지 않는다.
+# 예: "유튜브 켜 가지고 페이커 최신 영상 틀어 줘", "유튜브 켜서 ~ 검색", "크롬 열고 ~ 찾아줘" → None(LLM 도구 루프).
+_COMPOUND_OPEN_FOLLOWUP_RE = re.compile(
+    r"(?:검색|찾아|찾고|틀어|재생|플레이|불러|보여|영상|최신|노래|음악|목록|뉴스|확인|"
+    r"켜서|켜\s*가지고|켜\s*놓고|켜고|열어서|열고|틀고)"
+)
+# "크롬 열고 ~ 찾아줘"처럼 '열고/켜서' + 후속 동작이 이어지는 연결형 복합 명령
+_OPEN_LINK_VERB_RE = re.compile(r"(?:열고|켜고|열어서|켜서|켜\s*가지고|켜\s*놓고|띄우고|실행하고)")
+_OPEN_FOLLOWUP_ACTION_RE = re.compile(
+    r"(?:검색|찾아|찾고|틀어|재생|플레이|불러|보여|영상|최신|노래|음악|목록|뉴스|확인)"
+)
+
+
+def _is_compound_open_command(text: str) -> bool:
+    """열기/켜기 동사 뒤에 검색·재생 등 후속 동작이 이어지는 복합 명령인지 판별한다."""
+    t = _normalize_text(text)
+    if not t or not _COMPOUND_OPEN_FOLLOWUP_RE.search(t):
+        return False
+    return True
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _DOMAIN_RE = re.compile(r"\b([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s\"'<>]*)?)\b", re.IGNORECASE)
 _SEARCH_RE = re.compile(
@@ -986,7 +1005,18 @@ def detect_pc_intent(text: str) -> SkydiveIntent | None:
         if m3:
             return SkydiveIntent("type", arg=m3.group(1).strip(), label="텍스트 입력")
         return SkydiveIntent("type", arg="", label="텍스트 입력")
+    if (
+        _OPEN_LINK_VERB_RE.search(t)
+        and _OPEN_FOLLOWUP_ACTION_RE.search(t)
+        and (_OPEN_SUBJECT_RE.search(t) or _URL_RE.search(t) or _DOMAIN_RE.search(t))
+    ):
+        # v1.19.4: "크롬 열고 ~ 찾아줘", "유튜브 켜서 ~ 검색"처럼 열기/켜기 뒤에 후속 동작이 이어지는 복합 명령
+        return None
     if _OPEN_VERB_RE.search(t) and (_OPEN_SUBJECT_RE.search(t) or _URL_RE.search(t) or _DOMAIN_RE.search(t)):
+        # v1.19.4: "유튜브 켜 가지고 ~ 틀어 줘" 같은 복합 명령은 Skydive 단발 열기로 가로채지 않고
+        # LLM 도구 루프(youtube.search_and_play 등)가 뒷말까지 처리하게 넘긴다.
+        if _is_compound_open_command(t):
+            return None
         url = _URL_RE.search(t)
         if url:
             return SkydiveIntent("open", arg=url.group(0), label=f"{url.group(0)} 열기")
@@ -1021,6 +1051,57 @@ def detect_pc_intent(text: str) -> SkydiveIntent | None:
 def _is_sensitive_control(text: str) -> bool:
     low = str(text or "").lower()
     return any(kw in low for kw in SENSITIVE_CONTROL_KEYWORDS)
+
+
+def _has_batchim(word: str) -> bool:
+    """마지막 글자에 받침이 있는지(한글 음절·숫자 발음 기준) — 조사 을/를 선택용."""
+    s = str(word or "").strip()
+    if not s:
+        return False
+    ch = s[-1]
+    if "가" <= ch <= "힣":
+        return (ord(ch) - 0xAC00) % 28 != 0
+    if ch.isdigit():
+        return ch in "013678"
+    return False
+
+
+def _object_particle(word: str) -> str:
+    return "을" if _has_batchim(word) else "를"
+
+
+def format_control_success_ko(plan: dict[str, Any] | None, desc: str = "") -> str:
+    """v1.19.4: PC 조작 성공 응답을 깔끔한 한국어 한 문장으로 정리한다(raw JSON·기술 로그 금지).
+
+    예: open_via_run(\"https://www.youtube.com\", \"유튜브 열기\") → \"유튜브를 열었어요.\"
+    """
+    data = plan if isinstance(plan, dict) else {}
+    op = str(data.get("op") or "").strip()
+    if op == "open_via_run":
+        label = str(desc or "").strip()
+        if label.endswith(" 열기"):
+            label = label[:-3].strip()
+        subject = label or str(data.get("target") or "").strip()
+        if subject.lower().startswith(("http://", "https://")):
+            return f"{subject} 페이지를 열었어요."
+        if subject:
+            return f"{subject}{_object_particle(subject)} 열었어요."
+        return "열었어요."
+    if op == "search":
+        query = str(data.get("query") or "").strip()
+        if query:
+            return f"'{query}'{_object_particle(query)} 검색했어요."
+        return "검색했어요."
+    if op == "type":
+        text = str(data.get("text") or "").strip()
+        short = text[:40] + ("…" if len(text) > 40 else "")
+        if short:
+            return f"'{short}'{_object_particle(short)} 입력했어요."
+        return "입력했어요."
+    if op == "click":
+        return f"({data.get('x')}, {data.get('y')}) 위치를 클릭했어요."
+    clean = re.sub(r"\s+", " ", str(desc or "")).strip()
+    return f"했어요: {clean}" if clean else "완료했어요."
 
 
 # ---------------------------------------------------------------------------
@@ -1218,13 +1299,11 @@ class SkydiveBridge:
             for res in results:
                 if res is not None and res.is_error:
                     raise SkydiveRpcError(self._limit(res.text() or "PC 조작이 거절됐어요."))
-            lines = [f"했어요: {desc}"]
+            # v1.19.4: raw JSON({"focus":...})·'Monitor 1: input sent.' 같은 내부 기술 로그를 답변에 붙이지 않는다.
+            lines = [format_control_success_ko(plan, desc)]
             for res in results:
                 if res is None:
                     continue
-                txt = res.text()
-                if txt:
-                    lines.append(self._limit(txt))
                 for path in res.saved_images:
                     lines.append(f"결과 화면 저장: {path}")
             if tracker is not None:

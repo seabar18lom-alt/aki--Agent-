@@ -494,7 +494,10 @@ class TestSkydiveBridge(unittest.TestCase):
             self.assertIsNotNone(resp)
             self.assertTrue(resp.ok)
             self.assertEqual(resp.kind, "open")
-            self.assertIn("했어요: 메모장 열기", resp.text)
+            # v1.19.4: raw JSON·기술 로그 없이 깔끔한 한국어 한 문장
+            self.assertEqual(resp.text, "메모장을 열었어요.")
+            self.assertNotIn("{", resp.text)
+            self.assertNotIn("input sent", resp.text)
             names = [n for n, _ in mock.tool_calls]
             # (첫 조작 전 스크린샷) → WIN+R → (새 실행 창) 스크린샷 → 입력(notepad) → ENTER
             self.assertEqual(names, ["screenshot", "keyboard", "screenshot", "keyboard", "keyboard"])

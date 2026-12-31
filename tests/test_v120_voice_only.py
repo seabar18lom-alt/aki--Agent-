@@ -42,9 +42,9 @@ class TestV120VersionAndDocs(unittest.TestCase):
     def test_version_example_and_changelog_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.3")
+        self.assertEqual(aki_agent.__version__, "1.19.4")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.19.3")
+        self.assertEqual(example["version"], "1.19.4")
         changelog = PKG_ROOT / "CHANGELOG_v1.2.0.md"
         self.assertTrue(changelog.is_file())
         text = changelog.read_text(encoding="utf-8")
@@ -53,7 +53,7 @@ class TestV120VersionAndDocs(unittest.TestCase):
 
     def test_readme_describes_voice_only(self) -> None:
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.3", readme)
+        self.assertIn("# aki-agent v1.19.4", readme)
         self.assertIn("보이스 전용", readme)
         # v0.7.3 역사 항목에는 당시 버튼 설명이 남아 있되, v1.2.0에서 제거됐다고 명시해야 한다.
         self.assertIn("v1.2.0에서 `대화창 열기`도 제거", readme)

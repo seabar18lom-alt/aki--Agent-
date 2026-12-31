@@ -1,4 +1,23 @@
-r"""aki-agent v1.19.3 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식 (일반 마이크와 동일한 6개 변형 + 긴 구문 우선 제거).
+r"""aki-agent v1.19.4 — ▶️ 유튜브 검색·바로 재생 도구(`youtube.search_and_play`) · 복합 명령 가로채기/기술 로그 낭독 수정 · 시작 시 디코 대리 모드 자동 재개 · 한국어 가드·screen.look 오탐 완화.
+
+v1.19.4 (2026-12-31, 하연님 제보 "유튜브 켜서 페이커 최신영상 틀라는데 못알아먹네" + v1.19.3 검증 중 발견):
+1) `aki_agent/youtube_tools.py` 신규 — `youtube.search_and_play(query, latest=False)`: YouTube Data API 키·Playwright 없이
+   `https://www.youtube.com/results?search_query=...` HTML의 `ytInitialData` JSON(`videoRenderer`)에서 첫 영상의 11자 videoId·제목을
+   뽑아 `https://www.youtube.com/watch?v={video_id}`(`^[A-Za-z0-9_-]{11}$` 검증)만 조합해 기본 브라우저로 바로 연다(재생).
+   최신 요청은 업로드 날짜순 `sp` 정렬(실측으로 단일 인코딩 `CAI%3D` 사용 — `CAI%253D`는 이중 인코딩으로 정렬이 무시됨).
+   결과가 없거나 HTML을 해석하지 못하면 검색 페이지 URL로 폴백. `browser.open`으로 유튜브를 열지 말라고 도구 설명에 명시.
+   디코 대리 모드 샌드박스는 `youtube.` 접두사·`youtube.search_and_play` 하드 차단 유지.
+2) `aki_agent/skydive.py` — "유튜브 켜 가지고 페이커 최신 영상 틀어 줘", "크롬 열고 ~ 찾아줘" 같은 복합 명령은 단발 열기로
+   가로채지 않고 None(LLM 도구 루프)으로 넘긴다. 성공 응답은 raw JSON(`{"focus":...}`)·`Monitor 1: input sent.` 같은
+   내부 로그 없이 "유튜브를 열었어요."처럼 한국어 한 문장으로 정리(스크린샷 저장 경로만 필요 시 유지).
+3) `aki_agent/tray_app.py` — 앱 시작 시 `discord_proxy.enabled=true`면 HUD를 열지 않아도 장치 캐시 자동 갱신 → 엔진 probe →
+   VB-Cable이 준비됐으면 흘려듣기 리스너(`_start_discord_proxy_runtime`)를 자동 시작해 재시작 뒤 `device_missing`에 머물지 않는다.
+4) 한국어 가드 · screen.look — 한국어 재요청 지시를 `user` 메시지로 보내고 도구 재호출을 막으며, 원문에 의미 있는 한국어가 있으면
+   "죄송해요, 답변을 한국어로 정리하지 못했어요." 대신 원문을 돌려준다. `browser.extract`·`GEMINI_API_KEY` 같은 기술 토큰은
+   언어 판정에서 제외. 시스템 프롬프트·`screen.look` 설명에 "일반 잡담에는 도구를 부르지 말고, 화면을 물을 때만 screen.look"을 보강.
+5) 버전 1.19.4 · `CHANGELOG_v1.19.4.md` · `tests/test_v1194_youtube_discord_guard.py`.
+
+v1.19.3 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식 (일반 마이크와 동일한 6개 변형 + 긴 구문 우선 제거).
 
 v1.19.3 (2026-12-31, 하연님 승인 "그랴" — 친구와 디코 대리 모드 테스트에서 호출어 무반응 수정):
 1) `aki_agent/discord_proxy.py`: `contains_wake_word`/`strip_wake_word`가 `discord_proxy.wake_word` 기본값(`"아키야"`)일 때
@@ -521,4 +540,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.3"
+__version__ = "1.19.4"
