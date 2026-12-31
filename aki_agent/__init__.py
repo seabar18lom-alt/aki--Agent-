@@ -1,6 +1,20 @@
-r"""aki-agent v1.19.4 — ▶️ 유튜브 검색·바로 재생 도구(`youtube.search_and_play`) · 복합 명령 가로채기/기술 로그 낭독 수정 · 시작 시 디코 대리 모드 자동 재개 · 한국어 가드·screen.look 오탐 완화.
+r"""aki-agent v1.19.5 — 🖥️ HUD 설정 탭 버튼 글자 소실(빈 박스) 수정 — 설정 페이지 QScrollArea + hudButton 최소 높이 방어.
 
-v1.19.4 (2026-12-31, 하연님 제보 "유튜브 켜서 페이커 최신영상 틀라는데 못알아먹네" + v1.19.3 검증 중 발견):
+v1.19.5 (2026-12-31, 하연님 제보 "대화 분위기 프리셋 이쪽 버튼이 좀 깨졌다" 스크린샷):
+1) `aki_agent/hud_window.py` `_build_settings_page`: 설정 탭 내용 전체를 `QScrollArea#hudScroll`(위젯 리사이즈 · 가로 스크롤바 끔 ·
+   프레임 없음 · 배경 투명 · 슬림 나전 스크롤바)로 감쌌다. v1.19.2에서 `🔊 아키 목소리 크기` 패널(+92px)이 추가되며 세로 요구 높이
+   (sizeHint 583 / minimumSizeHint 566)가 기본 창 860×600의 스택 가용 높이(511px)를 넘어, 몰렸던 두 줄 버튼 5개
+   (`📍 위젯 위치 초기화`, `간결 답변 모드 OFF`, `기본 비서`, `친근(반말·장난)`, `야간(잔잔)`)가 33px → 11~13px까지 압축되어
+   Qt가 라벨 글자를 그리지 않던 문제(빈 박스)를 근본 해결. 이제 기본 창·최소 창(720×480)에서도 버튼은 33px을 유지하고 내용이 스크롤된다.
+2) `build_hud_stylesheet()`: `QPushButton#hudButton`에 `min-height: 14px`(내용 14 + 패딩 14 + 테두리 2 = 최소 30px) 방어 추가.
+   QScrollArea#hudScroll 배경 투명 + 8px 슬림 스크롤바 QSS 추가(기존 나전 톤 유지).
+3) 기존 기능·설정 무손상: youtube.search_and_play · discord_proxy 자동 재개(호출어 6종) · voice.output_volume 슬라이더 ·
+   qwen2.5:14b-instruct-q4_K_M · 한국어 가드 · screen.look 규칙 그대로.
+4) 버전 1.19.5 · `CHANGELOG_v1.19.5.md` · `tests/test_v1195_hud_settings_scroll.py`.
+
+v1.19.4 — ▶️ 유튜브 검색·바로 재생 도구(`youtube.search_and_play`) · 복합 명령 가로채기/기술 로그 낭독 수정 · 시작 시 디코 대리 모드 자동 재개 · 한국어 가드·screen.look 오탐 완화.
+
+v1.19.4 (2026-12-31, " 하연님 제보 "유튜브 켜서 페이커 최신영상 틀라는데 못알아먹네" + v1.19.3 검증 중 발견):
 1) `aki_agent/youtube_tools.py` 신규 — `youtube.search_and_play(query, latest=False)`: YouTube Data API 키·Playwright 없이
    `https://www.youtube.com/results?search_query=...` HTML의 `ytInitialData` JSON(`videoRenderer`)에서 첫 영상의 11자 videoId·제목을
    뽑아 `https://www.youtube.com/watch?v={video_id}`(`^[A-Za-z0-9_-]{11}$` 검증)만 조합해 기본 브라우저로 바로 연다(재생).
@@ -540,4 +554,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.4"
+__version__ = "1.19.5"

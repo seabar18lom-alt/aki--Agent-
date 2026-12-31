@@ -1,10 +1,10 @@
-/* aki-agent v1.19.4 PC 리모컨 PWA 서비스워커 — network-first 전략
+/* aki-agent v1.19.5 PC 리모컨 PWA 서비스워커 — network-first 전략
  *
  * 구버전 캐시가 새 UI를 가리는 "캐시 고착"을 막기 위해, 정적 셸이라도 항상 네트워크를 먼저
  * 시도하고 성공하면 캐시를 조용히 갱신한다. 네트워크가 없을 때만 캐시로 폴백한다.
  * /api/* 와 GET 이외의 요청은 절대 캐시하지 않는다(토큰 인증·스크린샷·오디오 포함).
  */
-const CACHE_NAME = "pc-remote-v1194";
+const CACHE_NAME = "pc-remote-v1195";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

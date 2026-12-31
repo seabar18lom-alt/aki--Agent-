@@ -494,7 +494,7 @@ class TestSkydiveBridge(unittest.TestCase):
             self.assertIsNotNone(resp)
             self.assertTrue(resp.ok)
             self.assertEqual(resp.kind, "open")
-            # v1.19.4: raw JSON·기술 로그 없이 깔끔한 한국어 한 문장
+            # v1.19.5: raw JSON·기술 로그 없이 깔끔한 한국어 한 문장
             self.assertEqual(resp.text, "메모장을 열었어요.")
             self.assertNotIn("{", resp.text)
             self.assertNotIn("input sent", resp.text)

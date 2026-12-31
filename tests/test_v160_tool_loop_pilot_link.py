@@ -298,9 +298,9 @@ class TestV160Contract(unittest.TestCase):
     def test_version_example_config_changelog_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.4")
+        self.assertEqual(aki_agent.__version__, "1.19.5")
         example = _example()
-        self.assertEqual(example["version"], "1.19.4")
+        self.assertEqual(example["version"], "1.19.5")
         brain = example["brain"]
         self.assertIs(brain["concise_mode"], False)
         tl = brain["tool_loop"]
@@ -356,7 +356,7 @@ class TestV160Contract(unittest.TestCase):
         from aki_agent.config import load_config
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.4", readme)
+        self.assertIn("# aki-agent v1.19.5", readme)
         self.assertIn("v1.6.0 핵심 변경 (LLM tool-call 루프", readme)
         self.assertIn("v1.5.0 핵심 변경 (Pilot 1", readme)
         self.assertIn("v1.4.0 핵심 변경 (Voice 2.0 + HUD 미니 상태창 — 보이스 전용 유지)", readme)
@@ -367,7 +367,7 @@ class TestV160Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.19.4")
+        self.assertEqual(cfg.version, "1.19.5")
         self.assertIs(cfg.brain["concise_mode"], False)
         self.assertEqual(cfg.brain["tool_loop"]["max_tool_rounds"], 12)
 

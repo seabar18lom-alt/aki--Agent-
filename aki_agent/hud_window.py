@@ -761,6 +761,7 @@ def build_hud_stylesheet() -> str:
         background-color: rgba(14, 44, 58, 150);
         border: 1px solid rgba(92, 225, 230, 90);
         border-radius: 11px;
+        min-height: 14px;
         padding: 7px 12px;
         font-size: 12px;
         font-weight: bold;
@@ -894,6 +895,40 @@ def build_hud_stylesheet() -> str:
     QSlider#hudSlider::handle:horizontal:hover {
         background-color: #FFFFFF;
         border: 1px solid rgba(126, 231, 200, 240);
+    }
+    /* v1.19.5: 설정 탭 스크롤 영역 — 배경 투명 + 슬림 나전 스크롤바 */
+    QScrollArea#hudScroll {
+        background-color: transparent;
+        border: none;
+    }
+    QScrollArea#hudScroll > QWidget > QWidget,
+    QScrollArea#hudScroll QWidget#qt_scrollarea_viewport,
+    QWidget#settingsPage {
+        background-color: transparent;
+    }
+    QScrollArea#hudScroll QScrollBar:vertical {
+        background: transparent;
+        width: 8px;
+        margin: 2px 0 2px 0;
+        border: none;
+    }
+    QScrollArea#hudScroll QScrollBar::handle:vertical {
+        background-color: rgba(92, 225, 230, 110);
+        border-radius: 4px;
+        min-height: 24px;
+    }
+    QScrollArea#hudScroll QScrollBar::handle:vertical:hover {
+        background-color: rgba(126, 231, 200, 190);
+    }
+    QScrollArea#hudScroll QScrollBar::add-line:vertical,
+    QScrollArea#hudScroll QScrollBar::sub-line:vertical {
+        height: 0px;
+        background: none;
+        border: none;
+    }
+    QScrollArea#hudScroll QScrollBar::add-page:vertical,
+    QScrollArea#hudScroll QScrollBar::sub-page:vertical {
+        background: transparent;
     }
     QLabel#logView {
         color: #BFE7EE;
@@ -1835,10 +1870,19 @@ def create_hud_window(
             return page
 
         def _build_settings_page(self) -> Any:
+            # v1.19.5: 기본 창(860×600)에서도 버튼이 찌그러지지 않도록 설정 내용을 QScrollArea로 감싼다.
+            # (v1.19.2에서 목소리 크기 패널이 추가되며 세로 요구 높이가 스택 가용 높이 511px를 넘었고,
+            #  QPushButton#hudButton이 11px까지 압축돼 라벨이 그려지지 않던 문제)
+            scroll = QScrollArea()
+            scroll.setObjectName("hudScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             page = QWidget()
             page.setObjectName("settingsPage")
             lay = QVBoxLayout(page)
-            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setContentsMargins(0, 0, 8, 0)
             lay.setSpacing(10)
             title = QLabel("⚙️ 설정 · 모델 · 분위기")
             title.setObjectName("hudTitle")
@@ -1981,12 +2025,13 @@ def create_hud_window(
             fkey.setObjectName("panelTitle")
             fhint = QLabel("이름·호출어·성격·목소리·초상·테마 → 패키지 1개")
             fhint.setObjectName("hintLabel")
+            # v1.19.5: 폰트 메트릭이 넓은 환경에서도 가로로 넘치지 않게 남는 폭만큼만 쓰고 줄어들 수 있도록 한다.
+            fhint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.btn_factory = QPushButton("🧩 새 에이전트 만들기 (Factory)")
             self.btn_factory.setObjectName("hudButton")
             self.btn_factory.clicked.connect(self._on_open_factory_clicked)
             fl.addWidget(fkey)
-            fl.addWidget(fhint)
-            fl.addStretch(1)
+            fl.addWidget(fhint, 1)
             fl.addWidget(self.btn_factory)
             lay.addWidget(factory_panel)
 
@@ -2001,6 +2046,8 @@ def create_hud_window(
             rkey.setObjectName("panelTitle")
             self.remote_url_label = QLabel("주소: http://127.0.0.1:8765 (대기)")
             self.remote_url_label.setObjectName("panelValue")
+            # v1.19.5: 긴 주소가 들어와도 가로 스크롤/잘림 없이 남는 폭에 맞춰 줄어들도록 한다.
+            self.remote_url_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.btn_copy_remote = QPushButton("📋 주소·토큰 복사")
             self.btn_copy_remote.setObjectName("hudButton")
             self.btn_copy_remote.clicked.connect(self._on_copy_remote_clicked)
@@ -2018,7 +2065,10 @@ def create_hud_window(
 
             lay.addStretch(1)
             self._sync_tone_buttons()
-            return page
+            scroll.setWidget(page)
+            self.settings_scroll = scroll
+            self.settings_page = page
+            return scroll
 
         def _build_update_page(self) -> Any:
             page = QWidget()

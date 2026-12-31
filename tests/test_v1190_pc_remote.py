@@ -1,4 +1,4 @@
-"""aki-agent v1.19.4 테스트 — 📱 「PC 리모컨」 4탭 개편 + Agent Factory 블루프린트 주입.
+"""aki-agent v1.19.5 테스트 — 📱 「PC 리모컨」 4탭 개편 + Agent Factory 블루프린트 주입.
 
 1. 버전/문서/체인지로그/README/PWA/4탭 HTML 계약(1.19.0 · sw.js network-first · 터치 타깃 44px)
 2. 블루프린트 로더·검증(파일 > blueprint_path > agent.json 파생 > 기본값 · 색/경로/탭/버튼판 화이트리스트)
@@ -37,9 +37,9 @@ class TestV1190Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.4")
+        self.assertEqual(aki_agent.__version__, "1.19.5")
         example = _example()
-        self.assertEqual(example["version"], "1.19.4")
+        self.assertEqual(example["version"], "1.19.5")
         self.assertEqual(example["remote_api"]["blueprint_path"], "")
         self.assertIs(example["remote_api"]["deck_allow_power"], True)
         self.assertIn("v1.19.0", example["remote_api"]["note"])
@@ -67,8 +67,8 @@ class TestV1190Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.4", readme)
-        self.assertIn("v1.19.4 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.19.5", readme)
+        self.assertIn("v1.19.5 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.19.0.md", readme)
         for token in ("PC 데크", "pc_deck", "remote_blueprint", "/api/blueprint", "network-first", "44px"):
             self.assertIn(token, readme, token)
@@ -144,7 +144,7 @@ class TestV1190Contract(unittest.TestCase):
         self.assertIn("aki_remote_token_v1", js)
 
         # sw.js network-first 계약
-        self.assertIn("pc-remote-v1194", sw)
+        self.assertIn("pc-remote-v1195", sw)
         self.assertIn("network-first", sw)
         self.assertLess(sw.index("fetch(request)"), sw.index("caches.match(request)"))
         self.assertIn("/api/", sw)
@@ -163,7 +163,7 @@ class TestV1190Contract(unittest.TestCase):
             m = json.loads(_web(name))
             self.assertEqual(m["name"], "PC 리모컨")
             self.assertEqual(m["short_name"], "PC 리모컨")
-            self.assertIn("1.19.4", m["description"])
+            self.assertIn("1.19.5", m["description"])
             self.assertIn("/aki-avatar.png", [ic["src"] for ic in m["icons"]])
 
 

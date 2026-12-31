@@ -1,7 +1,7 @@
-"""aki-agent v1.19.4 테스트 — 유튜브 검색·바로 재생(youtube.search_and_play) · 복합 명령 가로채기/JSON 비노출 ·
+"""aki-agent v1.19.5 테스트 — 유튜브 검색·바로 재생(youtube.search_and_play) · 복합 명령 가로채기/JSON 비노출 ·
 시작 시 디코 대리 모드 자동 재개 · 한국어 가드·screen.look 오탐 완화.
 
-1. 버전/문서/체인지로그/README/PWA 계약(1.19.4)
+1. 버전/문서/체인지로그/README/PWA 계약(1.19.5)
 2. youtube_tools: 검색 URL·최신 정렬 sp·ytInitialData 파싱·정규식 폴백·비정상 videoId 차단·검색 페이지 폴백·보안 경계·디코 차단
 3. skydive: 복합 명령 None 통과·단발 열기 유지·깨끗한 한국어 한 문장(JSON/기술 로그 비노출)
 4. tray_app: 시작 시 디코 대리 모드 자동 재개(enabled·비활성·장치 없음·예외·Qt 오프스크린 시그널 배선)
@@ -46,30 +46,30 @@ class TestV1194Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.4")
+        self.assertEqual(aki_agent.__version__, "1.19.5")
         example = _example()
-        self.assertEqual(example["version"], "1.19.4")
+        self.assertEqual(example["version"], "1.19.5")
         self.assertIs(example["tools"]["youtube_enabled"], True)
         self.assertIn("youtube.search_and_play", example["tools"]["note"])
 
-        changelog = (PKG_ROOT / "CHANGELOG_v1.19.4.md").read_text(encoding="utf-8")
+        changelog = (PKG_ROOT / "CHANGELOG_v1.19.5.md").read_text(encoding="utf-8")
         for token in ("youtube.search_and_play", "device_missing", "한국어 가드", "screen.look", "복합 명령"):
             self.assertIn(token, changelog, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.4", readme)
-        self.assertIn("v1.19.4 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.19.4.md", readme)
+        self.assertIn("# aki-agent v1.19.5", readme)
+        self.assertIn("v1.19.5 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.19.5.md", readme)
         self.assertIn("youtube.search_and_play", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.19.4", index)
-        self.assertIn(">v1.19.4<", index)
+        self.assertIn("aki-agent v1.19.5", index)
+        self.assertIn(">v1.19.5<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.19.4", manifest["description"])
+            self.assertIn("v1.19.5", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1194", sw)
+        self.assertIn("pc-remote-v1195", sw)
         self.assertNotIn("pc-remote-v1193", sw)
 
 
