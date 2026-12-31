@@ -2866,6 +2866,8 @@ def create_hud_window(
             if not callable(self._actions.get("set_mic_muted")):
                 self.set_status_message(MIC_ACTION_UNAVAILABLE_KO)
                 self.last_action_result = {"ok": False, "message": MIC_ACTION_UNAVAILABLE_KO}
+                # 실제로 바꿀 수단이 없으면 버튼 체크도 되돌린다(가짜 상태 표시 금지).
+                self._apply_mic_button(not target)
                 return None
             res = self._invoke("set_mic_muted", target)
             norm = normalize_result(res)
