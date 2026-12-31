@@ -943,7 +943,7 @@ class TestDiscordProxyEngine(unittest.TestCase):
         # v1.19.5: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
         # v1.20.0: 기본 호출어일 때는 하연님을 부르는 이름(기본 하연·희연)도 리스너 호출어에 함께 넣는다.
         self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
-        self.assertEqual(wcfg.phrases[6:], ["하연", "희연"])
+        self.assertEqual(wcfg.phrases[6:], ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"])
         self.assertEqual(wcfg.ack_phrases, [])
         self.assertEqual(wcfg.input_device, "스테레오 믹스")
         # 커스텀 호출어에는 아키 변형을 끌어오지 않는다.

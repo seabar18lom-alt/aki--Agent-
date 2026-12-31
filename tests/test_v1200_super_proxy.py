@@ -308,7 +308,28 @@ class TestOwnerPhrases(unittest.TestCase):
         wcfg = dp.build_discord_proxy_wake_config(base, {"wake_word": "별이야"})
         self.assertEqual(wcfg.phrases, ["별이야"])
         default_cfg = dp.build_discord_proxy_wake_config(base, {"wake_word": "아키야"})
-        self.assertEqual(default_cfg.phrases[-2:], ["하연", "희연"])
+        self.assertEqual(
+            default_cfg.phrases[6:],
+            ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"],
+        )
+        # 리스너의 '짧은 호출어는 단독일 때만' 규칙은 끄고(이름 호격은 엔진이 판정), 문장 맨 앞 규칙은 유지한다.
+        self.assertFalse(default_cfg.short_phrase_alone)
+        self.assertTrue(default_cfg.mention_guard)
+
+    def test_listener_accepts_vocative_names(self) -> None:
+        from aki_agent.wake_word import detect_wake
+
+        cfg = dp.DiscordProxyConfig.from_mapping({"owner_nicknames": ["하연", "희연", "김하연"]})
+        phrases = dp.owner_listener_phrases(cfg)
+        self.assertIn("희연아", phrases)
+        self.assertIn("김하연씨", phrases)
+        for text in ("희연아 뭐해", "하연님 계세요", "김하연씨 계세요", "저기 하연아"):
+            with self.subTest(text=text):
+                det = detect_wake(text, phrases, mention_guard=True, short_phrase_alone=False)
+                self.assertTrue(det.matched, det)
+        # 3인칭 언급·문장 중간 스친 이름은 리스너 단계에서도 호출로 보지 않는다.
+        self.assertFalse(detect_wake("희연이가 어디 갔어", phrases, mention_guard=True, short_phrase_alone=False).matched)
+        self.assertFalse(detect_wake("그런데 희연아 말이야", phrases, mention_guard=True, short_phrase_alone=False).matched)
 
     def test_foreign_wake_word_is_not_continuation(self) -> None:
         clock = _FakeClock()

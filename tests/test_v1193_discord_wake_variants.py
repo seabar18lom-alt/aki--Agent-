@@ -535,7 +535,7 @@ class TestBuildProxyWakeConfigV1193(unittest.TestCase):
         wcfg = dp.build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
         # v1.20.0: 기본 호출어 뒤에 하연님을 부르는 이름(기본 하연·희연)이 이어진다.
         self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
-        self.assertEqual(wcfg.phrases[6:], ["하연", "희연"])
+        self.assertEqual(wcfg.phrases[6:], ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"])
         self.assertEqual(base.phrases, ["아키야", "헤이 아키"])  # 원본 불변
         self.assertEqual(wcfg.ack_phrases, [])
         self.assertEqual(wcfg.input_device, "스테레오 믹스")

@@ -76,6 +76,8 @@ DEFAULT_AWAY_REPLY = (
 #: 이름을 '부르는 형태'로만 호출어로 인정하는 어미(희연아·희연님·김하연씨·하연이야 …).
 #: '희연이가', '희연이는'처럼 3인칭으로 언급한 형태는 호출어가 아니다(대화 중 잦은 오반응 방지).
 OWNER_CALL_SUFFIXES: frozenset[str] = frozenset({"", "야", "아", "님", "씨", "이야", "요"})
+#: STT 리스너 호출어 목록에 함께 넣을 호격 변형(리스너는 자기 phrases에 있는 말만 넘긴다).
+OWNER_LISTENER_SUFFIXES: tuple[str, ...] = ("아", "야", "님", "씨")
 DEFAULT_AWAY_COOLDOWN_SEC = 60
 DEFAULT_FOLLOW_UP_SEC = 20
 DEFAULT_FOLLOW_UP_MAX = 3
@@ -380,6 +382,28 @@ def resolve_owner_phrases(config: Any = None) -> list[str]:
     if not bool(getattr(raw, "owner_wake_enabled", True)):
         return []
     return normalize_nicknames(list(getattr(raw, "owner_nicknames", []) or []))
+
+
+def owner_listener_phrases(config: Any = None) -> list[str]:
+    """v1.20.0: STT 리스너(`wake_word`)에 넣을 이름 호출어 목록을 만든다.
+
+    리스너는 자기 `phrases`에 적힌 말이 들려야만 `on_result`를 부르므로, 이름만 넣으면
+    `"희연아 뭐 해"`가 리스너의 `short_phrase_alone` 단계에서 걸러질 수 있다. 그래서 호격 변형
+    (`희연아`·`희연님`·`희연씨`·`희연야`)을 함께 넣는다. 실제 대화/자리비움 판정은 엔진의
+    `classify_proxy_utterance`(부르는 형태만 인정)가 다시 한다.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in resolve_owner_phrases(config):
+        candidates = [name]
+        if not name.endswith(("님", "씨", "아", "야")):
+            candidates += [name + suffix for suffix in OWNER_LISTENER_SUFFIXES]
+        for cand in candidates:
+            key = _squash_no_space(unicodedata.normalize("NFKC", cand))
+            if key and key not in seen:
+                seen.add(key)
+                out.append(cand)
+    return out
 
 
 def _find_vocative_match(
@@ -1556,11 +1580,14 @@ def build_discord_proxy_wake_config(
         "".join(str(p).split()).lower() for p in DISCORD_PROXY_DEFAULT_WAKE_PHRASES
     }
     if include_owner_phrases and is_default_wake:
-        for owner_phrase in resolve_owner_phrases(pcfg):
+        for owner_phrase in owner_listener_phrases(pcfg):
             if owner_phrase not in phrases:
                 phrases.append(owner_phrase)
     base_dict["phrases"] = phrases
     base_dict["ack_phrases"] = []
+    # v1.20.0: 이름·짧은 호출어 판정은 엔진(`classify_proxy_utterance`)이 호격 형태로 더 정확히 하므로,
+    # 리스너 단계의 `short_phrase_alone`(짧은 호출어는 단독일 때만)만 끈다. `mention_guard`(문장 맨 앞)는 그대로.
+    base_dict["short_phrase_alone"] = False
     base_dict["auto_hide_sec"] = max(1.0, float(base_dict.get("auto_hide_sec", 15.0) or 15.0))
     if listen_device:
         base_dict["input_device"] = str(listen_device).strip()
@@ -1653,6 +1680,8 @@ __all__ = [
     "DEFAULT_OWNER_DISPLAY_NAME",
     "DEFAULT_OWNER_NICKNAMES",
     "OWNER_CALL_SUFFIXES",
+    "OWNER_LISTENER_SUFFIXES",
+    "owner_listener_phrases",
     "PROXY_SYSTEM_NOTE_KO",
     "SANDBOX_PRIVATE_TOOLS",
     "build_proxy_prompt",
