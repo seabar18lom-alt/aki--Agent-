@@ -1,6 +1,11 @@
-# aki-agent v1.19.0
+# aki-agent v1.19.1
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 「PC 리모컨」 4탭 PWA·Android 리모컨(PC 데크 · 에이전트 탭 · 승인 · 설정, Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.19.1 핵심 변경 (🔊 아키 목소리만 따로 조절하는 음량 설정 `voice.output_volume`)
+- **새 설정 `voice.output_volume`** (`config/agent.json`, 0.0~1.5 실수, 기본 1.0): PC 전체 볼륨(Windows 볼륨)은 그대로 두고 **아키 목소리만** 낮추거나 키웁니다. `0.0`=무음 · `1.0`=기존과 동일 · `1.5`=최대 1.5배. 값을 바꾼 뒤 아키 앱(`AkiAgent.exe`)을 재시작하면 적용되며, 자동 업데이트는 `config/agent.json`을 보존합니다.
+- **구현 (`aki_agent/voice.py`)**: `resolve_output_volume`(잘못된 값은 기본 1.0, 범위 밖은 0.0~1.5 클램프) · `apply_output_volume`(WAV PCM 8/16/24/32-bit 샘플에 gain 적용, 범위를 넘으면 포화 클램프, gain 1.0이면 파일 무변경). `VoiceEngine.speak`가 재생 직전에 한 번 적용하므로 **GPT-SoVITS(자기 목소리)와 edge_tts 폴백 두 경로 모두** 같은 크기로 말합니다. ffmpeg 없는 MP3(edge_tts가 WAV로 못 바꾼 경우)만 Windows MediaPlayer `Volume` 감쇠로 대체합니다.
+- **검증**: 신규 `tests/test_v1191_voice_volume.py` — 경계(0·1·1.5·초과·문자열) 설정 해석, PCM 감쇠·포화 클램프·무음·스테레오·8/24-bit, 두 TTS 경로 동일 gain, 재생 전 gain 반영, 설정 병합 보존. **한계(솔직히)**: 실제 Windows 스피커 체감 크기는 로컬 PCM 값 검증으로만 확인했고, 1.0 초과는 포화 클램프만 있어 찌그러질 수 있습니다. 자세한 내용은 `CHANGELOG_v1.19.1.md`를 참고하세요.
 
 ## v1.19.0 핵심 변경 (📱 「PC 리모컨」 4탭 개편 — PC 데크 · 에이전트 전용 탭 · 승인 · 설정 + Agent Factory 블루프린트 주입)
 - **앱 정체성 전환**: "아키 리모컨" → 범용 **「PC 리모컨」**. PC 조작(볼륨·음소거·미디어·화면 잠금·절전·앱/URL 버튼판·CPU/RAM/GPU/VRAM/디스크 요약)은 에이전트와 **독립된 PC 데크**로 분리하고, 아키는 전용 탭 1개(`✨ 아키`)로 옮겼습니다.

@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.19.0",
+  "version": "1.19.1",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -131,7 +131,9 @@
     },
     "auto_play": false,
     "save_wav": true,
-    "offline_fallback_enabled": true
+    "offline_fallback_enabled": true,
+    "output_volume": 1.0,
+    "output_volume_note": "v1.19.1: 아키 목소리만 따로 조절하는 음량입니다(0.0~1.5 실수, 기본 1.0=기존과 동일 · 0.0=무음 · 1.5=최대 1.5배). PC 전체 볼륨은 건드리지 않고, TTS 합성 파일(GPT-SoVITS·edge_tts 폴백·오프라인 알림음 모두)의 PCM 진폭에만 적용합니다. 1.0을 넘기면 큰 소리는 깨지지 않게 포화(클램프)합니다. 범위 밖 숫자는 0.0~1.5로 보정하고, 문자열·null 같은 잘못된 값은 기본값 1.0으로 재생합니다. 값을 바꾼 뒤 아키 앱(AkiAgent.exe)을 재시작하면 적용됩니다."
   },
   "wake_word": {
     "enabled": true,

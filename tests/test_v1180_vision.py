@@ -1,4 +1,4 @@
-"""aki-agent v1.19.0 테스트 — 👁 화면 보기(비전) 도구 `screen.look` + Gemini 기본 모델 `gemini-3.5-flash-lite` 전환.
+"""aki-agent v1.19.1 테스트 — 👁 화면 보기(비전) 도구 `screen.look` + Gemini 기본 모델 `gemini-3.5-flash-lite` 전환.
 
 1. 버전/문서/예시 설정/README/PWA 계약(1.19.0) + `gemini-2.5-flash` → `gemini-3.5-flash-lite` 교체
 2. `vision` 설정 검증(타입·범위)과 `AgentConfig.vision`
@@ -146,9 +146,9 @@ class TestV1180Contract(unittest.TestCase):
     def test_version_changelog_readme_web_and_example_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.0")
+        self.assertEqual(aki_agent.__version__, "1.19.1")
         example = _example()
-        self.assertEqual(example["version"], "1.19.0")
+        self.assertEqual(example["version"], "1.19.1")
         self.assertEqual(example["brain"]["fallback_api"]["model"], NEW_MODEL)
         v = example["vision"]
         self.assertIs(v["enabled"], True)
@@ -167,19 +167,19 @@ class TestV1180Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.0", readme)
-        self.assertIn("v1.19.0 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.19.1", readme)
+        self.assertIn("v1.19.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.18.0.md", readme)
         self.assertIn("screen.look", readme)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.0", index)
-        self.assertIn(">v1.19.0<", index)
+        self.assertIn("aki-agent v1.19.1", index)
+        self.assertIn(">v1.19.1<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.0", manifest["description"])
+            self.assertIn("v1.19.1", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1190", sw)
+        self.assertIn("pc-remote-v1191", sw)
 
     def test_gemini_default_model_replaced_everywhere(self) -> None:
         for rel in ("aki_agent/tray_app.py", "aki_agent/env_check.py"):
@@ -329,7 +329,7 @@ class TestVisionModelMigration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             user = _example()
-            user["version"] = "1.19.0"
+            user["version"] = "1.19.1"
             user["brain"]["fallback_api"]["model"] = OLD_MODEL
             _write_config(root, user)
             cfg = load_config(base_dir=root)
@@ -346,7 +346,7 @@ class TestVisionModelMigration(unittest.TestCase):
             _write_config(root, user)
             update_remote_jobs_config(base_dir=root, enabled=False)
             saved = json.loads((root / "config" / "agent.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["version"], "1.19.0")
+            self.assertEqual(saved["version"], "1.19.1")
             self.assertEqual(saved["brain"]["fallback_api"]["model"], NEW_MODEL)
 
 

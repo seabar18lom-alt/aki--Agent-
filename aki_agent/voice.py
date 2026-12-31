@@ -12,6 +12,7 @@ import asyncio
 import importlib
 import logging
 import math
+import os
 import re
 import shutil
 import struct
@@ -326,20 +327,205 @@ def load_fallback_adapter(voice_cfg: dict[str, Any]) -> TTSAdapter:
 
 CREATE_NO_WINDOW = 0x08000000
 
+# v1.19.1: 아키 목소리 전용 음량 — Windows 전체 볼륨을 건드리지 않고 TTS 출력 파일의 PCM 진폭에만 gain을 적용한다.
+OUTPUT_VOLUME_KEY = "output_volume"
+OUTPUT_VOLUME_DEFAULT = 1.0
+OUTPUT_VOLUME_MIN = 0.0
+OUTPUT_VOLUME_MAX = 1.5
 
-def _build_play_command(audio_path: Path) -> list[str] | None:
-    """현재 플랫폼에서 로컬 오디오를 재생할 명령 배열을 생성한다."""
+
+def resolve_output_volume(voice_cfg: Any) -> float:
+    """`voice.output_volume`을 0.0~1.5 실수로 안전하게 해석한다.
+
+    - 값이 없거나 잘못된 값(문자열·bool·NaN/Inf 등)이면 기본값 1.0(기존과 같은 크기)으로 재생한다.
+    - 범위 밖 숫자는 0.0(무음) / 1.5(최대)로 클램프한다.
+    """
+    if not isinstance(voice_cfg, dict):
+        return OUTPUT_VOLUME_DEFAULT
+    raw = voice_cfg.get(OUTPUT_VOLUME_KEY, OUTPUT_VOLUME_DEFAULT)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return OUTPUT_VOLUME_DEFAULT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return OUTPUT_VOLUME_DEFAULT
+    if not math.isfinite(value):
+        return OUTPUT_VOLUME_DEFAULT
+    return max(OUTPUT_VOLUME_MIN, min(OUTPUT_VOLUME_MAX, value))
+
+
+def _scale_pcm_samples(raw: bytes, sampwidth: int, gain: float) -> bytes:
+    """PCM 샘플에 gain을 곱하고 표현 범위를 넘으면 포화(클램프)한다.
+
+    8-bit unsigned / 16·24·32-bit signed little-endian PCM을 지원한다(파형이 뒤집히지 않게 클램프).
+    """
+    if sampwidth == 1:
+        out8 = bytearray(len(raw))
+        for i, b in enumerate(raw):
+            v = 128 + int(round((b - 128) * gain))
+            out8[i] = 0 if v < 0 else (255 if v > 255 else v)
+        return bytes(out8)
+    if sampwidth == 2:
+        import array
+
+        usable = len(raw) - (len(raw) % 2)
+        samples = array.array("h")
+        samples.frombytes(raw[:usable])
+        if sys.byteorder != "little":
+            samples.byteswap()
+        out16 = array.array(
+            "h",
+            (
+                32767 if v > 32767 else (-32768 if v < -32768 else v)
+                for v in (int(round(s * gain)) for s in samples)
+            ),
+        )
+        if sys.byteorder != "little":
+            out16.byteswap()
+        return out16.tobytes()
+    if sampwidth in (3, 4):
+        max_pos = 8388607 if sampwidth == 3 else 2147483647
+        min_neg = -8388608 if sampwidth == 3 else -2147483648
+        usable = len(raw) - (len(raw) % sampwidth)
+        out_n = bytearray(usable)
+        for off in range(0, usable, sampwidth):
+            s = int.from_bytes(raw[off : off + sampwidth], "little", signed=True)
+            v = int(round(s * gain))
+            if v > max_pos:
+                v = max_pos
+            elif v < min_neg:
+                v = min_neg
+            out_n[off : off + sampwidth] = v.to_bytes(sampwidth, "little", signed=True)
+        return bytes(out_n)
+    raise wave.Error(f"지원하지 않는 PCM 샘플 폭: {sampwidth}바이트")
+
+
+def _apply_gain_wav(path: Path, gain: float) -> None:
+    """WAV(PCM) 파일의 샘플에 gain을 적용해 같은 경로에 원자적으로 다시 쓴다."""
+    with wave.open(str(path), "rb") as wf:
+        nchannels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        comptype = wf.getcomptype()
+        raw = wf.readframes(wf.getnframes())
+    if comptype != "NONE":
+        raise wave.Error(f"압축 WAV는 지원하지 않습니다(comptype={comptype})")
+    scaled = _scale_pcm_samples(raw, sampwidth, gain)
+    tmp = path.with_name(path.name + ".gain.tmp")
+    try:
+        with wave.open(str(tmp), "wb") as out:
+            out.setnchannels(nchannels)
+            out.setsampwidth(sampwidth)
+            out.setframerate(framerate)
+            out.writeframes(scaled)
+        os.replace(str(tmp), str(path))
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _apply_gain_ffmpeg(path: Path, gain: float) -> Path | None:
+    """WAV가 아닌 오디오(MP3 등)를 ffmpeg volume 필터로 다시 쓴다. ffmpeg가 없으면 None."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    suffix = path.suffix or ".audio"
+    tmp = path.with_name(f"{path.stem}.gain{suffix}")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-filter:a",
+        f"volume={gain:.4f}",
+        "-map_metadata",
+        "-1",
+        str(tmp),
+    ]
+    kwargs: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    try:
+        proc = subprocess.run(cmd, check=False, **kwargs)
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
+            return None
+        os.replace(str(tmp), str(path))
+        return path
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def apply_output_volume(audio_path: Path, gain: float) -> tuple[Path, bool]:
+    """합성된 아키 음성 파일에 gain을 적용하고 (재생할 경로, 파일에 적용됐는지)를 돌려준다.
+
+    - gain == 1.0(기본): 기존 동작과 똑같이 파일을 건드리지 않는다.
+    - WAV(PCM): PCM 샘플에 gain을 곱한다(범위를 넘으면 포화 클램프, 0.0이면 무음).
+    - WAV가 아니면(예: ffmpeg 없는 edge_tts MP3): ffmpeg가 있으면 volume 필터로 다시 쓰고,
+      없으면 파일은 그대로 두고 False를 돌려준다(호출자가 재생기 감쇠로 대체).
+    - 어떤 실패에도 예외를 올리지 않고 원본 경로를 돌려 말하기 자체가 멈추지 않게 한다.
+    """
+    path = Path(audio_path)
+    try:
+        g = float(gain)
+    except (TypeError, ValueError):
+        return path, False
+    if not math.isfinite(g):
+        return path, False
+    g = max(OUTPUT_VOLUME_MIN, min(OUTPUT_VOLUME_MAX, g))
+    if g == OUTPUT_VOLUME_DEFAULT:
+        return path, False
+    if not path.is_file():
+        return path, False
+    try:
+        if path.suffix.lower() == ".wav":
+            try:
+                _apply_gain_wav(path, g)
+                return path, True
+            except (wave.Error, EOFError):
+                pass  # WAV 헤더가 아니면 아래 ffmpeg 경로로 시도한다.
+        rewritten = _apply_gain_ffmpeg(path, g)
+        if rewritten is not None:
+            return rewritten, True
+    except Exception as exc:  # noqa: BLE001 - 음량 적용 실패로 말하기 자체가 멈추면 안 된다
+        logger.warning("[보이스] 아키 목소리 음량(%.2f) 적용 실패 — 원본 크기로 재생합니다: %s", g, exc)
+    return path, False
+
+
+def _build_play_command(audio_path: Path, volume: float | None = None) -> list[str] | None:
+    """현재 플랫폼에서 로컬 오디오를 재생할 명령 배열을 생성한다.
+
+    volume(v1.19.1): PCM gain을 파일에 넣지 못한 비-WAV를 Windows MediaPlayer로 재생할 때만 쓰는 감쇠값(0.0~1.0).
+    WAV는 파일 자체에 gain이 적용돼 있으므로 무시한다(SoundPlayer에는 음량 속성이 없다).
+    """
     if not audio_path.exists():
         return None
+    vol: float | None = None
+    if volume is not None:
+        try:
+            v = float(volume)
+            if math.isfinite(v):
+                vol = max(0.0, min(1.0, v))
+        except (TypeError, ValueError):
+            vol = None
     if sys.platform == "win32":
         safe_path = str(audio_path.resolve()).replace("'", "''")
         if audio_path.suffix.lower() == ".wav":
             ps_cmd = f"(New-Object Media.SoundPlayer '{safe_path}').PlaySync()"
         else:
+            vol_stmt = f"$p.Volume = {vol:.3f}; " if (vol is not None and vol < 1.0) else ""
             ps_cmd = (
                 "Add-Type -AssemblyName presentationCore; "
                 "$p = New-Object System.Windows.Media.MediaPlayer; "
-                f"$p.Open([uri]'{safe_path}'); $p.Play(); "
+                f"$p.Open([uri]'{safe_path}'); {vol_stmt}$p.Play(); "
                 "$waitDeadline = (Get-Date).AddSeconds(3); "
                 "while (-not $p.NaturalDuration.HasTimeSpan -and (Get-Date) -lt $waitDeadline) { Start-Sleep -Milliseconds 100 }; "
                 "if ($p.NaturalDuration.HasTimeSpan) { "
@@ -350,7 +536,11 @@ def _build_play_command(audio_path: Path) -> list[str] | None:
         return ["powershell", "-NoProfile", "-Command", ps_cmd]
     ffplay = shutil.which("ffplay")
     if ffplay:
-        return [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)]
+        cmd = [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet"]
+        if vol is not None and vol < 1.0:
+            cmd += ["-volume", str(int(round(vol * 100)))]
+        cmd.append(str(audio_path))
+        return cmd
     return None
 
 
@@ -407,10 +597,10 @@ class AudioPlaybackController:
             logger.debug("[보이스] 재생 중지 중 예외 무시: %s", exc)
         return stopped
 
-    def play(self, audio_path: Path, *, blocking: bool = True) -> bool:
+    def play(self, audio_path: Path, *, blocking: bool = True, volume: float | None = None) -> bool:
         """오디오 파일을 재생한다. 기존 재생 중이면 먼저 중지한다."""
         path = Path(audio_path)
-        cmd = _build_play_command(path)
+        cmd = _build_play_command(path, volume=volume)
         if not cmd:
             return False
 
@@ -456,9 +646,9 @@ def stop_audio_local() -> bool:
     return DEFAULT_PLAYBACK.stop()
 
 
-def play_audio_local(audio_path: Path) -> bool:
+def play_audio_local(audio_path: Path, volume: float | None = None) -> bool:
     """Windows 기본 PowerShell/SoundPlayer 또는 시스템 플레이어로 재생 시도."""
-    return DEFAULT_PLAYBACK.play(Path(audio_path), blocking=True)
+    return DEFAULT_PLAYBACK.play(Path(audio_path), blocking=True, volume=volume)
 
 
 class VoiceEngine:
@@ -532,13 +722,31 @@ class VoiceEngine:
         except Exception:  # noqa: BLE001
             pass
 
+        # v1.19.1: 아키 목소리 전용 음량(voice.output_volume). GPT-SoVITS·edge_tts 폴백·오프라인 알림음
+        # 어느 어댑터가 만든 결과든 재생 직전에 여기서 한 번만 적용한다(기본 1.0이면 파일을 건드리지 않음).
+        gain = resolve_output_volume(self.cfg)
+        gain_applied = False
+        if result.output_path:
+            try:
+                result.output_path, gain_applied = apply_output_volume(Path(result.output_path), gain)
+            except Exception as exc:  # noqa: BLE001 - 음량 적용 실패가 말하기를 막지 않는다
+                logger.warning("[보이스] 아키 목소리 음량 적용 건너뜀: %s", exc)
+        # 파일에 gain을 넣지 못한 비-WAV(예: ffmpeg 없는 edge_tts MP3)이면서 낮추는 값이면 재생기 감쇠로 대체한다.
+        playback_volume = gain if (gain < OUTPUT_VOLUME_DEFAULT and not gain_applied) else None
+
         if tracker is not None:
             tracker.set_stage(2, "재생 준비")
         if should_play:
             if self.playback is not None:
-                result.played = self.playback.play(result.output_path, blocking=True)
+                if playback_volume is not None:
+                    try:
+                        result.played = self.playback.play(result.output_path, blocking=True, volume=playback_volume)
+                    except TypeError:
+                        result.played = self.playback.play(result.output_path, blocking=True)
+                else:
+                    result.played = self.playback.play(result.output_path, blocking=True)
             else:
-                result.played = play_audio_local(result.output_path)
+                result.played = play_audio_local(result.output_path, volume=playback_volume)
         if tracker is not None:
             tracker.finish(True, "음성 준비 완료" if not result.used_fallback else "기본 목소리로 대체")
         return result

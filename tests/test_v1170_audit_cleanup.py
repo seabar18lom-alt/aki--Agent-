@@ -1,4 +1,4 @@
-"""aki-agent v1.19.0 테스트 — 점검 잔여 정리(취소 전파 · 경량 health · 루프 감지 확장 · 기억 회전/잠금 · 통계 TTL).
+"""aki-agent v1.19.1 테스트 — 점검 잔여 정리(취소 전파 · 경량 health · 루프 감지 확장 · 기억 회전/잠금 · 통계 TTL).
 
 1. `/api/health` 경량 엔드포인트(인증만 확인, status_provider 호출 안 함)
 2. 협조적 취소 토큰(cancel.py): active_cancel_token → cancel_all_active → OperationCancelled
@@ -122,7 +122,7 @@ class TestV1170HealthEndpoint(unittest.TestCase):
                 body = r.json()
                 self.assertTrue(body["ok"])
                 self.assertEqual(body["service"], "aki-remote")
-                self.assertEqual(body["version"], "1.19.0")
+                self.assertEqual(body["version"], "1.19.1")
                 self.assertEqual(status_calls, [])  # 무거운 status_provider는 부르지 않는다
 
                 r_noauth = requests.get(f"{base}/api/health", headers={"Origin": base}, timeout=5)

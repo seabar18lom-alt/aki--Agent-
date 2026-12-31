@@ -1,4 +1,16 @@
-r"""aki-agent v1.19.0 — 📱 「PC 리모컨」 4탭 개편(PC 데크 · 에이전트 전용 탭 · 승인 · 설정) + Agent Factory 블루프린트 주입.
+r"""aki-agent v1.19.1 — 🔊 아키 목소리만 따로 조절하는 음량 설정 `voice.output_volume`(0.0~1.5, 기본 1.0).
+
+v1.19.1 (2026-12-31, 하연님 요청 "아키 목소리만 소리 크기를 바꿔야 되니까" · "작업 지금 시작해 줘"):
+1) 새 설정 `voice.output_volume`(0.0~1.5 실수, 기본 1.0=기존과 동일 · 0.0=무음 · 1.5=최대 1.5배).
+   Windows 전체 볼륨은 건드리지 않고 TTS 합성 파일의 PCM 진폭에만 gain을 적용한다.
+2) `aki_agent/voice.py`: `resolve_output_volume`(잘못된 값은 기본 1.0 · 범위 밖은 0.0~1.5 클램프) ·
+   `apply_output_volume`(WAV PCM 8/16/24/32-bit 샘플 스케일 + 포화 클램프, gain 1.0이면 파일 무변경) ·
+   `VoiceEngine.speak`가 GPT-SoVITS·edge_tts 폴백·오프라인 알림음 어느 결과든 재생 직전에 한 번 적용.
+   ffmpeg 없는 MP3(edge_tts가 WAV로 못 바꾼 경우)만 Windows MediaPlayer `Volume` 감쇠로 대체(1.0 초과 부스트는 불가).
+3) `config/agent.example.json` voice 섹션에 `output_volume: 1.0` + `output_volume_note`, 버전 1.19.1 ·
+   `CHANGELOG_v1.19.1.md` · `tests/test_v1191_voice_volume.py`.
+
+v1.19.0 — 📱 「PC 리모컨」 4탭 개편(PC 데크 · 에이전트 전용 탭 · 승인 · 설정) + Agent Factory 블루프린트 주입.
 
 v1.19.0 (2026-12-31, 하연님 승인 "2 그래" — PC 리모컨 4탭 개편):
 1) 앱 정체성 전환: "아키 리모컨" → 범용 「PC 리모컨」. 아키는 전용 탭 1개로 분리하고
@@ -483,4 +495,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.0"
+__version__ = "1.19.1"
