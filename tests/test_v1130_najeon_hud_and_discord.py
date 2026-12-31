@@ -50,9 +50,9 @@ class TestV1130Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.1")
+        self.assertEqual(aki_agent.__version__, "1.19.2")
         example = _example()
-        self.assertEqual(example["version"], "1.19.1")
+        self.assertEqual(example["version"], "1.19.2")
         self.assertEqual(example["persona_tone"], "default")
         dp = example["discord_proxy"]
         self.assertIs(dp["enabled"], False)
@@ -91,7 +91,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.1", readme)
+        self.assertIn("# aki-agent v1.19.2", readme)
         self.assertIn("v1.13.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다(기존 계약 테스트).
@@ -294,7 +294,7 @@ class TestConfigV1130(unittest.TestCase):
                 ):
                     self.assertIn(key, snap, key)
                 self.assertEqual(snap["persona_tone"], "friendly")
-                self.assertEqual(snap["version"], "1.19.1")
+                self.assertEqual(snap["version"], "1.19.2")
                 self.assertIn("is_virtual_mic", snap["wake"])
                 self.assertIn("mic_warning", snap["wake"])
             finally:

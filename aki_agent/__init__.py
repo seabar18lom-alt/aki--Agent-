@@ -1,4 +1,17 @@
-r"""aki-agent v1.19.1 — 🔊 아키 목소리만 따로 조절하는 음량 설정 `voice.output_volume`(0.0~1.5, 기본 1.0).
+r"""aki-agent v1.19.2 — 🎚️ 아키 목소리 음량 슬라이더 UI (PC HUD 설정 탭 + 폰 리모컨 ⚙️ 설정 탭, 재시작 없이 바로 반영).
+
+v1.19.2 (2026-12-31, 하연님 요청 "내가 슬라이더로 조절하는게 좋은데"):
+1) LIVE 반영: `VoiceEngine.set_output_volume(val)` · `output_volume()` 추가 — 재시작 없이 다음 발화부터 적용.
+   `coerce_output_volume`이 0.0~1.5 클램프·잘못된 타입 ValueError, `output_volume_percent`(0~150%).
+2) 설정 저장: `config.update_voice_output_volume` — `config/agent.json`의 `voice.output_volume`만 원자 저장.
+   `brain.ollama_model`·`remote_api.token` 등 다른 설정은 100% 보존, 비밀값 로그 없음.
+3) 폰 리모컨 API: `GET /api/voice/volume` · `POST /api/voice/volume`(`{"output_volume": 1.3}`) — 인증 필수·POST CSRF,
+   범위 밖 클램프, 잘못된 타입 400, 성공 시 실행 중 VoiceEngine 즉시 반영.
+4) PC HUD 설정 탭: 나전칠기 톤 `🔊 아키 목소리 크기` QSlider(0~150%, 5% 단위, 기본 100%)·숫자 표시·300ms 디바운스/릴리스 저장.
+5) 폰 리모컨 ⚙️ 설정 탭: `🔊 아키 목소리 크기` range 슬라이더(step 5%, 현재 % 표시, 저장 토스트) · 서비스워커 캐시 `pc-remote-v1192`.
+6) 버전 1.19.2 · `CHANGELOG_v1.19.2.md` · `tests/test_v1192_voice_volume_slider.py`.
+
+v1.19.1 — 🔊 아키 목소리만 따로 조절하는 음량 설정 `voice.output_volume`(0.0~1.5, 기본 1.0).
 
 v1.19.1 (2026-12-31, 하연님 요청 "아키 목소리만 소리 크기를 바꿔야 되니까" · "작업 지금 시작해 줘"):
 1) 새 설정 `voice.output_volume`(0.0~1.5 실수, 기본 1.0=기존과 동일 · 0.0=무음 · 1.5=최대 1.5배).
@@ -495,4 +508,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.1"
+__version__ = "1.19.2"

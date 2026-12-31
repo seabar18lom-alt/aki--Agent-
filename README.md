@@ -1,6 +1,12 @@
-# aki-agent v1.19.1
+# aki-agent v1.19.2
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 「PC 리모컨」 4탭 PWA·Android 리모컨(PC 데크 · 에이전트 탭 · 승인 · 설정, Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.19.2 핵심 변경 (🎚️ 아키 목소리 음량 슬라이더 UI — PC HUD + 폰 리모컨 ⚙️ 설정, 재시작 없이 바로 반영)
+- **PC HUD ⚙️ 설정 탭**: 나전칠기 패널 `🔊 아키 목소리 크기` — `QSlider` 0%~150%(5% 단위, 기본 100%) + 현재 `%` 숫자 표시. 드래그 중 300ms 디바운스·손을 떼면 즉시 저장/반영.
+- **폰 리모컨 ⚙️ 설정 탭**: `🔊 아키 목소리 크기` range 슬라이더(0~150%, step 5%, 현재 `%` 표시, 저장 토스트) — 나전칠기 그라데이션 트랙·44px+ 터치 타깃, `sw.js` 캐시 `pc-remote-v1192`.
+- **라이브 반영·저장**: `VoiceEngine.set_output_volume()`(런타임 중 즉시, 0.0~1.5 클램프) · `config.update_voice_output_volume()`(agent.json의 `voice.output_volume`만 원자 저장, 다른 설정 100% 보존) · `GET/POST /api/voice/volume`(인증 필수, 범위 밖 클램프, 잘못된 타입 400, 무인증 401).
+- **검증**: 신규 `tests/test_v1192_voice_volume_slider.py` — 라이브 반영·파일 보존·API 종단·HUD 슬라이더(Qt 오프스크린)·폰 UI 계약. **한계(솔직히)**: 실제 Windows 스피커 체감과 150% 부스트 포화 가능성은 여전히 하연님 PC 확인이 필요합니다. 자세한 내용은 `CHANGELOG_v1.19.2.md`를 참고하세요.
 
 ## v1.19.1 핵심 변경 (🔊 아키 목소리만 따로 조절하는 음량 설정 `voice.output_volume`)
 - **새 설정 `voice.output_volume`** (`config/agent.json`, 0.0~1.5 실수, 기본 1.0): PC 전체 볼륨(Windows 볼륨)은 그대로 두고 **아키 목소리만** 낮추거나 키웁니다. `0.0`=무음 · `1.0`=기존과 동일 · `1.5`=최대 1.5배. 값을 바꾼 뒤 아키 앱(`AkiAgent.exe`)을 재시작하면 적용되며, 자동 업데이트는 `config/agent.json`을 보존합니다.

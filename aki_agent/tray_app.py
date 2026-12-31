@@ -834,6 +834,8 @@ class TrayController:
         self.playback = playback or AudioPlaybackController()
         self._brain_factory = brain_factory or self._default_brain
         self._voice_factory = voice_factory or self._default_voice
+        # v1.19.2: 마지막으로 만든 VoiceEngine — 목소리 음량 변경을 실행 중 엔진에도 바로 반영한다.
+        self._last_voice_engine: VoiceEngine | None = None
         self._weights_applier = weights_applier or apply_weights
         self._update_checker = update_checker or check_for_update
         self._update_performer = update_performer or perform_update
@@ -1355,13 +1357,16 @@ class TrayController:
         return {"ok": bool(ok), "message": msg}
 
     def _default_voice(self, cfg: AgentConfig) -> VoiceEngine:
-        return VoiceEngine(
+        engine = VoiceEngine(
             cfg.voice,
             cfg.audio_output_dir,
             base_dir=cfg.base_dir,
             playback=self.playback,
             progress=self.progress,
         )
+        # v1.19.2: 실행 중 엔진을 보관해 두면 슬라이더 변경을 set_output_volume으로 즉시 반영할 수 있다.
+        self._last_voice_engine = engine
+        return engine
 
     def _remote_status_snapshot(self) -> dict[str, Any]:
         try:
@@ -1740,6 +1745,9 @@ class TrayController:
             discord_toggler=self._remote_discord_toggle,
             emergency_stop_handler=self._remote_emergency_stop,
             one_time_pin_consumed_callback=self._on_one_time_pin_consumed,
+            # v1.19.2: 아키 목소리 음량 슬라이더 — 조회/저장 + 실행 중 엔진 즉시 반영
+            voice_volume_provider=self.voice_output_volume,
+            voice_volume_setter=self.set_voice_output_volume,
         )
 
     def _remote_enable_state_result(
@@ -2617,6 +2625,49 @@ class TrayController:
         labels = {"default": "기본 비서", "friendly": "친근(반말·장난)", "night": "야간(잔잔)"}
         return {"ok": True, "tone": clean, "message": f"대화 분위기를 '{labels.get(clean, clean)}'(으)로 바꿨어요."}
 
+    def voice_output_volume(self) -> float:
+        """v1.19.2: 현재 아키 목소리 음량(voice.output_volume, 0.0~1.5)."""
+        from aki_agent.voice import resolve_output_volume
+
+        return resolve_output_volume(self.cfg.voice)
+
+    def set_voice_output_volume(self, value: Any) -> dict[str, Any]:
+        """v1.19.2: 아키 목소리 음량을 저장하고 실행 중 보이스 엔진에 즉시 반영한다(재시작 불필요).
+
+        `config/agent.json`의 voice.output_volume만 원자 저장하며 다른 설정은 그대로 보존한다.
+        범위 밖 숫자는 0.0~1.5로 클램프, 잘못된 타입은 ok=False로 돌려준다.
+        """
+        from aki_agent.config import update_voice_output_volume
+        from aki_agent.voice import coerce_output_volume, output_volume_percent
+
+        try:
+            vol = coerce_output_volume(value)
+        except ValueError as exc:
+            return {"ok": False, "output_volume": self.voice_output_volume(), "error": str(exc), "message": str(exc)}
+        try:
+            saved = update_voice_output_volume(base_dir=self.base_dir, value=vol)
+        except Exception as exc:  # noqa: BLE001 - 저장 실패를 HUD/리모컨이 안내할 수 있게 돌려준다
+            return {"ok": False, "output_volume": self.voice_output_volume(), "error": str(exc), "message": f"아키 목소리 크기 저장 실패: {exc}"}
+        voice_cfg = self.cfg.raw.get("voice")
+        if not isinstance(voice_cfg, dict):
+            voice_cfg = {}
+            self.cfg.raw["voice"] = voice_cfg
+        voice_cfg["output_volume"] = saved
+        # 실행 중 엔진이 있으면 즉시 반영 — 새로 만드는 엔진도 같은 cfg.voice를 공유하므로 다음 말부터 적용된다.
+        engine = self._last_voice_engine
+        if engine is not None:
+            try:
+                engine.set_output_volume(saved)
+            except Exception:  # noqa: BLE001
+                pass
+        pct = output_volume_percent(saved)
+        return {
+            "ok": True,
+            "output_volume": saved,
+            "percent": pct,
+            "message": f"아키 목소리 크기를 {pct}%로 바꿨어요.",
+        }
+
     def set_concise_mode(self, enabled: bool) -> dict[str, Any]:
         """v1.13.0: 간결 답변 모드(brain.concise_mode)를 저장·반영한다."""
         from aki_agent.config import update_agent_preferences
@@ -2841,6 +2892,8 @@ class TrayController:
             "discord_devices": dict(self._discord_devices_cache),
             "persona_tone": self.cfg.persona_tone,
             "concise_mode": bool(self.cfg.brain.get("concise_mode", False)),
+            # v1.19.2: HUD 설정 탭 목소리 슬라이더 초기값·리모컨과의 동기화용
+            "voice_output_volume": self.voice_output_volume(),
             "approvals": self.list_pending_approvals(),
             "recent_logs": self.recent_activity_logs(),
             "remote_api": self.remote_connection_info(),
@@ -4529,6 +4582,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             "reset_widget_position": _reset_widget_position,
             "set_concise_mode": controller.set_concise_mode,
             "set_persona_tone": controller.set_persona_tone,
+            "set_voice_output_volume": controller.set_voice_output_volume,
             "check_update": _check_update,
             "perform_update": _perform_update,
             "decide_approval": _decide_approval,

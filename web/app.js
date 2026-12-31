@@ -1,4 +1,4 @@
-/* aki-agent v1.19.1 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+/* aki-agent v1.19.2 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
  *
  * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
  * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
@@ -62,6 +62,10 @@ const state = {
   listening: false,
   confirmResolver: null,
   toastTimer: null,
+  // v1.19.2: 🔊 아키 목소리 크기 슬라이더 (voice.output_volume 0.0~1.5)
+  voiceVolume: 1.0,
+  voiceVolumeTimer: null,
+  voiceVolumeSaving: false,
 };
 
 // Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩과 겹치지 않도록 아래 여백을 늘린다.
@@ -162,7 +166,10 @@ function switchTab(tab, { push = true, fromPop = false } = {}) {
   if (state.token) {
     if (target === "deck") fetchSystem();
     if (target === "approvals") fetchApprovals();
-    if (target === "settings") fetchDeck();
+    if (target === "settings") {
+      fetchDeck();
+      fetchVoiceVolume();
+    }
   }
   if (target === "settings" && !state.token) {
     $("authCard")?.classList.remove("hidden");
@@ -1128,6 +1135,87 @@ function toggleVoiceMic() {
 /* =========================================================================
    설정 — 모델 전환 · 디코 토글 · 버튼판 편집
    ========================================================================= */
+/* =========================================================================
+   설정 — 🔒 아키 목소리 크기 슬라이더 (v1.19.2)
+   ========================================================================= */
+function voiceVolumePct(vol) {
+  const num = Number(vol);
+  if (!Number.isFinite(num)) return 100;
+  const clamped = Math.max(0, Math.min(150, num * 100));
+  return Math.max(0, Math.min(150, Math.round(clamped / 5) * 5));
+}
+
+function applyVoiceVolume(vol, { fromServer = false } = {}) {
+  const pct = voiceVolumePct(vol);
+  state.voiceVolume = pct / 100;
+  const slider = $("voiceVolumeSlider");
+  const label = $("voiceVolumeValue");
+  if (slider && !state.voiceVolumeSaving) slider.value = String(pct);
+  if (label) label.textContent = `${pct}%`;
+  if (fromServer && state.voiceVolumeTimer) {
+    clearTimeout(state.voiceVolumeTimer);
+    state.voiceVolumeTimer = null;
+  }
+}
+
+async function fetchVoiceVolume() {
+  if (!state.token) return;
+  try {
+    const res = await apiFetch("/api/voice/volume");
+    applyVoiceVolume(res.output_volume, { fromServer: true });
+  } catch {
+    /* 401은 apiFetch가 처리한다 — 일시 오류면 마지막으로 보여 준 값을 유지한다 */
+  }
+}
+
+async function saveVoiceVolume(pct) {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  const safePct = Math.max(0, Math.min(150, Math.round(Number(pct) / 5) * 5));
+  state.voiceVolumeSaving = true;
+  try {
+    const res = await apiFetch("/api/voice/volume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ output_volume: Math.round(safePct) / 100 }),
+    });
+    state.voiceVolumeSaving = false;
+    if ($("voiceVolumeSlider")) $("voiceVolumeSlider").value = String(safePct);
+    applyVoiceVolume(res.output_volume ?? safePct / 100, { fromServer: true });
+    showToast(res.message || `🔊 아키 목소리 크기 ${res.percent ?? safePct}% 저장됨`);
+  } catch (err) {
+    state.voiceVolumeSaving = false;
+    showToast(`❌ ${err.message}`, 3200);
+    fetchVoiceVolume();
+  }
+}
+
+function onVoiceVolumeInput() {
+  const slider = $("voiceVolumeSlider");
+  if (!slider) return;
+  const pct = voiceVolumePct(Number(slider.value) / 100);
+  if ($("voiceVolumeValue")) $("voiceVolumeValue").textContent = `${pct}%`;
+  // 드래그 중에는 350ms 디두스로 저장을 미루고, 손을 떨면 change에서 바로 저장한다.
+  if (state.voiceVolumeTimer) clearTimeout(state.voiceVolumeTimer);
+  state.voiceVolumeTimer = setTimeout(() => {
+    state.voiceVolumeTimer = null;
+    saveVoiceVolume(pct);
+  }, 350);
+}
+
+function onVoiceVolumeChange() {
+  const slider = $("voiceVolumeSlider");
+  if (!slider) return;
+  if (state.voiceVolumeTimer) {
+    clearTimeout(state.voiceVolumeTimer);
+    state.voiceVolumeTimer = null;
+  }
+  const pct = voiceVolumePct(Number(slider.value) / 100);
+  saveVoiceVolume(pct);
+}
+
 async function switchModel(tier) {
   if (!state.token) {
     openConnectionSettings();
@@ -1365,6 +1453,7 @@ async function refreshAll() {
   await fetchDeck();
   await fetchSystem();
   await fetchApprovals();
+  await fetchVoiceVolume();
 }
 
 /* =========================================================================
@@ -1428,6 +1517,9 @@ function bindEvents() {
   $("btnModel7b").onclick = () => switchModel("7b");
   $("btnModel14b").onclick = () => switchModel("14b");
   $("btnDiscordToggle").onclick = toggleDiscord;
+  // v1.19.2: 🔊 아키 목소리 크기 슬라이더 — 드래그 중 디봐운스 저장 · 릴리스(change) 즉시 저장
+  $("voiceVolumeSlider")?.addEventListener("input", onVoiceVolumeInput);
+  $("voiceVolumeSlider")?.addEventListener("change", onVoiceVolumeChange);
   $("boardAddBtn").onclick = addBoardItem;
   $("boardSaveBtn").onclick = saveBoard;
   $("boardReloadBtn").onclick = reloadBoardDraft;

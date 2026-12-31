@@ -54,6 +54,14 @@ from aki_agent.cancel import (
 from aki_agent.job_watcher import ALLOWED_ACTIONS, JobWatcher
 from aki_agent.pc_deck import DeckActionError, DeckController
 from aki_agent.remote_blueprint import RemoteBlueprint, load_remote_blueprint
+from aki_agent.voice import (
+    OUTPUT_VOLUME_DEFAULT,
+    OUTPUT_VOLUME_MAX,
+    OUTPUT_VOLUME_MIN,
+    coerce_output_volume,
+    output_volume_percent,
+    resolve_output_volume,
+)
 
 logger = logging.getLogger("aki_agent.remote_api")
 
@@ -536,6 +544,8 @@ class RemoteAPIServer:
         approval_list_error_provider: Callable[[], str] | None = None,
         deck_controller: DeckController | None = None,
         blueprint: RemoteBlueprint | Mapping[str, Any] | None = None,
+        voice_volume_provider: Callable[[], Any] | None = None,
+        voice_volume_setter: Callable[[Any], Any] | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -581,6 +591,9 @@ class RemoteAPIServer:
         self._emergency_stop_handler = emergency_stop_handler
         self._capture_handler = capture_handler
         self._approval_audio_handler = approval_audio_handler
+        # v1.19.2: 아키 목소리 음량(voice.output_volume) 조회·변경 콜백 — 없으면 설정 파일에서 읽고 저장한다.
+        self._voice_volume_provider = voice_volume_provider
+        self._voice_volume_setter = voice_volume_setter
         # v1.16.0: 세션 저장소 경로(테스트 격리용 `session_store_path` 인자 지원)
         if session_store_path is not None and str(session_store_path).strip():
             self.session_store_path = Path(session_store_path).resolve()
@@ -1235,6 +1248,55 @@ class RemoteAPIServer:
 
         return self.deck.execute(action, body, app_alias_launcher=_launch_alias)
 
+    def _read_voice_output_volume_from_config(self) -> float:
+        """v1.19.2: 콜백이 없을 때 `config/agent.json`(없으면 예시)에서 아키 목소리 음량을 읽는다."""
+        for rel in ("config/agent.json", "config/agent.example.json"):
+            path = self.base_dir / rel
+            try:
+                if not path.is_file():
+                    continue
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 - 깨진 파일은 다음 후보로
+                continue
+            voice = data.get("voice") if isinstance(data, Mapping) else None
+            return resolve_output_volume(dict(voice) if isinstance(voice, Mapping) else {})
+        return OUTPUT_VOLUME_DEFAULT
+
+    def _current_voice_output_volume(self) -> float:
+        """v1.19.2: 지금 실행 중인 아키 목소리 음량(0.0~1.5). 실패 시 설정 파일로 폴백."""
+        if callable(self._voice_volume_provider):
+            try:
+                return resolve_output_volume({"output_volume": self._voice_volume_provider()})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[RemoteAPI] 아키 목소리 음량 조회 실패 — 설정 파일로 대체: %s", exc)
+        return self._read_voice_output_volume_from_config()
+
+    def _build_voice_volume_payload(self) -> dict[str, Any]:
+        vol = self._current_voice_output_volume()
+        return {
+            "ok": True,
+            "output_volume": vol,
+            "percent": output_volume_percent(vol),
+            "min": OUTPUT_VOLUME_MIN,
+            "max": OUTPUT_VOLUME_MAX,
+            "default": OUTPUT_VOLUME_DEFAULT,
+        }
+
+    def _set_voice_output_volume(self, raw_value: Any) -> float:
+        """v1.19.2: 아키 목소리 음량을 검증·클램프해 저장하고 실행 중 엔진에 바로 반영한다.
+
+        잘못된 타입은 ValueError(HTTP 핸들러가 400으로 응답), 범위 밖 숫자는 클램프한다.
+        """
+        vol = coerce_output_volume(raw_value)
+        if callable(self._voice_volume_setter):
+            res = self._voice_volume_setter(vol)
+            if isinstance(res, Mapping) and res.get("ok") is False:
+                raise RuntimeError(str(res.get("message") or res.get("error") or "아키 목소리 음량 저장 실패"))
+            return vol
+        from aki_agent.config import update_voice_output_volume
+
+        return update_voice_output_volume(base_dir=self.base_dir, value=vol)
+
     def _default_capture_screen(self) -> dict[str, Any]:
         """Skydive 우선 → Pillow ImageGrab 폴백으로 현재 화면 1장을 안전하게 캡처한다."""
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -1597,6 +1659,13 @@ class RemoteAPIServer:
                     self._send_json(HTTPStatus.OK, api_server._build_deck_payload())
                     return
 
+                if path == "/api/voice/volume":
+                    # v1.19.2: 아키 목소리 음량(voice.output_volume, 0.0~1.5) 조회.
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_voice_volume_payload())
+                    return
+
                 if path == "/api/approvals":
                     if not self._require_auth():
                         return
@@ -1743,6 +1812,47 @@ class RemoteAPIServer:
                         )
                         return
                     self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/voice/volume":
+                    # v1.19.2: 아키 목소리 음량 저장 + 실행 중 VoiceEngine 즉시 반영(재시작 불필요).
+                    if "output_volume" not in body:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "ok": False,
+                                "error_code": "invalid_output_volume",
+                                "error": "output_volume(0.0~1.5 숫자)이 필요합니다.",
+                            },
+                        )
+                        return
+                    try:
+                        vol = api_server._set_voice_output_volume(body.get("output_volume"))
+                    except ValueError as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error_code": "invalid_output_volume", "error": str(exc)},
+                        )
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[RemoteAPI] 아키 목소리 음량 저장 실패")
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error_code": "voice_volume_save_failed", "error": f"아키 목소리 음량 저장 오류: {exc}"},
+                        )
+                        return
+                    pct = output_volume_percent(vol)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "output_volume": vol,
+                            "percent": pct,
+                            "min": OUTPUT_VOLUME_MIN,
+                            "max": OUTPUT_VOLUME_MAX,
+                            "message": f"아키 목소리 크기를 {pct}%로 바꿨어요. 다음 말부터 바로 적용됩니다.",
+                        },
+                    )
                     return
 
                 if path == "/api/board":

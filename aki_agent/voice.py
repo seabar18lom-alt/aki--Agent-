@@ -354,6 +354,32 @@ def resolve_output_volume(voice_cfg: Any) -> float:
     return max(OUTPUT_VOLUME_MIN, min(OUTPUT_VOLUME_MAX, value))
 
 
+def coerce_output_volume(raw: Any) -> float:
+    """v1.19.2: 슬라이더·리모컨 API로 들어온 아키 목소리 음량 입력을 0.0~1.5 실수로 정규화한다.
+
+    - 숫자(0.0~1.5)는 소수점 4자리로 정리해 그대로, 범위 밖 숫자는 0.0(무음)/1.5(최대)로 클램프한다.
+    - bool·문자열·None·NaN/Inf 같은 잘못된 타입은 ValueError — 설정 파일 저장·리모컨 API에서 400으로 안내한다.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("아키 목소리 크기는 0.0~1.5 사이 숫자여야 합니다.")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("아키 목소리 크기는 0.0~1.5 사이 숫자여야 합니다.") from exc
+    if not math.isfinite(value):
+        raise ValueError("아키 목소리 크기는 0.0~1.5 사이 숫자여야 합니다.")
+    return round(max(OUTPUT_VOLUME_MIN, min(OUTPUT_VOLUME_MAX, value)), 4)
+
+
+def output_volume_percent(volume: Any) -> int:
+    """v1.19.2: 아키 목소리 음량(0.0~1.5)을 슬라이더 표시용 %(0~150)로 바꾼다."""
+    try:
+        vol = coerce_output_volume(volume)
+    except ValueError:
+        vol = OUTPUT_VOLUME_DEFAULT
+    return int(round(vol * 100))
+
+
 def _scale_pcm_samples(raw: bytes, sampwidth: int, gain: float) -> bytes:
     """PCM 샘플에 gain을 곱하고 표현 범위를 넘으면 포화(클램프)한다.
 
@@ -671,6 +697,22 @@ class VoiceEngine:
         self.fallback_adapter = fallback_adapter or load_fallback_adapter(voice_cfg)
         self.playback = playback
         self.progress = progress
+
+    def output_volume(self) -> float:
+        """v1.19.2: 지금 이 엔진이 적용할 아키 목소리 음량(0.0~1.5)."""
+        return resolve_output_volume(self.cfg)
+
+    def set_output_volume(self, value: Any) -> float:
+        """v1.19.2: 재시작 없이 다음 발화부터 바로 적용할 아키 목소리 음량을 런타임 중 즉시 바꾼다.
+
+        `resolve_output_volume`과 같은 0.0~1.5 클램프를 적용하고, 잘못된 타입은 ValueError를 올린다
+        (이때 기존 값은 그대로 유지한다). 반환값은 정규화된 최종 음량.
+        """
+        vol = coerce_output_volume(value)
+        if not isinstance(self.cfg, dict):
+            self.cfg = {}
+        self.cfg[OUTPUT_VOLUME_KEY] = vol
+        return vol
 
     def _default_output_path(self) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")

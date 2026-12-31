@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="PC 리모컨" />
-  <title>PC 리모컨 · aki-agent v1.19.1</title>
+  <title>PC 리모컨 · aki-agent v1.19.2</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/aki-avatar.png" type="image/png" />
   <link rel="apple-touch-icon" href="/aki-avatar.png" />
@@ -29,7 +29,7 @@
         <span class="brand-glyph" aria-hidden="true">◈</span>
         <div class="brand-copy">
           <span id="appTitle" class="brand-title">PC 리모컨</span>
-          <span id="verBadge" class="ver-pill">v1.19.1</span>
+          <span id="verBadge" class="ver-pill">v1.19.2</span>
         </div>
       </div>
       <div class="top-actions">
@@ -364,6 +364,35 @@
             <div id="discordHint" class="tile-sub">호출어 대화 전용 샌드박스</div>
           </div>
         </div>
+      </section>
+
+      <!-- v1.19.2: 🔊 아키 목소리 크기 슬라이더 (voice.output_volume 0%~150%, 5% 단위) -->
+      <section class="najeon-card" id="cardVoiceVolume" aria-label="아키 목소리 크기">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🔊 아키 목소리 크기</h2>
+          <span id="voiceVolumeValue" class="card-tag">100%</span>
+        </div>
+
+        <div class="voice-volume-row">
+          <span class="voice-vol-edge">0%</span>
+          <input
+            id="voiceVolumeSlider"
+            class="voice-slider"
+            type="range"
+            min="0"
+            max="150"
+            step="5"
+            value="100"
+            aria-label="아키 목소리 크기 (%)"
+          />
+          <span class="voice-vol-edge">150%</span>
+        </div>
+        <p class="hint-line">PC 전체 볼륨과 별개로 아키 목소리만 조절해요. 바꾸면 다음 아키 말부터 바로 반영·저장됩니다. (0% 무음 · 100% 기본 · 150% 최대)</p>
       </section>
 
       <section class="najeon-card" id="cardBoardEditor" aria-label="버튼판 편집">

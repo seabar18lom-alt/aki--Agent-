@@ -1099,6 +1099,35 @@ def _write_json_atomic(target: Path, data: dict[str, Any]) -> None:
     os.replace(str(tmp), str(target))
 
 
+def update_voice_output_volume(
+    base_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    value: Any,
+) -> float:
+    """v1.19.2: `config/agent.json`의 `voice.output_volume`만 원자적으로 바꿔 저장한다.
+
+    - 다른 설정(`brain.ollama_model` · `remote_api.token` · 나머지 voice 키 등)은 100% 그대로 보존한다.
+    - 0.0~1.5 범위 밖 숫자는 클램프하고, 잘못된 타입(bool·문자열·NaN 등)은 ConfigError를 올린다.
+    - 토큰·비밀값·설정 본문은 로그에 남기지 않는다.
+    - `agent.json`이 없으면 `agent.example.json`을 기초로 새로 만들고, 있으면 있던 파일의 키만 고친다.
+    """
+    from aki_agent.voice import coerce_output_volume
+
+    try:
+        vol = coerce_output_volume(value)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    target, data, _example_data = _edit_json_target(base_dir, config_path)
+    voice = data.get("voice")
+    if not isinstance(voice, dict):
+        voice = {}
+        data["voice"] = voice
+    voice["output_volume"] = vol
+    _write_json_atomic(target, data)
+    return vol
+
+
 def update_persona_tone(
     base_dir: str | Path | None = None,
     *,

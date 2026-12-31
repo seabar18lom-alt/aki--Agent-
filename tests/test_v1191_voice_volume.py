@@ -1,4 +1,4 @@
-"""aki-agent v1.19.1 테스트 — 🔊 아키 목소리 전용 음량 설정 `voice.output_volume`.
+"""aki-agent v1.19.2 테스트 — 🔊 아키 목소리 전용 음량 설정 `voice.output_volume`.
 
 1. 버전/문서/체인지로그/README/PWA 계약(1.19.1)
 2. `resolve_output_volume` — 기본 1.0 · 경계(0·1·1.5) · 범위 밖 클램프 · 잘못된 값(문자열 등)은 기본값
@@ -140,9 +140,9 @@ class _RecordingPlayback:
 # ---------------------------------------------------------------------------
 class TestV1191Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.19.1")
+        self.assertEqual(aki_agent.__version__, "1.19.2")
         example = _example()
-        self.assertEqual(example["version"], "1.19.1")
+        self.assertEqual(example["version"], "1.19.2")
         self.assertEqual(example["voice"]["output_volume"], 1.0)
         self.assertIn("v1.19.1", example["voice"]["output_volume_note"])
 
@@ -161,19 +161,19 @@ class TestV1191Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.1", readme)
-        self.assertIn("v1.19.1 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.19.2", readme)
+        self.assertIn("v1.19.2 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.19.1.md", readme)
         self.assertIn("output_volume", readme)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.1", index)
-        self.assertIn(">v1.19.1<", index)
+        self.assertIn("aki-agent v1.19.2", index)
+        self.assertIn(">v1.19.2<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.1", manifest["description"])
+            self.assertIn("v1.19.2", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1191", sw)
+        self.assertIn("pc-remote-v1192", sw)
 
     def test_constants(self) -> None:
         self.assertEqual(OUTPUT_VOLUME_DEFAULT, 1.0)

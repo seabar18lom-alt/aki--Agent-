@@ -183,6 +183,12 @@ LOBBY_TONE_HINTS_KO: dict[str, str] = {
 
 BROWSER_BACKEND_CHOICES: tuple[str, ...] = ("auto", "obscura", "playwright")
 MODEL_SIZE_PRESETS: tuple[str, ...] = ("7b", "14b")
+#: v1.19.2: HUD 설정 탭 「🔊 아키 목소리 크기」 슬라이더 (0%~150%, 5% 단위, 기본 100%)
+VOICE_VOLUME_MIN_PCT = 0
+VOICE_VOLUME_MAX_PCT = 150
+VOICE_VOLUME_DEFAULT_PCT = 100
+VOICE_VOLUME_STEP_PCT = 5
+VOICE_VOLUME_SAVE_DEBOUNCE_MS = 300
 ACTION_UNAVAILABLE_KO = "이 동작은 트레이 앱과 연결됐을 때 쓸 수 있어요."
 
 #: 공식 은발 한복 아키 초상(미니 위젯과 같은 번들 파일)
@@ -220,6 +226,21 @@ _PARAM_B_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORE
 # ---------------------------------------------------------------------------
 # 기존(v1.4.0) 순수 함수 — 계약 유지
 # ---------------------------------------------------------------------------
+
+
+def snap_voice_volume_pct(value: Any) -> int:
+    """v1.19.2: 아키 목소리 음량(%)을 0~150 사이 5% 단위로 안전하게 맞춘다(잘못된 값은 100%)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return VOICE_VOLUME_DEFAULT_PCT
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return VOICE_VOLUME_DEFAULT_PCT
+    if not math.isfinite(num):
+        return VOICE_VOLUME_DEFAULT_PCT
+    clamped = max(float(VOICE_VOLUME_MIN_PCT), min(float(VOICE_VOLUME_MAX_PCT), num))
+    snapped = int(round(clamped / VOICE_VOLUME_STEP_PCT) * VOICE_VOLUME_STEP_PCT)
+    return max(VOICE_VOLUME_MIN_PCT, min(VOICE_VOLUME_MAX_PCT, snapped))
 
 
 def format_model_short_label(model_name: Any) -> str:
@@ -852,6 +873,28 @@ def build_hud_stylesheet() -> str:
         color: #E6F7FA;
         selection-background-color: #1E5A6B;
     }
+    QSlider#hudSlider::groove:horizontal {
+        height: 6px;
+        background-color: rgba(5, 18, 26, 170);
+        border: 1px solid rgba(92, 225, 230, 60);
+        border-radius: 3px;
+    }
+    QSlider#hudSlider::sub-page:horizontal {
+        background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5CE1E6, stop:0.4 #B692F6, stop:0.72 #7EE7C8, stop:1 #F4A8C7);
+        border-radius: 3px;
+    }
+    QSlider#hudSlider::handle:horizontal {
+        width: 14px;
+        height: 14px;
+        margin: -5px 0;
+        border-radius: 7px;
+        background-color: #E8F6FA;
+        border: 1px solid rgba(244, 168, 199, 220);
+    }
+    QSlider#hudSlider::handle:horizontal:hover {
+        background-color: #FFFFFF;
+        border: 1px solid rgba(126, 231, 200, 240);
+    }
     QLabel#logView {
         color: #BFE7EE;
         background-color: rgba(5, 18, 26, 150);
@@ -907,6 +950,7 @@ def create_hud_window(
         QPushButton,
         QScrollArea,
         QSizePolicy,
+        QSlider,
         QStackedWidget,
         QVBoxLayout,
         QWidget,
@@ -1828,6 +1872,46 @@ def create_hud_window(
             ml.addLayout(model_btns)
             lay.addWidget(model_panel)
 
+            # 1.5) v1.19.2: 🔊 아키 목소리 크기 슬라이더 (0%~150%, 5% 단위, 기본 100%)
+            #      슬라이더를 움직이면 숫자 표시가 즉시 바뀌고, 300ms 디봐운스 또는 손을 떨 때(릴리스) 바로 저장·반영된다.
+            voice_panel = self._panel_frame()
+            vl = QVBoxLayout(voice_panel)
+            vl.setContentsMargins(14, 10, 14, 10)
+            vl.setSpacing(6)
+            voice_top = QHBoxLayout()
+            voice_top.setSpacing(8)
+            vkey = QLabel("🔊 아키 목소리 크기")
+            vkey.setObjectName("panelTitle")
+            self.voice_volume_label = QLabel(f"{VOICE_VOLUME_DEFAULT_PCT}%")
+            self.voice_volume_label.setObjectName("panelValue")
+            self.voice_volume_label.setMinimumWidth(44)
+            self.voice_volume_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            voice_top.addWidget(vkey)
+            voice_top.addStretch(1)
+            voice_top.addWidget(self.voice_volume_label)
+            vl.addLayout(voice_top)
+            self.voice_volume_slider = QSlider(Qt.Orientation.Horizontal)
+            self.voice_volume_slider.setObjectName("hudSlider")
+            self.voice_volume_slider.setRange(VOICE_VOLUME_MIN_PCT, VOICE_VOLUME_MAX_PCT)
+            self.voice_volume_slider.setSingleStep(VOICE_VOLUME_STEP_PCT)
+            self.voice_volume_slider.setPageStep(10)
+            self.voice_volume_slider.setValue(VOICE_VOLUME_DEFAULT_PCT)
+            self.voice_volume_slider.setToolTip("아키 목소리만 따로 조절합니다 — 0% 무음 · 100% 기본 · 150% 최대")
+            self.voice_volume_slider.valueChanged.connect(self._on_voice_volume_changed)
+            self.voice_volume_slider.sliderReleased.connect(self._on_voice_volume_released)
+            vl.addWidget(self.voice_volume_slider)
+            voice_hint = QLabel(
+                "0% 무음 · 100% 기본 · 150% 최대 — 바꾸면 다음 아키 말부터 바로 반영·저장됩니다 (PC 전체 볼륨과 별개)."
+            )
+            voice_hint.setObjectName("hintLabel")
+            voice_hint.setWordWrap(True)
+            vl.addWidget(voice_hint)
+            lay.addWidget(voice_panel)
+            self._voice_volume_timer = QTimer(self)
+            self._voice_volume_timer.setSingleShot(True)
+            self._voice_volume_timer.setInterval(VOICE_VOLUME_SAVE_DEBOUNCE_MS)
+            self._voice_volume_timer.timeout.connect(self._flush_voice_volume)
+
             # 2) 브라우저 백엔드
             br_panel = self._panel_frame()
             bl = QHBoxLayout(br_panel)
@@ -2175,6 +2259,8 @@ def create_hud_window(
                     self.btn_concise.setText("간결 답변 모드 ON" if bool(snap.get("concise_mode")) else "간결 답변 모드 OFF")
                 finally:
                     self._syncing = False
+            # v1.19.2: 설정 탭 목소리 슬라이더를 현재 값으로 동기화(리모컨에서 바꾼 값도 따라간다)
+            self._sync_voice_volume(snap)
             if "persona_tone" in snap:
                 self._apply_tone(safe_tone(snap.get("persona_tone")), announce=False)
             if isinstance(snap.get("remote_api"), Mapping):
@@ -2686,6 +2772,56 @@ def create_hud_window(
                 return
             backend = str(self.browser_backend_combo.currentData() or "auto")
             self._invoke("set_browser_backend", backend)
+
+        # --- v1.19.2: 🔊 아키 목소리 크기 슬라이더 ---------------------------------
+        def _sync_voice_volume(self, snap: Mapping[str, Any]) -> None:
+            """스냅샷의 voice_output_volume(0.0~1.5)을 0~150% 슬라이더에 반영한다.
+
+            사용자가 슬라이더를 잡고 있거나 저장 디바운스가 도는 중에는 건드리지 않는다.
+            """
+            if "voice_output_volume" not in snap:
+                return
+            raw = snap.get("voice_output_volume")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                return
+            pct = snap_voice_volume_pct(float(raw) * 100.0)
+            if self._voice_volume_timer.isActive() or self.voice_volume_slider.isSliderDown():
+                return
+            if self.voice_volume_slider.value() == pct and self.voice_volume_label.text() == f"{pct}%":
+                return
+            self._syncing = True
+            try:
+                self.voice_volume_slider.setValue(pct)
+                self.voice_volume_label.setText(f"{pct}%")
+            finally:
+                self._syncing = False
+
+        def _on_voice_volume_changed(self, value: int) -> None:
+            if self._syncing:
+                return
+            pct = snap_voice_volume_pct(int(value))
+            if pct != int(value):
+                self._syncing = True
+                try:
+                    self.voice_volume_slider.setValue(pct)
+                finally:
+                    self._syncing = False
+            self.voice_volume_label.setText(f"{pct}%")
+            # 드래그 중에는 연결된 디봐운스를 다시 시작하고, 멈추면 한 번만 저장한다.
+            self._voice_volume_timer.start()
+
+        def _on_voice_volume_released(self) -> None:
+            if self._voice_volume_timer.isActive():
+                self._voice_volume_timer.stop()
+                self._flush_voice_volume()
+
+        def _flush_voice_volume(self) -> None:
+            if self._syncing:
+                return
+            pct = snap_voice_volume_pct(int(self.voice_volume_slider.value()))
+            self.voice_volume_label.setText(f"{pct}%")
+            vol = round(pct / 100.0, 2)
+            self._invoke("set_voice_output_volume", vol)
 
         def _on_model_preset_clicked(self, size_label: str) -> None:
             if self._syncing:
