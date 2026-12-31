@@ -140,9 +140,9 @@ def _ollama_responder(content: str = "안녕하세요 하연님! 로컬 아키�
 
 class TestV090VersionConfigAndPackaging(unittest.TestCase):
     def test_version_example_defaults_and_remote_jobs_keys(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.19.5")
+        self.assertEqual(aki_agent.__version__, "1.19.6")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.19.5")
+        self.assertEqual(cfg.version, "1.19.6")
         rj = cfg.raw["remote_jobs"]
         self.assertFalse(rj["enabled"])
         self.assertEqual(rj["remote_jobs_dir"], "")
@@ -223,7 +223,7 @@ class TestV090VersionConfigAndPackaging(unittest.TestCase):
             self.assertFalse(saved["progress"]["enabled"])
             self.assertEqual(saved["remote_jobs"]["allowed_apps"], {"notepad": ["notepad.exe"]})
             self.assertTrue(saved["remote_jobs"]["enabled"])
-            self.assertEqual(saved["version"], "1.19.5")
+            self.assertEqual(saved["version"], "1.19.6")
 
             # CLI 서브커맨드: agent.json이 없으면 예시를 기초로 새로 만들고 remote_jobs만 켠다.
             (cfg_dir / "agent.json").unlink()

@@ -1,4 +1,4 @@
-/* aki-agent v1.19.5 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+/* aki-agent v1.19.6 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
  *
  * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
  * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
@@ -66,6 +66,9 @@ const state = {
   voiceVolume: 1.0,
   voiceVolumeTimer: null,
   voiceVolumeSaving: false,
+  // v1.19.6: 🎙 PC 마이크 수음(음소거) 상태
+  mic: { muted: false, enabled: true, label: "" },
+  micBusy: false,
 };
 
 // Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩과 겹치지 않도록 아래 여백을 늘린다.
@@ -540,6 +543,7 @@ function renderStatus(data) {
   if ($("modelMetaPill")) $("modelMetaPill").textContent = `🧠 ${curModel}`;
 
   renderDiscordState(data.discord_proxy || {});
+  renderMicState(data.mic || {});
   updateApprovalCounts(Number(data.approvals_count || 0));
 
   if ($("statusBox")) {
@@ -571,6 +575,53 @@ function updateApprovalCounts(count) {
     badge.classList.toggle("has-items", count > 0);
   }
   $("tabApprovalsBtn")?.classList.toggle("attention", count > 0);
+}
+
+/* v1.19.6: PC 마이크 수음 상태(음소거) 표시 + 토글 — 에이전트 탭 히어로 카드 */
+function renderMicState(mic) {
+  const muted = Boolean(mic && mic.muted);
+  const enabled = mic && typeof mic.enabled === "boolean" ? mic.enabled : true;
+  state.mic = { muted, enabled, label: (mic && mic.label) || "" };
+  const btn = $("btnMicToggle");
+  if (btn) {
+    btn.classList.toggle("muted", muted);
+    btn.classList.remove("on");
+    btn.classList.toggle("off", !muted);
+    btn.setAttribute("aria-pressed", String(muted));
+    btn.disabled = state.micBusy;
+  }
+  if ($("micToggleText")) $("micToggleText").textContent = muted ? "수음 중지" : "듣는 중";
+  if ($("micHint")) {
+    if (muted) $("micHint").textContent = "PC 마이크가 꺼져 있어요 · 호출어도 듣지 않습니다";
+    else if (!enabled) $("micHint").textContent = "설정에서 음성 호출이 꺼져 있어요";
+    else $("micHint").textContent = "눌러서 끄면 호출어 '아키야'도 듣지 않습니다";
+  }
+}
+
+async function toggleMicMute() {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  const next = !Boolean(state.mic && state.mic.muted);
+  state.micBusy = true;
+  const btn = $("btnMicToggle");
+  if (btn) btn.disabled = true;
+  if ($("micHint")) $("micHint").textContent = next ? "수음을 멈추는 중..." : "수음을 다시 켜는 중...";
+  try {
+    const res = await apiFetch("/api/mic", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ muted: next }),
+    });
+    state.micBusy = false;
+    renderMicState(res || { muted: next });
+    showToast(res.message || (next ? "🔇 마이크 수음을 멈췄어요." : "🎙 마이크 수음을 다시 켰어요."), 2600);
+  } catch (err) {
+    state.micBusy = false;
+    showToast(`❌ ${err.message}`, 3200);
+    fetchStatus();
+  }
 }
 
 async function fetchStatus() {
@@ -1493,6 +1544,8 @@ function bindEvents() {
   // 에이전트 탭
   $("btnCapture").onclick = () => captureScreen();
   $("btnAskScreen").onclick = () => sendChat("지금 내 PC 화면에 뭐가 보이는지 봐줘.");
+  // v1.19.6: PC 마이크 수음 중지/재개 토글
+  $("btnMicToggle").onclick = toggleMicMute;
   $("captureLiveToggle").onchange = () => syncLiveCapture();
   $("captureImg")?.addEventListener("click", () => openLightbox(state.lastCaptureObjectUrl || $("captureImg")?.src));
   $("lightbox")?.addEventListener("click", closeLightbox);

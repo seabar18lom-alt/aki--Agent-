@@ -533,6 +533,59 @@ textarea:focus {
   color: var(--text-soft);
 }
 
+/* v1.19.6: ⁉ PC 마이크 수음 중지 줄 — 에이전트 탭 히어로 카드 안, 항상 보임 */
+.mic-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 11px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(5, 17, 26, 0.6);
+  border: 1px solid rgba(92, 225, 230, 0.2);
+}
+
+.mic-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mic-row-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-strong, #eaf6fb);
+}
+
+.mic-row-sub {
+  font-size: 10.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mic-row .toggle-pill {
+  width: auto;
+  min-width: 104px;
+  min-height: 44px;
+  padding: 8px 12px;
+}
+
+.mic-row .toggle-pill.muted {
+  border-color: rgba(248, 180, 120, 0.75);
+  background: linear-gradient(120deg, rgba(248, 180, 120, 0.28), rgba(244, 168, 199, 0.22));
+  color: #ffe9cf;
+  box-shadow: 0 0 14px rgba(248, 180, 120, 0.24);
+}
+
+.mic-row .toggle-pill.muted .pill-dot {
+  background: #f8b478;
+  box-shadow: 0 0 8px #f8b478;
+}
+
 .gauge-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

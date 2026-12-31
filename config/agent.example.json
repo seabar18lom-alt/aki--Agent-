@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.19.5",
+  "version": "1.19.6",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {

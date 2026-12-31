@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="PC 리모컨" />
-  <title>PC 리모컨 · aki-agent v1.19.5</title>
+  <title>PC 리모컨 · aki-agent v1.19.6</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/aki-avatar.png" type="image/png" />
   <link rel="apple-touch-icon" href="/aki-avatar.png" />
@@ -29,7 +29,7 @@
         <span class="brand-glyph" aria-hidden="true">◈</span>
         <div class="brand-copy">
           <span id="appTitle" class="brand-title">PC 리모컨</span>
-          <span id="verBadge" class="ver-pill">v1.19.5</span>
+          <span id="verBadge" class="ver-pill">v1.19.6</span>
         </div>
       </div>
       <div class="top-actions">
@@ -198,6 +198,18 @@
               <span id="discordMetaPill" class="meta-chip">🎧 디코 꺼짐</span>
             </div>
           </div>
+        </div>
+
+        <!-- v1.19.6: ⁉ PC 마이크 수음 중지 토글 — 폰에서도 바로 끄고 켜기 -->
+        <div class="mic-row">
+          <div class="mic-row-copy">
+            <strong class="mic-row-title">🎙 PC 마이크 수음</strong>
+            <span id="micHint" class="mic-row-sub">호출어 '아키야'도 듣습니다</span>
+          </div>
+          <button id="btnMicToggle" class="toggle-pill off" type="button" aria-pressed="false">
+            <span class="pill-dot"></span>
+            <span id="micToggleText">듣는 중</span>
+          </button>
         </div>
       </section>
 

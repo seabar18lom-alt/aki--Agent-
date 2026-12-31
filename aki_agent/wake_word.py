@@ -116,6 +116,23 @@ _PARTICLES: frozenset[str] = frozenset(
     {"", "야", "아", "요", "여", "이", "이야", "님", "씨", "가", "는", "도", "만", "를", "와", "과", "랑"}
 )
 
+# v1.19.6: 호출어 오탐(대화 중 언급) 완화 — 호출어 앞에 와도 되는 짧은 추임새.
+# ("어, 아키야 뭐 해?", "저기 아키야" 같은 자연스러운 호출은 살리고,
+#  "... 아키야 ..."처럼 문장 중간에 스쳐 지나간 언급은 호출로 보지 않는다.)
+DEFAULT_FILLER_WORDS: tuple[str, ...] = ("어", "음", "아", "저기", "야", "자", "그", "이봐", "거")
+#: v1.19.6: 호출하는 말투(호격) 접미사 — "아키야"·"아키아"처럼 부르는 형태인지 판단한다.
+VOCATIVE_SUFFIXES: tuple[str, ...] = ("야", "아")
+#: v1.19.6: 오탐 완화로 호출이 아니라고 판정한 이유(로그·진단 표시용).
+WAKE_REJECT_NOT_LEADING = "not_leading"
+WAKE_REJECT_SHORT_ALONE = "short_needs_alone"
+WAKE_REJECT_NO_PHRASE = "no_phrase"
+WAKE_REJECT_EMPTY = "empty"
+WAKE_MATCH_OK = "matched"
+WAKE_REJECT_REASONS_KO: dict[str, str] = {
+    WAKE_REJECT_NOT_LEADING: "문장 중간에 스친 호출어라 호출로 보지 않았어요",
+    WAKE_REJECT_SHORT_ALONE: "짧은 호출어('아키')가 문장에 섞여 있어 호출로 보지 않았어요",
+}
+
 
 # ---------------------------------------------------------------------------
 # 설정
@@ -178,6 +195,11 @@ class WakeWordConfig:
     min_speech_sec: float = 0.25
     preroll_sec: float = 0.3
     input_device: str = ""  # "" = 시스템 기본 입력 장치, 그 외는 QAudioDevice.description() 이름
+    # v1.19.6 호출어 오탐(대화 중 언급) 완화
+    # - mention_guard: 호출어가 문장 맨 앞(짧은 추임새 허용)에 있을 때만 실제 호출로 인정
+    # - short_phrase_alone: 호격이 아닌 짧은 호출어("아키"·"aki")는 그것만 말했을 때만 인정
+    mention_guard: bool = True
+    short_phrase_alone: bool = True
     # v1.4.0 워치독: 오류로 멈추면 지수 백오프(상한 포함)로 자동 재시작
     watchdog_enabled: bool = True
     watchdog_backoff_sec: float = 1.0
@@ -209,6 +231,11 @@ class WakeWordConfig:
         cfg.min_speech_sec = _as_float(data.get("min_speech_sec"), cfg.min_speech_sec, minimum=0.05)
         cfg.preroll_sec = _as_float(data.get("preroll_sec"), cfg.preroll_sec, minimum=0.0)
         cfg.input_device = str(data.get("input_device", cfg.input_device) or "").strip()
+        # v1.19.6 호출어 오탐 완화 옵션(기본 켜짐 — 명시적으로 끄면 예전처럼 문장 어디서든 반응)
+        cfg.mention_guard = _as_bool(data.get("mention_guard", cfg.mention_guard), cfg.mention_guard)
+        cfg.short_phrase_alone = _as_bool(
+            data.get("short_phrase_alone", cfg.short_phrase_alone), cfg.short_phrase_alone
+        )
         # v1.4.0 워치독 설정(잘못된 값은 안전한 기본값/클램프)
         cfg.watchdog_enabled = _as_bool(data.get("watchdog_enabled", cfg.watchdog_enabled), cfg.watchdog_enabled)
         cfg.watchdog_backoff_sec = max(
@@ -243,6 +270,8 @@ class WakeWordConfig:
             "min_speech_sec": self.min_speech_sec,
             "preroll_sec": self.preroll_sec,
             "input_device": self.input_device,
+            "mention_guard": self.mention_guard,
+            "short_phrase_alone": self.short_phrase_alone,
             "watchdog_enabled": self.watchdog_enabled,
             "watchdog_backoff_sec": self.watchdog_backoff_sec,
             "watchdog_backoff_max_sec": self.watchdog_backoff_max_sec,
@@ -370,6 +399,148 @@ def strip_leading_wake_phrase(text: Any, phrases: Sequence[str] = DEFAULT_WAKE_P
         idx += 1
     rest = " ".join(orig_tokens[idx:]).strip()
     return True, rest
+
+
+# ---------------------------------------------------------------------------
+# v1.19.6 호출어 오탐(대화 중 언급) 완화 — 실제 호출 판정
+# ---------------------------------------------------------------------------
+
+
+def phrase_is_vocative(phrase: Any) -> bool:
+    """호격(부르는 말투)인지 — "아키야"·"아키아"는 True, 짧은 "아키"·"aki"는 False."""
+    compact = _compact(phrase)
+    if len(compact) < 3:
+        return False
+    return any(compact.endswith(suffix) for suffix in VOCATIVE_SUFFIXES)
+
+
+def _token_matches(tokens: Sequence[str], phrases: Sequence[str]) -> list[tuple[int, int, str, int]]:
+    """토큰 목록에서 호출어 후보를 모두 찾는다 — (시작 토큰, 끝 토큰(미포함), 설정 호출어, 길이)."""
+    out: list[tuple[int, int, str, int]] = []
+    sorted_phrases = _sorted_phrases(phrases)
+    for start in range(len(tokens)):
+        for raw_phrase in sorted_phrases:
+            p = _compact(raw_phrase)
+            if not p:
+                continue
+            acc = ""
+            for end in range(start, min(len(tokens), start + 4)):
+                acc += tokens[end]
+                if acc == p or (acc.startswith(p) and acc[len(p) :] in _PARTICLES):
+                    out.append((start, end + 1, raw_phrase, len(p)))
+                    break
+                if len(acc) > len(p) + 2:
+                    break
+    return out
+
+
+def _strip_token_range(raw: str, start: int, end: int) -> str:
+    """정규화 토큰 [start, end) 구간(호출어)을 원문에서 덜어 낸다(문장부호·대소문자 원문 유지).
+
+    "아키야 오늘 뭐 해?"(0,1) → "오늘 뭐 해?" / "오늘 날씨 알려줬 아키야"(3,4) → "오늘 날씨 알려줬"
+    """
+    orig_tokens = raw.split()
+    kept: list[str] = []
+    idx = 0  # 지금까지 지나간 정규화 토큰 수
+    for tok in orig_tokens:
+        cleaned = normalize_text(tok)
+        if not cleaned:
+            # 문장부호만 있는 조각 — 호출어 뒤쪽이면 살리고 앞·안쪽이면 버린다.
+            if idx >= end:
+                kept.append(tok)
+            continue
+        width = len(cleaned.split(" "))
+        if idx + width <= start or idx >= end:
+            kept.append(tok)
+        idx += width
+    return re.sub(r"[ \t]+", " ", " ".join(kept)).strip()
+
+
+def _is_leading_with_fillers(tokens: Sequence[str], start: int, filler_words: Sequence[str]) -> bool:
+    """호출어 앞에 짧은 추임새(어/음/저기…)만 있는지 — 문장 중간 언급을 걸러 낸다."""
+    if start <= 0:
+        return True
+    fillers = {normalize_text(w) for w in filler_words if str(w or "").strip()}
+    return all(tok in fillers for tok in tokens[:start])
+
+
+def _strip_leading_fillers(text: str, filler_words: Sequence[str]) -> str:
+    """호출어 앞에 붙은 추임새("어, 아키야 …"의 "어,")를 남은 문장에서도 떼어 낸다."""
+    fillers = {normalize_text(w) for w in filler_words if str(w or "").strip()}
+    tokens = str(text or "").split()
+    idx = 0
+    dropped = False
+    while idx < len(tokens):
+        cleaned = normalize_text(tokens[idx])
+        if not cleaned:
+            idx += 1
+            continue
+        if cleaned in fillers:
+            idx += 1
+            dropped = True
+            continue
+        break
+    if not dropped:
+        return str(text or "").strip()
+    rest = " ".join(tokens[idx:]).strip()
+    return rest.lstrip(",.?!~·…、， ").strip()
+
+
+@dataclass(slots=True, frozen=True)
+class WakeDetection:
+    """한 발화에 대한 호출 판정 결과 — 호출어(없으면 None), 남은 문장, 판정 이유."""
+
+    phrase: str | None = None
+    remainder: str = ""
+    reason: str = WAKE_REJECT_NO_PHRASE
+    matched_text: str = ""
+
+    @property
+    def matched(self) -> bool:
+        return self.phrase is not None
+
+    @property
+    def reason_ko(self) -> str:
+        return WAKE_REJECT_REASONS_KO.get(self.reason, "")
+
+
+def detect_wake(
+    text: Any,
+    phrases: Sequence[str] = DEFAULT_WAKE_PHRASES,
+    *,
+    mention_guard: bool = True,
+    short_phrase_alone: bool = True,
+    filler_words: Sequence[str] = DEFAULT_FILLER_WORDS,
+) -> WakeDetection:
+    """v1.19.6: 호출어를 실제 '호출'로 볼지 판정한다(대화 중 언급 오탐 완화).
+
+    - mention_guard=True: 호출어가 문장 맨 앞(짧은 추임새 허용)에 있어야 호출로 인정한다.
+      "아키야 오늘 뭐 해?" → 호출 / "그런데 아키야 말이야" → 호출 아님(언급)
+    - short_phrase_alone=True: 호격이 아닌 짧은 호출어("아키"·"aki")는 그것만 말했을 때만 인정한다.
+      "아키" → 호출 / "아키 뭐 해" → 호출 아님(대화 중 이름 언급로 간주)
+    - 두 옵션을 모두 끄면 예전(find_wake_phrase)처럼 문장 어디에 있어도 호출로 본다.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return WakeDetection(None, "", WAKE_REJECT_EMPTY)
+    norm = normalize_text(raw)
+    if not norm:
+        return WakeDetection(None, raw, WAKE_REJECT_EMPTY)
+    tokens = norm.split(" ")
+    matches = _token_matches(tokens, phrases)
+    if not matches:
+        return WakeDetection(None, raw, WAKE_REJECT_NO_PHRASE)
+    # 가장 앞에서 시작하는 후보(동률이면 긴 호출어)를 쓴다.
+    start, end, raw_phrase, _plen = min(matches, key=lambda m: (m[0], -m[3]))
+    rest = _strip_token_range(raw, start, end)
+    if mention_guard and start > 0 and _is_leading_with_fillers(tokens, start, filler_words):
+        # 앞에 붙은 추임새는 남은 문장에서도 지운다("어, 아키야 뭐 해?" → "뭐 해?").
+        rest = _strip_leading_fillers(rest, filler_words)
+    if mention_guard and not _is_leading_with_fillers(tokens, start, filler_words):
+        return WakeDetection(None, raw, WAKE_REJECT_NOT_LEADING, matched_text=raw_phrase)
+    if short_phrase_alone and not phrase_is_vocative(raw_phrase) and rest.strip():
+        return WakeDetection(None, raw, WAKE_REJECT_SHORT_ALONE, matched_text=raw_phrase)
+    return WakeDetection(raw_phrase, rest, WAKE_MATCH_OK, matched_text=raw_phrase)
 
 
 # ---------------------------------------------------------------------------
@@ -1092,6 +1263,8 @@ class WakeWordListener:
         self._pause_event = threading.Event()
         self._reset_event = threading.Event()
         self._stop_event = threading.Event()
+        # v1.19.6 사용자 요청 '마이크 수음 중지' — 스트림을 닫고 스레드를 끝내 호출어 감지도 완전히 멈춘다.
+        self._muted = False
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._resume_timer: Any = None
@@ -1119,6 +1292,9 @@ class WakeWordListener:
         self.voice_id_rejects = 0
         self.voice_id_last = ""
         self.voice_id_checks = 0
+        # v1.19.6 오탐 완화 진단 — 언급만 하고 지나간 호출어(호출로 보지 않은 횟수)
+        self.mention_ignored = 0
+        self.last_mention_ignored_reason = ""
 
     @property
     def is_running(self) -> bool:
@@ -1127,7 +1303,9 @@ class WakeWordListener:
 
     @property
     def listener_state(self) -> str:
-        """running | paused | restarting | stopped"""
+        """muted | running | paused | restarting | stopped"""
+        if self._muted:
+            return "muted"
         if not self.is_running:
             return "stopped"
         if self._restarting:
@@ -1139,6 +1317,11 @@ class WakeWordListener:
     @property
     def is_paused(self) -> bool:
         return self._pause_event.is_set()
+
+    @property
+    def is_muted(self) -> bool:
+        """v1.19.6: 사용자가 마이크 수음을 끈 상태인지(스트림·감지 모두 중지)."""
+        return bool(self._muted)
 
     @property
     def last_error(self) -> str:
@@ -1164,6 +1347,7 @@ class WakeWordListener:
             "recent": recent,
             "running": bool(self.is_running),
             "paused": bool(self.is_paused),
+            "muted": bool(self._muted),
             "state": self.listener_state,
             "last_error": str(self._last_error or ""),
             "stt": self.stt_backend_name,
@@ -1175,6 +1359,10 @@ class WakeWordListener:
             "voice_id_checks": int(self.voice_id_checks),
             "voice_id_rejects": int(self.voice_id_rejects),
             "voice_id_last": str(self.voice_id_last or ""),
+            "mention_ignored": int(self.mention_ignored),
+            "mention_ignored_reason": str(self.last_mention_ignored_reason or ""),
+            "mention_guard": bool(getattr(self.cfg, "mention_guard", True)),
+            "short_phrase_alone": bool(getattr(self.cfg, "short_phrase_alone", True)),
         }
 
     def _log_event(self, method: str, *args: Any, **kwargs: Any) -> None:
@@ -1191,6 +1379,9 @@ class WakeWordListener:
             pass
 
     def start(self) -> tuple[bool, str]:
+        if self._muted:
+            self._last_error = "마이크 수음이 중지되어 있어요 — HUD의 마이크 버튼으로 다시 켜 주세요."
+            return False, self._last_error
         if not self.cfg.enabled:
             self._last_error = "음성 호출이 설정에서 꺼져 있습니다 (wake_word.enabled=false)."
             return False, self._last_error
@@ -1239,8 +1430,34 @@ class WakeWordListener:
             self._reset_event.set()
             self.pause_count += 1
 
+    def mute(self, timeout_sec: float = 1.5) -> None:
+        """v1.19.6 '마이크 수음 중지' — 마이크 스트림을 닫고 리스너 스레드를 끝낸다.
+
+        TTS 중 에코 방지용 `pause()`와 달리 장치를 정말 닫으므로 Windows 마이크 표시가 꺼지고
+        CPU·네트워크(STT) 쓰기도 없다. `unmute()`가 다시 켜기 전까지는 `start()`·`resume()`도 무시된다.
+        """
+        with self._lock:
+            self._muted = True
+            self._cancel_resume_timer_locked()
+            self._pause_event.set()
+            self._reset_event.set()
+        self.stop(timeout_sec=timeout_sec)
+        self._log_event("mute")
+
+    def unmute(self) -> tuple[bool, str]:
+        """v1.19.6 마이크 수음 재개 — 리스너 스레드를 새로 열고 호출어 감지를 다시 시작한다."""
+        with self._lock:
+            self._muted = False
+            self._pause_event.clear()
+            self._reset_event.clear()
+        self._log_event("unmute")
+        return self.start()
+
     def resume(self, delay_sec: float | None = None) -> None:
         """TTS 재생 종료 후 호출: delay_sec(기본 0.4초) 뒤 리스너 재개."""
+        if self._muted:
+            # 수음 중지 상태에서는 TTS 재생 뒤 재개 요청도 무시한다(마이크를 다시 열지 않음).
+            return
         delay = self.cfg.resume_delay_sec if delay_sec is None else float(delay_sec)
         with self._lock:
             self._cancel_resume_timer_locked()
@@ -1257,6 +1474,8 @@ class WakeWordListener:
             self._do_resume_locked()
 
     def _do_resume_locked(self) -> None:
+        if self._muted:
+            return
         self._pause_event.clear()
         self._reset_event.set()
         self._cooldown_until = 0.0
@@ -1484,6 +1703,24 @@ class WakeWordListener:
             self._log_event("transcript", text, wake_phrase=None)
             return
         phrase = find_wake_phrase(text, self.cfg.phrases)
+        # v1.19.6 오탐 완화: 문장 중간에 스친 인급·짧은 호출어 나열는 호출로 보지 않는다.
+        detection = detect_wake(
+            text,
+            self.cfg.phrases,
+            mention_guard=bool(getattr(self.cfg, "mention_guard", True)),
+            short_phrase_alone=bool(getattr(self.cfg, "short_phrase_alone", True)),
+        )
+        if phrase is not None and detection.reason in (WAKE_REJECT_NOT_LEADING, WAKE_REJECT_SHORT_ALONE):
+            self.mention_ignored += 1
+            self.last_mention_ignored_reason = detection.reason
+            self._log_event(
+                "transcript",
+                text,
+                wake_phrase=None,
+                ignored_mention=detection.reason,
+                matched_text=detection.matched_text,
+            )
+            phrase = None
         voice_note = ""
         if phrase is not None and self.voice_verifier is not None:
             # v1.4.0 Voice ID: 호출어가 들렸을 때만 화자를 검증한다(연속 대화 문장은 그대로 통과).
@@ -1688,17 +1925,29 @@ class WakeConversation:
         with self._lock:
             state = self.state
         if state in (WakeState.IDLE, WakeState.DISABLED):
-            if phrase or find_wake_phrase(text, self.cfg.phrases):
+            # v1.19.6: 문장 중간 인급("... 아키야 ...")은 호출로 보지 않는다(mention_guard).
+            if phrase or self._detect(text).matched:
                 return self.handle_wake(text)
             return False
         if state == WakeState.LISTENING:
-            has_wake, remainder = strip_leading_wake_phrase(text, self.cfg.phrases)
+            detection = self._detect(text)
+            has_wake = detection.matched
+            remainder = detection.remainder if has_wake else text
             if has_wake and not remainder:
                 return self._reack()
             if has_wake and remainder:
                 text = remainder
             return self.submit_text(text)
         return False
+
+    def _detect(self, text: str) -> WakeDetection:
+        """v1.19.6 호출 판정(대화 중 인급 오탐 완화 설정을 그대로 적용)."""
+        return detect_wake(
+            text,
+            self.cfg.phrases,
+            mention_guard=bool(getattr(self.cfg, "mention_guard", True)),
+            short_phrase_alone=bool(getattr(self.cfg, "short_phrase_alone", True)),
+        )
 
     def handle_wake(self, trigger_text: str = "") -> bool:
         """'아키야' 호출 감지: 팝업 표시 + 응답 멘트 + 연속 질문 듣기.

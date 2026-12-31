@@ -146,8 +146,14 @@ WAKE_STATE_TO_ORB: dict[str, str] = {
     "speaking": "speaking",
     "working": "working",
     "disabled": "disabled",
+    # v1.19.6: 마이크 수음 중지도 '꺼짐' 모양으로 보여 준다.
+    "muted": "disabled",
     "idle": "",
 }
+
+#: v1.19.6: 오브 우클릭 메뉴의 마이크 수음 항목 문구
+MIC_MENU_ON_TEXT = "🎙 마이크 수음 켜짐 (듣는 중)"
+MIC_MENU_MUTED_TEXT = "🔇 마이크 수음 중지됨 (눌러서 켜기)"
 
 __all__ = [
     "AVATAR_DIAMETER",
@@ -165,6 +171,8 @@ __all__ = [
     "LEGACY_POSITION_TOLERANCE",
     "MAX_AVATAR_PATH_CHARS",
     "MINI_WIDGET_CONTEXT_LABELS",
+    "MIC_MENU_ON_TEXT",
+    "MIC_MENU_MUTED_TEXT",
     "NAME_LABEL_TEXT",
     "PORTRAIT_SIZE",
     "POSITION_VERSION",
@@ -572,6 +580,9 @@ def create_mini_widget(
     on_hide: Callable[[], Any] | None = None,
     on_position_changed: Callable[[int, int], Any] | None = None,
     on_position_reset: Callable[[], Any] | None = None,
+    # v1.19.6: 오브 우클릭 메뉴에서도 마이크 수음을 끌 수 있게 한다.
+    on_toggle_mic_muted: Callable[[bool], Any] | None = None,
+    mic_muted: Callable[[], Any] | None = None,
     parent: Any | None = None,
 ) -> Any:
     """PySide6 투명 미니 위젯 인스턴스를 만든다(지연 import)."""
@@ -1084,6 +1095,8 @@ def create_mini_widget(
             self._on_hide = on_hide
             self._on_position_changed = on_position_changed
             self._on_position_reset = on_position_reset
+            self._on_toggle_mic_muted = on_toggle_mic_muted
+            self._mic_muted = mic_muted
             self._drag_offset: Any | None = None
             self._dragged = False
             self._user_moved = bool(self.config.widget_x is not None and self.config.widget_y is not None)
@@ -1523,6 +1536,12 @@ def create_mini_widget(
             act_approvals = menu.addAction(format_pending_approvals_label(count))
             act_approvals.setEnabled(count > 0 or callable(self._on_open_approvals))
             act_approvals.triggered.connect(lambda *_a: self._request_approvals())
+            # v1.19.6: 마이크 수음 중지/재개 (항상 쓰는 버튼 — 오브 우클릭 메뉴에도 둘다)
+            act_mic = menu.addAction("🎙 마이크 수음")
+            act_mic.setCheckable(True)
+            act_mic.setChecked(self._current_mic_muted())
+            act_mic.setText(MIC_MENU_MUTED_TEXT if act_mic.isChecked() else MIC_MENU_ON_TEXT)
+            act_mic.toggled.connect(self._on_mic_action_toggled)
             menu.addSeparator()
             act_top = menu.addAction("📌 항상 위 유지")
             act_top.setCheckable(True)
@@ -1546,10 +1565,21 @@ def create_mini_widget(
                 "click_through": act_click,
                 "hide": act_hide,
                 "reset_position": act_reset,
+                "mic": act_mic,
             }
             return menu
 
         def _sync_menu_checks(self) -> None:
+            act_mic = self._menu_actions.get("mic")
+            if act_mic is not None:
+                try:
+                    muted = self._current_mic_muted()
+                    act_mic.blockSignals(True)
+                    act_mic.setChecked(muted)
+                    act_mic.setText(MIC_MENU_MUTED_TEXT if muted else MIC_MENU_ON_TEXT)
+                    act_mic.blockSignals(False)
+                except Exception:  # noqa: BLE001
+                    pass
             act_top = self._menu_actions.get("always_on_top")
             if act_top is not None:
                 try:
@@ -1600,6 +1630,43 @@ def create_mini_widget(
                 except Exception:  # noqa: BLE001
                     pass
             self.hide_widget()
+
+        # -- v1.19.6 마이크 수음(음소거) -------------------------------------------
+        def _current_mic_muted(self) -> bool:
+            fn = self._mic_muted
+            if callable(fn):
+                try:
+                    return bool(fn())
+                except Exception:  # noqa: BLE001
+                    return False
+            return False
+
+        def _on_mic_action_toggled(self, checked: bool) -> None:
+            """오브 우클릭 메뉴의 '🎙 마이크 수음' — 실제 리스너를 멈추거나 다시 켠다."""
+            target = bool(checked)
+            self._mic_action_text(target)
+            fn = self._on_toggle_mic_muted
+            if not callable(fn):
+                return
+            try:
+                fn(target)
+            except Exception:  # noqa: BLE001
+                pass
+            if not self._current_mic_muted():
+                # 실제로 바뀌지 않았으면 체크 상태를 되돌린다.
+                self._mic_action_text(False)
+
+        def _mic_action_text(self, muted: bool) -> None:
+            act_mic = self._menu_actions.get("mic")
+            if act_mic is None:
+                return
+            try:
+                act_mic.blockSignals(True)
+                act_mic.setChecked(bool(muted))
+                act_mic.setText(MIC_MENU_MUTED_TEXT if muted else MIC_MENU_ON_TEXT)
+                act_mic.blockSignals(False)
+            except Exception:  # noqa: BLE001
+                pass
 
         # -- Qt 이벤트 -------------------------------------------------------
         def contextMenuEvent(self, event: Any) -> None:  # noqa: N802

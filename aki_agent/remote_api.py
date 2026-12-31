@@ -546,6 +546,9 @@ class RemoteAPIServer:
         blueprint: RemoteBlueprint | Mapping[str, Any] | None = None,
         voice_volume_provider: Callable[[], Any] | None = None,
         voice_volume_setter: Callable[[Any], Any] | None = None,
+        # v1.19.6: 마이크 수음(음소거) 상태·전환 — 폰 리모컨에서도 끄고 켤 수 있다.
+        mic_state_provider: Callable[[], dict[str, Any]] | None = None,
+        mic_muted_setter: Callable[[bool], dict[str, Any]] | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -594,6 +597,9 @@ class RemoteAPIServer:
         # v1.19.2: 아키 목소리 음량(voice.output_volume) 조회·변경 콜백 — 없으면 설정 파일에서 읽고 저장한다.
         self._voice_volume_provider = voice_volume_provider
         self._voice_volume_setter = voice_volume_setter
+        # v1.19.6: 마이크 수음(음소거) 콜백
+        self._mic_state_provider = mic_state_provider
+        self._mic_muted_setter = mic_muted_setter
         # v1.16.0: 세션 저장소 경로(테스트 격리용 `session_store_path` 인자 지원)
         if session_store_path is not None and str(session_store_path).strip():
             self.session_store_path = Path(session_store_path).resolve()
@@ -1154,6 +1160,8 @@ class RemoteAPIServer:
             "model": model_info,
             "discord_proxy": discord,
             "pilot": pilot,
+            # v1.19.6: 마이크 수음 상태(폰 리모컨이 15초 폴링으로 동기화)
+            "mic": self._build_mic_payload(),
             "approvals_count": len(approvals),
             "pairing_enabled": bool(self.resolve_pairing_pin()),
             "tailscale_guide": TAILSCALE_GUIDE_KO,
@@ -1296,6 +1304,69 @@ class RemoteAPIServer:
         from aki_agent.config import update_voice_output_volume
 
         return update_voice_output_volume(base_dir=self.base_dir, value=vol)
+
+    def _build_mic_payload(self) -> dict[str, Any]:
+        """v1.19.6: 마이크 수음 상태(폰 리모컨 ⚙️ 설정·API 공용).
+
+        콜백이 없으면(CLI·테스트) 보수적으로 '수음 중지 아님 · 설정 파일의 wake_word.enabled'만 돌려준다.
+        """
+        if callable(self._mic_state_provider):
+            try:
+                st = self._mic_state_provider()
+            except Exception as exc:  # noqa: BLE001 - 상태 조회 실패는 500이 아니라 안내 필드로
+                logger.warning("[RemoteAPI] 마이크 수음 상태 조회 실패: %s", exc)
+                return {
+                    "ok": False,
+                    "muted": False,
+                    "enabled": False,
+                    "listening": False,
+                    "state": "unknown",
+                    "label": "확인 중",
+                    "error": f"마이크 상태를 읽지 못했어요: {type(exc).__name__}: {exc}"[:200],
+                }
+            data = dict(st) if isinstance(st, Mapping) else {}
+            return {
+                "ok": True,
+                "muted": bool(data.get("muted", False)),
+                "enabled": bool(data.get("enabled", False)),
+                "listening": bool(data.get("listening", False)),
+                "state": str(data.get("state") or "unknown"),
+                "label": str(data.get("label") or ""),
+                "device": str(data.get("device") or ""),
+                "mention_guard": bool(data.get("mention_guard", True)),
+                "short_phrase_alone": bool(data.get("short_phrase_alone", True)),
+            }
+        return {
+            "ok": True,
+            "muted": False,
+            "enabled": True,
+            "listening": False,
+            "state": "unknown",
+            "label": "확인 중",
+            "device": "",
+            "mention_guard": True,
+            "short_phrase_alone": True,
+        }
+
+    def _set_mic_muted(self, raw_value: Any) -> dict[str, Any]:
+        """v1.19.6: 마이크 수음 중지/재개를 적용하고 결과 상태를 돌려준다.
+
+        `muted`는 반드시 true/false(또는 "true"/"false")여야 하며, 그 밖의 값은 ValueError(400).
+        """
+        if isinstance(raw_value, bool):
+            target = raw_value
+        elif isinstance(raw_value, str) and raw_value.strip().lower() in ("true", "false", "1", "0", "on", "off"):
+            target = raw_value.strip().lower() in ("true", "1", "on")
+        else:
+            raise ValueError("'muted'는 true 또는 false여야 합니다.")
+        if not callable(self._mic_muted_setter):
+            raise RemoteAPIError("마이크 수음 전환 기능을 쓸 수 없습니다(트레이 앱이 꺼져 있는 것 같아요).")
+        res = self._mic_muted_setter(bool(target))
+        data = dict(res) if isinstance(res, Mapping) else {}
+        payload = self._build_mic_payload()
+        payload["ok"] = bool(data.get("ok", True)) and bool(payload.get("ok", True))
+        payload["message"] = str(data.get("message") or ("🔇 마이크 수음을 멈췄어요." if target else "🎙 마이크 수음을 다시 켰어요."))
+        return payload
 
     def _default_capture_screen(self) -> dict[str, Any]:
         """Skydive 우선 → Pillow ImageGrab 폴백으로 현재 화면 1장을 안전하게 캡처한다."""
@@ -1666,6 +1737,13 @@ class RemoteAPIServer:
                     self._send_json(HTTPStatus.OK, api_server._build_voice_volume_payload())
                     return
 
+                if path == "/api/mic":
+                    # v1.19.6: 마이크 수음(음소거) 상태 조회 — 폰 리모컨 ⚙️ 설정.
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_mic_payload())
+                    return
+
                 if path == "/api/approvals":
                     if not self._require_auth():
                         return
@@ -1853,6 +1931,42 @@ class RemoteAPIServer:
                             "message": f"아키 목소리 크기를 {pct}%로 바꿨어요. 다음 말부터 바로 적용됩니다.",
                         },
                     )
+                    return
+
+                if path == "/api/mic":
+                    # v1.19.6: 마이크 수음 중지/재개 — {"muted": true|false}
+                    if "muted" not in body:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "ok": False,
+                                "error_code": "invalid_muted",
+                                "error": "muted(true/false) 값이 필요합니다.",
+                            },
+                        )
+                        return
+                    try:
+                        payload = api_server._set_mic_muted(body.get("muted"))
+                    except RemoteAPIError as exc:
+                        self._send_json(
+                            HTTPStatus.SERVICE_UNAVAILABLE,
+                            {"ok": False, "error_code": "mic_unavailable", "error": str(exc)},
+                        )
+                        return
+                    except ValueError as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error_code": "invalid_muted", "error": str(exc)},
+                        )
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[RemoteAPI] 마이크 수음 전환 실패")
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error_code": "mic_toggle_failed", "error": f"마이크 수음 전환 오류: {exc}"},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, payload)
                     return
 
                 if path == "/api/board":

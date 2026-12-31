@@ -1,4 +1,19 @@
-r"""aki-agent v1.19.5 — 🖥️ HUD 설정 탭 버튼 글자 소실(빈 박스) 수정 — 설정 페이지 QScrollArea + hudButton 최소 높이 방어.
+r"""aki-agent v1.19.6 — 🎙 마이크 수음 중지 버튼(항상 보임) + 호출어 오탐(대화 중 언급) 완화.
+
+v1.19.6 (2027-01-01, 하연님 출근길 요청 "아키라는 단어를 설명한다고 꺼내기만 해도 대답을 하더라고. 안 쓸 때는 마이크 수음 멈추게 하는 버튼도 늘, 넣자"):
+1) 마이크 수음 중지 버튼 — 모든 탭·로비 모드에서 항상 보이는 `QPushButton#micToggle`(🎙 듣는 중 / 🔇 수음 중지):
+   누르면 `WakeWordListener.mute()`가 마이크 스트림을 실제로 닫고 리스너 스레드를 끝내 호출어 감지·CPU·STT 쓰기가 모두 멈춘다
+   (TTS 에코 방지용 pause와 달리 장치 핸들을 해제). 다시 누르면 `unmute()`가 스레드를 새로 열어 원래대로 호출어가 동작한다.
+   같은 동작을 트레이 메뉴 `🎙 마이크 수음`, 오브(미니 위젯) 우클릭 메뉴, 폰 리모컨 `GET/POST /api/mic`에서도 할 수 있다.
+2) 호출어 오탐 완화 — `wake_word.mention_guard`(기본 true)로 호출어가 문장 맨 앞(짧은 추임새 허용)에 있을 때만 호출로 인정하고,
+   `wake_word.short_phrase_alone`(기본 true)로 호격이 아닌 짧은 호출어("아키"·"aki")는 그것만 말했을 때만 인정한다.
+   `detect_wake()`가 판정 이유(matched/not_leading/short_needs_alone/no_phrase)를 돌려주고, `logs/wake_word.log`와 진단의
+   `mention_ignored` 카운터로 확인할 수 있다. 문장 중간의 "... 아키야 ..." 언급은 더 이상 호출로 보지 않는다.
+3) 기존 기능·설정 무손상: 디코 대리 모드(v1.19.5 기준) · voice.output_volume 슬라이더 · youtube.search_and_play ·
+   qwen2.5:14b-instruct-q4_K_M · 한국어 가드 · screen.look · 샌드박스 하드 차단 그대로.
+4) 버전 1.19.6 · `CHANGELOG_v1.19.6.md` · `tests/test_v1196_mic_mute_and_mention_guard.py`.
+
+v1.19.5 — 🖥️ HUD 설정 탭 버튼 글자 소실(빈 박스) 수정 — 설정 페이지 QScrollArea + hudButton 최소 높이 방어.
 
 v1.19.5 (2026-12-31, 하연님 제보 "대화 분위기 프리셋 이쪽 버튼이 좀 깨졌다" 스크린샷):
 1) `aki_agent/hud_window.py` `_build_settings_page`: 설정 탭 내용 전체를 `QScrollArea#hudScroll`(위젯 리사이즈 · 가로 스크롤바 끔 ·
@@ -554,4 +569,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.19.5"
+__version__ = "1.19.6"

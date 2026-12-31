@@ -922,6 +922,9 @@ class TrayController:
         self.remote_restart_hook: Callable[[str], Any] | None = None
         self.wake_listener: WakeWordListener | None = None
         self.last_wake_status: str = "음성 호출 대기"
+        # v1.19.6: 사용자가 누른 '마이크 수음 중지' 상태(런타임 전용) + 실제 반영 콜백(트레이 메인이 설치)
+        self.wake_muted: bool = False
+        self.wake_mute_applier: Callable[[], Any] | None = None
         # v0.7.2: 보이스 폴백 1회 안내·서버 첫 음성 지연 기동 상태
         self.last_voice_notice: str = ""
         self._voice_fallback_active: bool = False
@@ -1819,6 +1822,9 @@ class TrayController:
             # v1.19.2: 아키 목소리 음량 슬라이더 — 조회/저장 + 실행 중 엔진 즉시 반영
             voice_volume_provider=self.voice_output_volume,
             voice_volume_setter=self.set_voice_output_volume,
+            # v1.19.6: 마이크 수음(음소거) — 폰 리모컨에서 끄고 켜기
+            mic_state_provider=self.wake_mic_state,
+            mic_muted_setter=self.set_wake_muted,
         )
 
     def _remote_enable_state_result(
@@ -2589,6 +2595,62 @@ class TrayController:
         self.last_wake_status = "음성 호출 켜짐" if enabled else "음성 호출 꺼짐"
         return path
 
+    # --- v1.19.6: 마이크 수음 중지(음소거) ----------------------------------
+    def wake_mic_state(self) -> dict[str, Any]:
+        """HUD·트레이·폰 리모컨이 같이 보는 마이크 수음 상태(읽기 전용)."""
+        wcfg = self.wake_config
+        listener = self.wake_listener
+        running = bool(getattr(listener, "is_running", False))
+        muted = bool(self.wake_muted)
+        enabled = bool(wcfg.enabled)
+        if muted:
+            state, label = "muted", "수음 중지"
+        elif not enabled:
+            state, label = "disabled", "음성 호출 꺼짐"
+        elif running:
+            state, label = "listening", "듣는 중"
+        else:
+            state, label = "stopped", "멈춤"
+        return {
+            "muted": muted,
+            "enabled": enabled,
+            "listening": running,
+            "state": state,
+            "label": label,
+            "device": str(getattr(listener, "active_device_name", "") or wcfg.input_device or "시스템 기본"),
+            "mention_guard": bool(getattr(wcfg, "mention_guard", True)),
+            "short_phrase_alone": bool(getattr(wcfg, "short_phrase_alone", True)),
+        }
+
+    def set_wake_muted(self, muted: bool) -> dict[str, Any]:
+        """마이크 수음을 끔다 켰다(HUD 버튼·트레이 메뉴·폰 리모컨 공통 진입점).
+
+        플래그를 바꾼 뒤 트레이 메인에 설치된 applier(`wake_mute_applier`)를 불러
+        실제 리스너(마이크 스트림·호출어 감지)를 멈추거나 다시 시작한다.
+        CLI처럼 applier가 없는 환경에서는 플래그만 바뀌고 상태로 응답한다.
+        """
+        target = bool(muted)
+        self.wake_muted = target
+        self.last_wake_status = (
+            "마이크 수음 중지 — 호출어 감지도 꺼져 있어요" if target else "마이크 수음 재개 — 호출어 대기 중"
+        )
+        apply_fn = self.wake_mute_applier
+        if callable(apply_fn):
+            try:
+                apply_fn()
+            except Exception as exc:  # noqa: BLE001 - 버튼 하나가 트레이를 깨면 안 된다
+                logger.warning("[호출어] 마이크 수음 전환 실패: %s", exc)
+                self.last_wake_status = f"마이크 수음 전환 실패: {exc}"
+                return {
+                    "ok": False,
+                    "muted": bool(self.wake_muted),
+                    "message": self.last_wake_status,
+                    **{k: v for k, v in self.wake_mic_state().items() if k != "muted"},
+                }
+        st = self.wake_mic_state()
+        notice = "🔇 마이크 수음을 멈줤어요 — 호출어도 듣지 않습니다." if target else "🎙 마이크 수음을 다시 켰어요 — '아키야'에 응답합니다."
+        return {**st, "ok": True, "message": notice}
+
     # --- v1.11.0: 시계 위 투명 미니 위젯·최상단 오버레이 설정 --------------------
 
     def hud_settings(self) -> dict[str, Any]:
@@ -2899,6 +2961,11 @@ class TrayController:
         vstat = self.voice_id_status()
         running = bool(diag.get("running"))
         state = str(diag.get("state") or ("running" if running else "stopped"))
+        muted = bool(self.wake_muted)
+        if muted:
+            # 마이크 수음 중지 상태에서는 리스너가 멈춰 있으므로 상태를 muted로 올린다.
+            running = False
+            state = "muted"
         device = str(diag.get("active_device") or "").strip()
         requested = str(diag.get("requested_device") or wcfg.input_device or "").strip()
         last_error = str(diag.get("last_error") or "").strip()[:200]
@@ -2910,6 +2977,7 @@ class TrayController:
             "enabled": bool(wcfg.enabled),
             "listener_running": running,
             "paused": bool(diag.get("paused")),
+            "muted": muted,
             "state": state,
             "device": device or requested or "시스템 기본",
             "requested_device": requested,
@@ -2922,6 +2990,11 @@ class TrayController:
             "recent_restarts": list(getattr(listener, "restart_history", []) or [])[-5:],
             "last_error": last_error,
             "phrase_hits": int(diag.get("phrase_hits", 0) or 0),
+            "mention_ignored": int(diag.get("mention_ignored", 0) or 0),
+            "mention_guard": bool(diag.get("mention_guard", getattr(wcfg, "mention_guard", True))),
+            "short_phrase_alone": bool(
+                diag.get("short_phrase_alone", getattr(wcfg, "short_phrase_alone", True))
+            ),
             "voice_id_enabled": bool(vstat["enabled"]),
             "voice_id_profile": bool(vstat["profile_registered"]),
             "voice_id_threshold": float(vstat["threshold"]),
@@ -2938,12 +3011,14 @@ class TrayController:
         wake_view = {
             "running": wake["listener_running"],
             "paused": wake["paused"],
+            "muted": bool(wake.get("muted", False)),
             "state": wake["state"],
             "device": wake["device"],
             "requested_device": wake.get("requested_device", ""),
             "is_virtual_mic": bool(wake.get("is_virtual_mic", False)),
             "mic_warning": str(wake.get("mic_warning", "") or ""),
             "restart_count": wake["restart_count"],
+            "mention_ignored": int(wake.get("mention_ignored", 0) or 0),
             "last_error": wake["last_error"],
         }
         try:
@@ -2954,6 +3029,7 @@ class TrayController:
             "stats": stats if isinstance(stats, dict) else {},
             "ollama_model": model,
             "wake": wake_view,
+            "mic_muted": bool(self.wake_muted),
             "voice_id": self.voice_id_status(),
             "pilot": self.pilot_status_snapshot(),
             # v1.13.0: 나전칠기 HUD 5개 탭용 스냅샷 확장
@@ -3165,7 +3241,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     # v1.10.0: 트레이 메뉴 승인 대기 건수(지연 생성) — _refresh_status_views에서 갱신
     approval_menu_rt: dict[str, Any] = {"action": None, "dialog": None}
 
-    # v1.18.1: 앱 대화상자(내 목소리 3문장 등록·설정·환경 점검·승인)를 비모달 최상단으로 띄워
+    # v1.19.6: 트레이 메뉴 마이크 수음 항목(지연 생성) — _refresh_status_views에서 체크·문구 갱신
+    mic_menu_rt: dict[str, Any] = {"action": None}
+
     #  HUD/미니 위젯을 막거나(모달 → Windows 경고음·드래그 불가) 뒤로 밀리지 않게 한다.
     dialog_rt: dict[str, Any] = {"dialogs": {}}
 
@@ -3383,6 +3461,21 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 act_approvals.setText(controller.approval_menu_label())
             except Exception:
                 pass
+        _sync_mic_menu()
+
+    def _sync_mic_menu() -> None:
+        """v1.19.6: 트레이 메뉴 `🎙 마이크 수음` 체크·문구를 현재 상태로 맞춘다(체크 = 수음 중지)."""
+        act = mic_menu_rt.get("action")
+        if act is None:
+            return
+        try:
+            muted = bool(controller.wake_muted)
+            act.blockSignals(True)
+            act.setChecked(muted)
+            act.setText("🔇 마이크 수음 중지됨 (눌러서 켜기)" if muted else "🎙 마이크 수음 — 듣는 중")
+            act.blockSignals(False)
+        except Exception:  # noqa: BLE001 - 메뉴 갱신 실패가 트레이를 깨면 안 된다
+            pass
 
     # --- v0.7.0 '아키야' 호출어 --- v1.18.1: 우하단 호출 팝업(네모칸) 제거, 화면 위 가운데 원형 오브로 통합 ---
     wake_rt: dict[str, Any] = {"conversation": None, "listener": None, "stt_status": "", "pinned": False}
@@ -3476,7 +3569,52 @@ def run_tray_app(base_dir: Path | None = None) -> int:
         controller.wake_listener = None
         _orb_apply_wake_state("idle")
 
+    # --- v1.19.6: 마이크 수음 중지 (HUD 버튼·트레이 메뉴·오브 메뉴·폰 리모컨 공통) ---
+    def _apply_wake_mute_now() -> None:
+        """플래그에 맞춰 리스너를 실제로 멈추거나(마이크 스트림 닫기) 다시 시작한다. Qt 메인 스레드에서 실행."""
+        if controller.wake_muted:
+            # 마이크 스트림·스레드를 정지 → 호출어 감지도 멈춘다(장치 핸들 해제).
+            _stop_wake_runtime()
+            _orb_apply_wake_state("muted")
+            mini = mini_rt.get("widget")
+            if mini is not None:
+                try:
+                    mini.set_wake_text("마이크 수음 중지")
+                except Exception:  # noqa: BLE001
+                    pass
+            controller.last_wake_status = "마이크 수음 중지 — 호출어 감지 꺼짐"
+        else:
+            _start_wake_runtime()
+            mini = mini_rt.get("widget")
+            if mini is not None:
+                try:
+                    mini.set_wake_text("")
+                except Exception:  # noqa: BLE001
+                    pass
+        _refresh_status_views()
+
+    def _apply_wake_mute_from_any_thread() -> None:
+        """HTTP(폰 리모컨)·워커 스레드에서도 안전하게 — Qt 메인 스레드로 옮겨 실제 전환을 적용한다."""
+        try:
+            from aki_agent.pair_card_window import run_on_qt_main_thread
+        except Exception:  # noqa: BLE001 - Qt 모듈이 없으면 현 스레드에서 그대로 시도
+            _apply_wake_mute_now()
+            return
+        try:
+            run_on_qt_main_thread(_apply_wake_mute_now, timeout=8.0)
+        except Exception:  # noqa: BLE001 - 메인 스레드 실행 실패도 조용한 실패로 막지 않는다
+            _apply_wake_mute_now()
+
+    controller.wake_mute_applier = _apply_wake_mute_from_any_thread
+
     def _start_wake_runtime(*, notify_missing: bool = False):
+        if controller.wake_muted:
+            # v1.19.6: 수음 중지 상태에서는 어떤 경로(설정 저장·장치 변경·재시작)로도 마이크를 다시 열지 않는다.
+            _stop_wake_runtime()
+            _orb_apply_wake_state("muted")
+            controller.last_wake_status = "마이크 수음 중지 — 호출어 감지 꺼짐"
+            _refresh_status_views()
+            return
         _stop_wake_runtime()
         wcfg = controller.wake_config
         wake_rt["pinned"] = False
@@ -3527,6 +3665,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     def _wake_call_test():
         conv = _ensure_wake_conversation()
         listener = wake_rt.get("listener")
+        if controller.wake_muted:
+            bridge.wake_notice.emit("마이크 수음이 멈춰 있어요 — HUD의 마이크 버튼으로 다시 켜면 호출 테스트를 할 수 있어요.")
+            return
         started = conv.handle_wake("아키야")
         if not started:
             bridge.wake_notice.emit('“아키야” 호출 테스트: 이미 응답 중이거나 호출 대화가 열려 있어요.')
@@ -4565,9 +4706,16 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             return res
 
         def _restart_wake() -> dict[str, Any]:
+            if controller.wake_muted:
+                # 수음 중지 상태에서 '호출어 재시작'은 = 마이크 다시 켜기
+                return controller.set_wake_muted(False)
             _start_wake_runtime()
             msg = str(controller.last_wake_status or "호출어를 다시 시작했어요.")
             return {"ok": not msg.startswith("[WARN]"), "message": msg}
+
+        def _set_mic_muted(muted: bool) -> dict[str, Any]:
+            """v1.19.6: HUD·폰 리모컨 공통 마이크 수음 중지/재개."""
+            return controller.set_wake_muted(bool(muted))
 
         def _open_voice_enroll() -> dict[str, Any]:
             _open_voice_enroll_dialog()
@@ -4651,6 +4799,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
             "mic_devices": _mic_devices,
             "select_mic_device": _select_mic,
             "restart_wake": _restart_wake,
+            "set_mic_muted": _set_mic_muted,
             "open_voice_enroll": _open_voice_enroll,
             "switch_model": _switch_model,
             "set_browser_backend": controller.set_browser_backend,
@@ -4782,6 +4931,9 @@ def run_tray_app(base_dir: Path | None = None) -> int:
                 on_hide=_on_mini_hide,
                 on_position_changed=_on_mini_moved,
                 on_position_reset=_on_mini_position_reset,
+                # v1.19.6: 오브 우클릭 메뉴에서도 마이크 수음을 끌 수 있다.
+                on_toggle_mic_muted=lambda muted: controller.set_wake_muted(bool(muted)),
+                mic_muted=lambda: bool(controller.wake_muted),
             )
             mini.visibility_changed.connect(lambda vis: act_mini_widget.setChecked(bool(vis)))
             try:
@@ -4855,6 +5007,10 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_toggle.setChecked(bool(controller.wake_config.enabled))
     act_wake_open = QAction("🪟 아키 팝업 열기", menu)
     act_wake_test = QAction('🔊 "아키야" 호출 테스트', menu)
+    # v1.19.6: 마이크 수음 중지/재개 — 어디서든 바로 끄고 켜는 항목(체크 = 수음 중지)
+    act_mic_mute = QAction("🎙 마이크 수음 — 듣는 중", menu)
+    act_mic_mute.setCheckable(True)
+    act_mic_mute.setChecked(bool(controller.wake_muted))
     act_hud = QAction("📊 HUD 상태창", menu)
     act_hud.setCheckable(True)
     # v1.14.0: Agent Factory 5단계 에이전트 생성 마법사
@@ -4917,8 +5073,20 @@ def run_tray_app(base_dir: Path | None = None) -> int:
 
     def _on_toggle_wake(checked: bool):
         controller.set_wake_word_enabled(bool(checked))
+        if checked and controller.wake_muted:
+            # 음성 호출을 다시 켜는 명시적 동작이면 수음 중지도 같이 풀린다.
+            controller.set_wake_muted(False)
         _start_wake_runtime(notify_missing=True)
         _refresh_status_views()
+
+    def _on_toggle_mic_mute(checked: bool):
+        """v1.19.6: 트레이 `🎙 마이크 수음` — 메뉴에서 바로 리스너를 멈추거나 다시 켠다."""
+        res = controller.set_wake_muted(bool(checked))
+        msg = str(res.get("message") or "")
+        if msg:
+            tray.showMessage("aki-agent 마이크 수음", msg, icon, 4000)
+        _refresh_status_views()
+        _sync_mic_menu()
 
     def _on_pilot_stop():
         """v1.5.0: 트레이 `🛑 파일럿 긴급 정지` — 실행 중인 Pilot을 즉시 중단시킨다."""
@@ -4942,6 +5110,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     pilot_menu_rt["state_action"] = act_pilot_state
     pilot_menu_rt["stop_action"] = act_pilot_stop
     approval_menu_rt["action"] = act_approvals
+    mic_menu_rt["action"] = act_mic_mute
 
     def _open_approvals():
         """v1.10.0: `⏳ 승인 대기 (N건)` — 승인/거부 버튼 전용 다이얼로그를 연다.
@@ -4969,6 +5138,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_wake_toggle.triggered.connect(_on_toggle_wake)
     act_wake_open.triggered.connect(_wake_open_popup)
     act_wake_test.triggered.connect(_wake_call_test)
+    act_mic_mute.triggered.connect(_on_toggle_mic_mute)
     act_hud.triggered.connect(lambda checked=False: _on_toggle_hud(checked))
     act_factory.triggered.connect(lambda checked=False: _open_factory())
     act_remote_copy.triggered.connect(lambda _checked=False: _on_copy_remote_pairing())
@@ -4982,6 +5152,7 @@ def run_tray_app(base_dir: Path | None = None) -> int:
     act_quit.triggered.connect(_quit)
 
     menu.addAction(act_wake_toggle)
+    menu.addAction(act_mic_mute)
     menu.addAction(act_wake_open)
     menu.addAction(act_wake_test)
     menu.addAction(act_hud)

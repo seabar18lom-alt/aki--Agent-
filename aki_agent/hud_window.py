@@ -109,8 +109,20 @@ WAKE_STATE_LABELS_KO: dict[str, str] = {
     "paused": "일시정지",
     "restarting": "재시작 중",
     "stopped": "꺼짐",
+    "muted": "수음 중지",
+    "disabled": "음성 호출 꺼짐",
     "unknown": "확인 중",
 }
+#: v1.19.6 마이크 수음 토글 버튼 문구 — 어디서나 바로 보이는 상태 표시
+MIC_BUTTON_ON_TEXT = "🎙 듣는 중"
+MIC_BUTTON_MUTED_TEXT = "🔇 수음 중지"
+MIC_BUTTON_MUTED_TOOLTIP = (
+    "마이크 수음이 멈춰 있어요. 호출어 '아키야'도 듣지 않습니다. 누르면 다시 듣습니다."
+)
+MIC_BUTTON_ON_TOOLTIP = (
+    "누르면 마이크 수음과 호출어 감지가 즉시 멈춥니다 (피클과 통화할 때처럼 아키를 부를 일이 없을 때)"
+)
+MIC_ACTION_UNAVAILABLE_KO = "마이크 수음 버튼을 쓸 수 없어요(트레이 앱에서 실행 중일 때 동작)."
 PANEL_LABELS: tuple[str, ...] = ("CPU", "RAM", "GPU", "VRAM", "Ollama 모델", "호출어", "Voice ID", "Pilot")
 
 #: 왼쪽 구석 사이드 레일 5개 탭 (id, 아이콘, 라벨)
@@ -329,6 +341,8 @@ def build_panel_rows(snapshot: Mapping[str, Any] | None) -> list[tuple[str, str]
 
     state = str(wake.get("state") or ("running" if wake.get("running") else "stopped")).lower()
     wake_text = WAKE_STATE_LABELS_KO.get(state, state or "확인 중")
+    if bool(wake.get("muted")):
+        wake_text = WAKE_STATE_LABELS_KO["muted"]
     restarts = wake.get("restart_count")
     if isinstance(restarts, int) and restarts > 0:
         wake_text += f" · 재시작 {restarts}회"
@@ -369,6 +383,8 @@ def build_footer_text(snapshot: Mapping[str, Any] | None) -> str:
     wake = snap.get("wake") if isinstance(snap.get("wake"), Mapping) else {}
     state = str(wake.get("state") or ("running" if wake.get("running") else "stopped")).lower()
     label = WAKE_STATE_LABELS_KO.get(state, state or "확인 중")
+    if bool(wake.get("muted")):
+        label = WAKE_STATE_LABELS_KO["muted"]
     return f"음성 호출 상태: {label} · HANDS-FREE · 보이스 전용"
 
 
@@ -777,6 +793,26 @@ def build_hud_stylesheet() -> str:
     QPushButton#hudButton:disabled {
         color: #5E7584;
         border: 1px solid rgba(92, 225, 230, 30);
+    }
+    /* v1.19.6: ⁉ 마이크 수음 중지 토글 — 모든 탭·로비 모드에서 항상 보이는 버튼 */
+    QPushButton#micToggle {
+        color: #DDF6FA;
+        background-color: rgba(14, 60, 56, 170);
+        border: 1px solid rgba(126, 231, 200, 190);
+        border-radius: 12px;
+        min-height: 14px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: bold;
+    }
+    QPushButton#micToggle:hover {
+        border: 1px solid rgba(244, 255, 252, 230);
+        background-color: rgba(20, 76, 70, 200);
+    }
+    QPushButton#micToggle:checked {
+        color: #2A0E12;
+        background-color: rgba(248, 180, 120, 235);
+        border: 1px solid rgba(255, 232, 200, 230);
     }
     QPushButton#dangerButton {
         color: #FFE4E6;
@@ -1510,6 +1546,7 @@ def create_hud_window(
             self._discord_local_enabled = False
             self._discord_devices_loaded = False
             self._pending_updates: list[Callable[[], None]] = []
+            self.mic_muted = False
 
             # -- 공식 아키 초상 QPixmap -----------------------------------------
             portrait_pixmap = QPixmap(str(avatar_file)) if avatar_file is not None else QPixmap()
@@ -1583,6 +1620,15 @@ def create_hud_window(
             header.addWidget(self.title_sub)
             header.addSpacing(8)
             header.addWidget(self.state_badge)
+            header.addSpacing(8)
+            # v1.19.6 ⁉ 마이크 수음 중지 버튼 — 모든 탭에서 항상 보이고, 로비 모드에서도 상단에 그대로 남긴다.
+            self.mic_button = QPushButton(MIC_BUTTON_ON_TEXT)
+            self.mic_button.setObjectName("micToggle")
+            self.mic_button.setCheckable(True)
+            self.mic_button.setChecked(False)
+            self.mic_button.setToolTip(MIC_BUTTON_ON_TOOLTIP)
+            self.mic_button.clicked.connect(self._on_mic_toggle_clicked)
+            header.addWidget(self.mic_button)
             header.addStretch(1)
             self.min_button = QPushButton("−")
             self.min_button.setObjectName("winButton")
@@ -2162,6 +2208,14 @@ def create_hud_window(
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(8)
             top = QHBoxLayout()
+            # v1.19.6: 로비 모드(헤더 숨김)에서도 마이크 수음을 끌 수 있도록 버튼을 하나 더 둔다.
+            self.lobby_mic_button = QPushButton(MIC_BUTTON_ON_TEXT)
+            self.lobby_mic_button.setObjectName("micToggle")
+            self.lobby_mic_button.setCheckable(True)
+            self.lobby_mic_button.setChecked(False)
+            self.lobby_mic_button.setToolTip(MIC_BUTTON_ON_TOOLTIP)
+            self.lobby_mic_button.clicked.connect(self._on_mic_toggle_clicked)
+            top.addWidget(self.lobby_mic_button)
             top.addStretch(1)
             self.btn_lobby_back = QPushButton("↩ 복귀")
             self.btn_lobby_back.setObjectName("hudButton")
@@ -2280,6 +2334,8 @@ def create_hud_window(
                 )
             self._apply_discord_view(view)
             self._sync_discord_devices(snap)
+            # v1.19.6: 마이크 수음 중지 상태를 항상 보이는 버튼에 반영
+            self._sync_mic_state(snap)
 
             # 음성: 호출어 상태 · 마이크 경고
             wake = snap.get("wake") if isinstance(snap.get("wake"), Mapping) else {}
@@ -2793,7 +2849,71 @@ def create_hud_window(
                 self.set_status_message(self.last_action_result.get("message") or f"마이크 장치: {name or '시스템 기본'}")
 
         def _on_restart_wake_clicked(self) -> None:
+            # v1.19.6: 수음 중지 상태에서 '호출어 재시작'을 누르면 마이크를 다시 켜는 쪽이 자연스럽다.
+            if bool(getattr(self, "mic_muted", False)):
+                self._set_mic_muted(False)
+                return
             self._invoke("restart_wake")
+
+        # =====================================================================
+        # v1.19.6 마이크 수음 중지 버튼 (모든 탭·로비 모드 공통, 항상 표시)
+        # =====================================================================
+        def _set_mic_muted(self, muted: bool) -> Any:
+            """버튼 클릭 → 백엔드(트레이 컨트롤러)에 수음 중지/재개를 요청하고 버튼 상태를 바로 반영한다."""
+            target = bool(muted)
+            self.mic_muted = target
+            self._apply_mic_button(target)
+            if not callable(self._actions.get("set_mic_muted")):
+                self.set_status_message(MIC_ACTION_UNAVAILABLE_KO)
+                self.last_action_result = {"ok": False, "message": MIC_ACTION_UNAVAILABLE_KO}
+                return None
+            res = self._invoke("set_mic_muted", target)
+            norm = normalize_result(res)
+            if norm.get("muted") is not None:
+                self._apply_mic_button(bool(norm.get("muted")))
+            elif not norm.get("ok"):
+                # 실제로 바뀌지 않았으면 버튼도 되돌린다.
+                self._apply_mic_button(not target)
+            return res
+
+        def _apply_mic_button(self, muted: bool) -> None:
+            self.mic_muted = bool(muted)
+            text = MIC_BUTTON_MUTED_TEXT if muted else MIC_BUTTON_ON_TEXT
+            tip = MIC_BUTTON_MUTED_TOOLTIP if muted else MIC_BUTTON_ON_TOOLTIP
+            for btn in (getattr(self, "mic_button", None), getattr(self, "lobby_mic_button", None)):
+                if btn is None:
+                    continue
+                was_blocked = btn.blockSignals(True)
+                try:
+                    btn.setChecked(bool(muted))
+                    btn.setText(text)
+                    btn.setToolTip(tip)
+                finally:
+                    btn.blockSignals(was_blocked)
+                try:
+                    btn.setProperty("muted", bool(muted))
+                    btn.style().unpolish(btn)
+                    btn.style().polish(btn)
+                except Exception:  # noqa: BLE001 - 스타일 재적용 실패는 UI를 깨지 않는다
+                    pass
+
+        def _on_mic_toggle_clicked(self, checked: bool | None = None) -> None:
+            self._set_mic_muted(bool(checked))
+
+        def _sync_mic_state(self, snap: Mapping[str, Any]) -> None:
+            """스냅샷의 wake.muted(또는 mic_muted)를 버튼에 반영한다(폰 리모컨·트레이 메뉴와 동기화)."""
+            raw: Any = None
+            if "mic_muted" in snap:
+                raw = snap.get("mic_muted")
+            else:
+                wake = snap.get("wake") if isinstance(snap.get("wake"), Mapping) else {}
+                raw = wake.get("muted") if "muted" in wake else None
+            if raw is None:
+                return
+            muted = bool(raw)
+            if muted == bool(getattr(self, "mic_muted", False)):
+                return
+            self._apply_mic_button(muted)
 
         def _on_open_voice_enroll_clicked(self) -> None:
             self._invoke("open_voice_enroll")

@@ -1,4 +1,4 @@
-"""aki-agent v1.19.5 테스트 — 정밀 점검 일괄 수정 (묶음 A·B·C·D + 실기기 추가 2건).
+"""aki-agent v1.19.6 테스트 — 정밀 점검 일괄 수정 (묶음 A·B·C·D + 실기기 추가 2건).
 
 1. 묶음 A: 승인 origin 기록 · rc!=0 실패 판정 · 결과 인박스 · /api/chat approval_required ·
    /api/approvals/decide 응답 필드 · GET /api/approvals/result/<id> · LocalMemory 기록 · 웹 승인 회신 계약
@@ -80,8 +80,8 @@ class TestV1160Contract(unittest.TestCase):
     def test_version_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.5")
-        self.assertEqual(_example()["version"], "1.19.5")
+        self.assertEqual(aki_agent.__version__, "1.19.6")
+        self.assertEqual(_example()["version"], "1.19.6")
 
         changelog = PKG_ROOT / "CHANGELOG_v1.16.0.md"
         self.assertTrue(changelog.is_file(), changelog)
@@ -99,18 +99,18 @@ class TestV1160Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.5", readme)
-        self.assertIn("v1.19.5 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.19.6", readme)
+        self.assertIn("v1.19.6 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.16.0.md", readme)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.19.5", index)
-        self.assertIn(">v1.19.5<", index)
+        self.assertIn("aki-agent v1.19.6", index)
+        self.assertIn(">v1.19.6<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.19.5", manifest["description"])
+            self.assertIn("v1.19.6", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1195", sw)
+        self.assertIn("pc-remote-v1196", sw)
 
 
 # --------------------------------------------------------------------------- 묶음 A

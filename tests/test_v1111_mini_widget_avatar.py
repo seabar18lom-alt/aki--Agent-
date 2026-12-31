@@ -68,9 +68,9 @@ class TestV1111Contract(unittest.TestCase):
     def test_version_docs_asset_and_spec_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.19.5")
+        self.assertEqual(aki_agent.__version__, "1.19.6")
         example = _example()
-        self.assertEqual(example["version"], "1.19.5")
+        self.assertEqual(example["version"], "1.19.6")
         hud = example["hud"]
         self.assertEqual(hud["avatar_path"], "")
         self.assertIn("공식 아키 초상", hud["note"])
@@ -115,7 +115,7 @@ class TestV1111Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.19.5", readme)
+        self.assertIn("# aki-agent v1.19.6", readme)
         self.assertIn("v1.11.1 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.11.1.md", readme)
         for token in ("aki_mini_avatar.png", "avatar_path", "AKI ●", "96×118", "보이스 전용"):
@@ -430,7 +430,7 @@ def render_preview_sheet(out_path: str | Path) -> Path:
     title_font.setBold(True)
     p.setFont(title_font)
     p.drawText(QRectF(pad, 12, width - pad * 2, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-               "aki-agent v1.19.5 · 아키 공식 초상 미니 위젯 (96×118px)")
+               "aki-agent v1.19.6 · 아키 공식 초상 미니 위젯 (96×118px)")
     sub_font = QFont(kr_font, 1)
     sub_font.setPixelSize(12)
     p.setFont(sub_font)
