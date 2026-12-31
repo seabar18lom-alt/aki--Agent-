@@ -264,19 +264,14 @@ class TestDiscordProxyEngineV1193(unittest.TestCase):
                 self.assertEqual(res["action"], "responded")
                 self.assertTrue(res["llm_called"])
                 self.assertEqual(res["prompt"], expected_prompt)
+                # v1.20.0: chat_fn에는 지침·최근 대화가 붙은 프롬프트가 간다(발화는 그대로 포함).
+                self.assertIn(expected_prompt, chat_calls[-1])
                 self.assertFalse(res["saved"])
                 self.assertTrue(res["spoken"])
-        self.assertEqual(
-            chat_calls,
-            [
-                "오늘 날씨 어때?",
-                "오늘 날씨 어때?",
-                "오늘 날씨 어때?",
-                "오늘 날씨 어때?",
-                "오늘 날씨 어때?",
-                "what time is it?",
-            ],
-        )
+        # v1.20.0: 지침·최근 대화가 붙은 프롬프트가 가므로 발화 포함 여부로 확인한다.
+        self.assertEqual(len(chat_calls), 6)
+        for call, expected in zip(chat_calls, ["오늘 날씨 어때?"] * 5 + ["what time is it?"]):
+            self.assertIn(expected, call)
         self.assertEqual(len(speak_calls), 6)
         self.assertEqual(engine.stats["llm_calls"], 6)
         self.assertEqual(engine.stats["ignored"], 0)
@@ -345,7 +340,8 @@ class TestDiscordProxyEngineV1193(unittest.TestCase):
         res2 = engine.handle_transcript("별이야 뭐해")
         self.assertTrue(res2["handled"])
         self.assertEqual(res2["prompt"], "뭐해")
-        self.assertEqual(chat_calls, ["뭐해"])
+        self.assertEqual(len(chat_calls), 1)
+        self.assertIn("뭐해", chat_calls[0])
         self.assertEqual(engine.status()["saved_transcripts"], 0)
 
     def test_explicit_wake_phrases_in_engine_config(self) -> None:
@@ -359,7 +355,8 @@ class TestDiscordProxyEngineV1193(unittest.TestCase):
         self.assertEqual(status["wake_phrases"], ["별이야", "별아", "별이"])
         res = engine.handle_transcript("별아 오늘 뭐해?")
         self.assertTrue(res["handled"])
-        self.assertEqual(chat_calls, ["오늘 뭐해?"])
+        self.assertEqual(len(chat_calls), 1)
+        self.assertIn("오늘 뭐해?", chat_calls[0])
         self.assertEqual(engine.handle_transcript("아키야 오늘 뭐해?")["action"], "ignored")
 
 
@@ -536,7 +533,10 @@ class TestBuildProxyWakeConfigV1193(unittest.TestCase):
 
         base = WakeWordConfig(enabled=True, phrases=["아키야", "헤이 아키"], input_device="USB Mic")
         wcfg = dp.build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
-        self.assertEqual(wcfg.phrases, ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
+        # v1.20.0: 기본 호출어 뒤에 하연님을 부르는 이름(기본 하연·희연)이 이어진다.
+        self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
+        self.assertEqual(wcfg.phrases[6:], ["하연", "희연"])
+        self.assertEqual(base.phrases, ["아키야", "헤이 아키"])  # 원본 불변
         self.assertEqual(wcfg.ack_phrases, [])
         self.assertEqual(wcfg.input_device, "스테레오 믹스")
         self.assertEqual(base.phrases, ["아키야", "헤이 아키"])  # 원본 불변

@@ -78,7 +78,7 @@ class TestV1200Contract(unittest.TestCase):
         self.assertGreaterEqual(dp_cfg["follow_up_sec"], 1)
         self.assertGreaterEqual(dp_cfg["follow_up_max"], 1)
         self.assertTrue(example["tools"]["web_lookup_enabled"])
-        self.assertEqual(example["tools"]["web_default_place"], "광주")
+        self.assertEqual(example["tools"]["web_default_place"], "광주광역시")
 
     def test_changelog_and_readme_and_pwa(self) -> None:
         changelog = PKG_ROOT / "CHANGELOG_v1.20.0.md"

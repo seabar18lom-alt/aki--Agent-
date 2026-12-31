@@ -536,8 +536,22 @@ class TestDiscordProxySandbox(unittest.TestCase):
         self.assertTrue(is_tool_blocked_in_discord_proxy(" File.Read "))
         self.assertTrue(is_tool_blocked_in_discord_proxy("SHELL.EXEC"))
         # 대화 보조 읽기 전용 allowlist만 허용
-        for safe in ("time.now", "system.stats", "ollama.list_models", "wake.status", "memory.search"):
+        # v1.20.0: 무해한 공개 조회 도구(web.*) 4종이 추가되고, 하연님 기억·일정 도구(memory.*·reminder.*)는 비공개로 전환
+        for safe in (
+            "time.now",
+            "system.stats",
+            "ollama.list_models",
+            "wake.status",
+            "web.weather",
+            "web.fx",
+            "web.news",
+            "web.wiki",
+        ):
             self.assertFalse(is_tool_blocked_in_discord_proxy(safe), safe)
+        for private in ("memory.search", "memory.save", "reminder.list", "reminder.status", "reminder.add"):
+            self.assertTrue(is_tool_blocked_in_discord_proxy(private), private)
+            self.assertTrue(discord_proxy_block_reason(private).strip())
+        self.assertIn("사적인", discord_proxy_block_reason("memory.search"))
 
     def test_filter_schemas_and_sandboxed_registry(self) -> None:
         from aki_agent.discord_proxy import SandboxedToolRegistry, filter_tool_schemas_for_discord_proxy
@@ -777,7 +791,10 @@ class TestDiscordProxyEngine(unittest.TestCase):
         self.assertFalse(res["saved"])
         self.assertTrue(res["spoken"])
         self.assertEqual(res["prompt"], "오늘 날씨 어때?")
-        self.assertEqual(chat_calls, ["오늘 날씨 어때?"])
+        # v1.20.0: LLM에는 최근 대화·대리 모드 지침이 붙은 프롬프트로 전달된다(발화는 그대로 포함).
+        self.assertEqual(len(chat_calls), 1)
+        self.assertIn("오늘 날씨 어때?", chat_calls[0])
+        self.assertIn("디스코드 대리 모드", chat_calls[0])
         self.assertEqual(speak_calls, ["오늘은 맑아요!"])
         self.assertIn(dp.STATE_RESPONDING, seen_states)
         # 응답 후 다시 흘려듣기
@@ -796,8 +813,18 @@ class TestDiscordProxyEngine(unittest.TestCase):
         self.assertEqual(res2["reply"], dp.DEFAULT_CALL_REPLY)
         self.assertEqual(len(chat_calls), 1)
         # 평소 대화는 여전히 무시
-        engine.handle_transcript("그냥 수다")
-        self.assertEqual(len(chat_calls), 1)
+        # v1.20.0: 방금 대화 직후에는 '연속 대화'로 이어받으므로, 무시 검증은 연속 대화를 끈 엔진으로 확인한다.
+        quiet = self._engine(
+            chat=lambda p: chat_calls.append(p) or "네",
+            speak=lambda t: True,
+            probe=self._ready_probe,
+        )
+        quiet.update_config(follow_up_sec=0)
+        quiet.set_enabled(True)
+        quiet.handle_transcript("아키야 뭐 해")
+        before = len(chat_calls)
+        quiet.handle_transcript("그냥 수다")
+        self.assertEqual(len(chat_calls), before)
 
     def test_audio_gate_skips_stt_when_disabled(self) -> None:
         stt_calls: list[bytes] = []
@@ -913,8 +940,10 @@ class TestDiscordProxyEngine(unittest.TestCase):
         base = WakeWordConfig(enabled=True, phrases=["아키야", "헤이 아키"], input_device="USB Mic")
         wcfg = build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
         self.assertTrue(wcfg.enabled)
-        # v1.20.0: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
-        self.assertEqual(wcfg.phrases, ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
+        # v1.19.5: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
+        # v1.20.0: 기본 호출어일 때는 하연님을 부르는 이름(기본 하연·희연)도 리스너 호출어에 함께 넣는다.
+        self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
+        self.assertEqual(wcfg.phrases[6:], ["하연", "희연"])
         self.assertEqual(wcfg.ack_phrases, [])
         self.assertEqual(wcfg.input_device, "스테레오 믹스")
         # 커스텀 호출어에는 아키 변형을 끌어오지 않는다.

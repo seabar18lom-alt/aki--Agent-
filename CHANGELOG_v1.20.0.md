@@ -111,7 +111,12 @@
 - 배선 계약: 트레이의 `PROXY_SYSTEM_NOTE_KO`·`memory/discord_proxy` 분리 기억·`open_discord_settings`·`discord_routing`, HUD의 `⚙ 세부 설정` 버튼, 엔진 상태 필드, 프롬프트 규칙 문구.
 - 기존 테스트 전체 통과(회귀 없음).
 
-## 10. 유지된 기존 계약 (회귀 없음)
+## 10. 유지된 기존 계약 (회귀 없음) — v1.19.6 🎙 마이크 수음 중지 · 호출어 언급 가드
+
+- **마이크 수음 중지 버튼(v1.19.6)**: HUD 헤더의 `QPushButton#micToggle`(`micToggle`/`lobby_mic_button`)과 `WakeWordListener.mute()`/`unmute()`로 마이크 스트림을 실제로 닫아 호출어 감지·CPU·STT 쓰기를 모두 멈추는 기능과 HUD 헤더 상시 버튼, 오브 우클릭 메뉴, 트레이 메뉴, 폰 리모컨 `/api/mic`은 그대로입니다.
+- **호출어 언급 가드(v1.19.6)**: `mention_guard`·`short_phrase_alone`·`detect_wake`·`phrase_is_vocative`와 진단 카운터 `mention_ignored`(`not_leading`·`short_needs_alone`)도 그대로 동작합니다. v1.20.0의 이름 호출어(디코 대리 모드 전용)는 이 가드와 별개 경로이며, 디코 대리 모드에서만 적용됩니다.
+- **PWA**: 서비스워커 캐시 `pc-remote-v1200`(v1.19.6의 `pc-remote-v1196`에서 한 단계 올림), 폰 리모컨 4탭·`/api/mic` 계약 유지.
+- **디코 대리 모드 기본 꺼짐(OFF)**, 시작 시 자동 재개(`enabled=true`), 호출어 유사 발음 6종·긴 구문 우선 제거, 커스텀 `wake_phrases`.
 
 - 디코 대리 모드 **기본 꺼짐(OFF)**, 시작 시 자동 재개(`enabled=true`), 호출어 유사 발음 6종·긴 구문 우선 제거, 커스텀 `wake_phrases`.
 - 호출어 없는 평소 대화는 저장·LLM 0회(`saved_transcripts: 0`) — 단, v1.20.0부터 방금 대화 직후 20초·3회 안은 "연속 대화"로 이어받습니다(설정으로 끌 수 있음).
