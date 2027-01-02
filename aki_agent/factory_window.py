@@ -6,7 +6,7 @@ v1.14.0 (2026-12-30, 하연님 확정):
   1) 기본 — 에이전트 이름 · 호출어 · 분위기 프리셋(기본/친근/야간) · 성격 한 줄
   2) 외형 — 초상 이미지 선택(실시간 원형 홀로 링 미리보기) · HUD 테마 3종 · 위젯 기본 위치
   3) 목소리 — 기본 TTS(바로 사용) vs GPT-SoVITS 내 목소리(.pth/.ckpt/.wav)
-  4) 기능 — Ollama 7b/14b · 브라우저 백엔드 · 디코 대리 모드(기본 OFF) · 간결 답변 모드 · 파일럿
+  4) 기능 — Ollama 7b/14b · 브라우저 백엔드 · 간결 답변 모드 · 파일럿
   5) 생성 — 최종 요약 카드 + `📦 패키지 생성` → 완료 경로 · manifest.json SHA-256 · 폴더 열기
 - 실제 파일 생성·검증은 `aki_agent/factory_builder.py`(순수 Python · Qt 독립)가 맡는다.
 - PySide6는 `create_factory_window()` 안에서만 지연(lazy) import 한다(헤드리스 단위 테스트·CLI 안전).
@@ -60,7 +60,7 @@ FACTORY_STEPS: tuple[tuple[str, str, str, str, str], ...] = (
     ("basic", "🧾", "1. 기본", "1단계 · 기본 설정", "이름과 호출어, 대화 분위기를 정해요. 언어는 한국어(ko)로 고정됩니다."),
     ("looks", "🖼️", "2. 외형", "2단계 · 외형", "초상은 256×256 RGBA 정사각형으로 중앙 크롭돼요. 고르지 않으면 이름 모노그램이 기본이에요."),
     ("voice", "🎙️", "3. 목소리", "3단계 · 목소리", "기본 TTS는 가중치 없이 바로 말해요. 내 목소리를 쓰려면 GPT-SoVITS 가중치 3개를 골라요."),
-    ("features", "🧩", "4. 기능", "4단계 · 기능", "로컬 모델과 도구 스위치를 정해요. 디코 대리 모드는 기본 OFF 안전값이에요."),
+    ("features", "🧩", "4. 기능", "4단계 · 기능", "로컬 모델과 도구 스위치를 정해요."),
     ("create", "📦", "5. 생성", "5단계 · 생성", "아래 요약을 확인하고 📦 패키지 생성을 누르면 폴더와 zip이 만들어져요."),
 )
 STEP_IDS: tuple[str, ...] = tuple(s[0] for s in FACTORY_STEPS)
@@ -957,11 +957,6 @@ def create_factory_window(
             grid.addWidget(_key("기능 스위치"), 2, 0)
             toggle_row = QHBoxLayout()
             toggle_row.setSpacing(8)
-            self.discord_toggle = QPushButton("🎧 디코 대리 모드 OFF")
-            self.discord_toggle.setObjectName("factoryButton")
-            self.discord_toggle.setCheckable(True)
-            self.discord_toggle.setChecked(False)
-            self.discord_toggle.clicked.connect(self._on_discord_toggled)
             self.concise_toggle = QPushButton("✂️ 간결 답변 모드 OFF")
             self.concise_toggle.setObjectName("factoryButton")
             self.concise_toggle.setCheckable(True)
@@ -972,7 +967,6 @@ def create_factory_window(
             self.pilot_toggle.setCheckable(True)
             self.pilot_toggle.setChecked(True)
             self.pilot_toggle.clicked.connect(self._on_pilot_toggled)
-            toggle_row.addWidget(self.discord_toggle)
             toggle_row.addWidget(self.concise_toggle)
             toggle_row.addWidget(self.pilot_toggle)
             toggle_row.addStretch(1)
@@ -981,7 +975,6 @@ def create_factory_window(
             lay.addWidget(panel)
 
             hint = QLabel(
-                "🎧 디코 대리 모드: VB-Cable 가상 마이크가 필요하고, 호출어가 들릴 때만 대답해요(기본 OFF 안전값).\n"
                 "🌐 브라우저 obscura: 73MB 바이너리는 zip에 들어 있지 않아요. 필요할 때 aki-agent에서 직접 설치해요.\n"
                 "📮 원격 우체통(Drive inbox)은 이번 마법사에서 다루지 않으며 기본 OFF로 생성됩니다."
             )
@@ -1205,10 +1198,6 @@ def create_factory_window(
             self.avatar_preview.set_name(text)
             self.clear_errors()
 
-        def _on_discord_toggled(self, checked: bool | None = None) -> None:
-            on = bool(self.discord_toggle.isChecked() if checked is None else checked)
-            self.discord_toggle.setText("🎧 디코 대리 모드 ON" if on else "🎧 디코 대리 모드 OFF")
-
         def _on_concise_toggled(self, checked: bool | None = None) -> None:
             on = bool(self.concise_toggle.isChecked() if checked is None else checked)
             self.concise_toggle.setText("✂️ 간결 답변 모드 ON" if on else "✂️ 간결 답변 모드 OFF")
@@ -1273,7 +1262,6 @@ def create_factory_window(
                 ref_wav_path=self.wav_edit.text().strip(),
                 ollama_model=str(self.model_combo.currentData() or "qwen2.5:7b"),
                 browser_backend=str(self.browser_combo.currentData() or "auto"),
-                discord_proxy_enabled=bool(self.discord_toggle.isChecked()),
                 concise_mode=bool(self.concise_toggle.isChecked()),
                 pilot_enabled=bool(self.pilot_toggle.isChecked()),
                 allow_remote_mailbox=False,
@@ -1302,8 +1290,6 @@ def create_factory_window(
                 idx2 = self.browser_combo.findData(bp.browser_backend)
                 if idx2 >= 0:
                     self.browser_combo.setCurrentIndex(idx2)
-                self.discord_toggle.setChecked(bool(bp.discord_proxy_enabled))
-                self._on_discord_toggled(None)
                 self.concise_toggle.setChecked(bool(bp.concise_mode))
                 self._on_concise_toggled(None)
                 self.pilot_toggle.setChecked(bool(bp.pilot_enabled))

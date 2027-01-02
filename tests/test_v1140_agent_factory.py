@@ -67,9 +67,9 @@ class TestV1140Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertEqual(example["hud"]["widget_anchor"], "top_center")
         self.assertEqual(example["hud"]["theme"], "najeon_dark")
 
@@ -101,7 +101,7 @@ class TestV1140Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
         self.assertIn("v1.14.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.14.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다.
@@ -215,7 +215,7 @@ class TestBlueprintAndSlug(unittest.TestCase):
         from aki_agent.factory_builder import AgentBlueprint, BlueprintValidationError
 
         with self.assertRaises(BlueprintValidationError):
-            AgentBlueprint.from_dict({"agent_name": "루나", "wake_phrase": "루나야", "discord_proxy_enabled": "yes"})
+            AgentBlueprint.from_dict({"agent_name": "루나", "wake_phrase": "루나야", "concise_mode": "yes"})
         with self.assertRaises(BlueprintValidationError):
             AgentBlueprint.from_dict(["not", "a", "dict"])  # type: ignore[arg-type]
 
@@ -263,7 +263,6 @@ class TestBlueprintAndSlug(unittest.TestCase):
             persona_prompt="잔잔한 밤 비서",
             hud_theme="warm_hanji",
             widget_anchor="bottom_right",
-            discord_proxy_enabled=True,
             concise_mode=True,
             pilot_enabled=False,
             allow_remote_mailbox=True,
@@ -340,7 +339,7 @@ class TestBlueprintAndSlug(unittest.TestCase):
         self.assertIn("에이전트 이름", mapping)
         self.assertIn("루나", mapping["에이전트 이름"])
         self.assertEqual(mapping["호출어"], "루나야")
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 13)  # v1.22.0: 디코 대리 모드 행 제거
 
 
 # ---------------------------------------------------------------------------
@@ -405,7 +404,7 @@ class TestBuildPackageEdgeTTS(unittest.TestCase):
             self.assertEqual(cfg.raw["hud"]["widget_anchor"], "bottom_right")
             self.assertEqual(cfg.raw["hud"]["avatar_path"], "assets/aki_mini_avatar.png")
             self.assertEqual(cfg.raw["tools"]["browser_backend"], "playwright")
-            self.assertIs(cfg.raw["discord_proxy"]["enabled"], False)
+            self.assertNotIn("discord_proxy", cfg.raw)
             self.assertIs(cfg.raw["remote_jobs"]["enabled"], False)
             self.assertIs(cfg.raw["pilot"]["enabled"], True)
             self.assertEqual(cfg.raw["agent_factory"]["factory_version"], "1.14.0")
@@ -453,11 +452,12 @@ class TestBuildPackageEdgeTTS(unittest.TestCase):
                 self.assertIn("루나/manifest.json", names)
                 self.assertEqual(zf.read("루나/config/agent.json"), (pkg / "config" / "agent.json").read_bytes())
 
-            # README_START 3줄 실행 안내 + VB-Cable/Obscura 선택 안내
+            # README_START 3줄 실행 안내 + Obscura 선택 안내 (v1.22.0: 디코 대리·VB-Cable 안내 제거)
             readme = (pkg / "README_START.md").read_text(encoding="utf-8")
             self.assertIn("3줄 실행 안내", readme)
             self.assertIn("run_agent.bat", readme)
-            self.assertIn("VB-Cable", readme)
+            self.assertNotIn("VB-Cable", readme)
+            self.assertNotIn("디코 대리", readme)
             self.assertIn("Obscura", readme)
             self.assertIn("루나야", readme)
             self.assertIn("자동 학습", readme)
@@ -878,7 +878,7 @@ class TestFactoryWindowQt(unittest.TestCase):
                 self.assertEqual(win.model_combo.currentData(), "qwen2.5:7b")
                 win.model_combo.setCurrentIndex(win.model_combo.findData("qwen2.5:14b-instruct-q4_K_M"))
                 win.browser_combo.setCurrentIndex(win.browser_combo.findData("playwright"))
-                self.assertFalse(win.discord_toggle.isChecked())  # 기본 OFF 안전값
+                self.assertFalse(hasattr(win, "discord_toggle"))  # v1.22.0: 디코 대리 모드 제거
                 self.assertFalse(win.concise_toggle.isChecked())
                 self.assertTrue(win.pilot_toggle.isChecked())
                 win.concise_toggle.click()
@@ -915,7 +915,7 @@ class TestFactoryWindowQt(unittest.TestCase):
                 self.assertEqual(cfg.raw["brain"]["ollama_model"], "qwen2.5:14b-instruct-q4_K_M")
                 self.assertEqual(cfg.raw["tools"]["browser_backend"], "playwright")
                 self.assertIs(cfg.raw["brain"]["concise_mode"], True)
-                self.assertIs(cfg.raw["discord_proxy"]["enabled"], False)
+                self.assertNotIn("discord_proxy", cfg.raw)
                 self.assertEqual(cfg.raw["hud"]["theme"], "warm_hanji")
                 self.assertEqual(cfg.raw["hud"]["widget_anchor"], "bottom_right")
                 self.assertEqual(cfg.raw["voice"]["provider"], "edge_tts")

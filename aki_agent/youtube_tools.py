@@ -11,7 +11,6 @@
 - 외부로 여는 URL은 `https://www.youtube.com/watch?v={video_id}`(videoId는 `^[A-Za-z0-9_-]{11}$` 검증) 아니면
   실패 폴백용 검색 페이지(`https://www.youtube.com/results?...`) 하나뿐이다. 검색 결과에서 얻은 문자열을
   임의 URL로 조립하지 않는다.
-- 디코 대리 모드(`discord_proxy.py`) 샌드박스에서는 `youtube.` 접두사가 하드 차단되므로 이 도구도 실행되지 않는다.
 """
 
 from __future__ import annotations

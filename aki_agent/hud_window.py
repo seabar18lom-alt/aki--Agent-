@@ -15,8 +15,6 @@ v1.13.0 (2026-12-30, 하연님 확정):
   → 상태 전환(`happy/surprised/shy/talking`) + 짧은 말풍선 반응 + 대화 분위기 프리셋(`기본 / 친근 / 야간`) 대사 훅.
   `Esc` 키 또는 우상단 미니 `↩ 복귀` 버튼으로 즉시 통합 HUD로 돌아온다.
   (성적/NSFW 모드나 숨겨진 성인 터치 토글은 없다 — 건전한 기본 반응만.)
-- **디코 대리 모드 토글**(기본 OFF): 홈 탭에서 `🎧 디코 대리 모드 ON/OFF`, 상태(`대기/흘려듣기/응답 중/장치 미설치`),
-  듣기·송출 오디오 장치 선택, VB-Cable 미설치 안내를 보여 준다. 실제 오디오 처리·샌드박스는 `aki_agent/discord_proxy.py`.
 
 원칙
 - PySide6는 `create_hud_window()` 안에서만 지연(lazy) import 한다(헤드리스 단위 테스트·CLI 안전).
@@ -395,7 +393,7 @@ def build_state_badge_text(base: Any, emotion: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# v1.13.0 순수 함수 — 게이지·칩·디코 대리 뷰·로비·분위기
+# v1.13.0 순수 함수 — 게이지·칩·로비·분위기
 # ---------------------------------------------------------------------------
 
 
@@ -511,48 +509,6 @@ def build_status_chips(snapshot: Mapping[str, Any] | None) -> list[tuple[str, st
         ("pilot", "Pilot", pilot_val),
         ("browser", "Browser", browser_val),
     ]
-
-
-def build_discord_proxy_view(snapshot: Mapping[str, Any] | None) -> dict[str, Any]:
-    """홈 탭 디코 대리 모드 표시용 뷰 모델(v1.20.0: 부르는 이름·자리비움 안내 포함)."""
-    snap: Mapping[str, Any] = snapshot if isinstance(snapshot, Mapping) else {}
-    dp = snap.get("discord_proxy") if isinstance(snap.get("discord_proxy"), Mapping) else {}
-    enabled = bool(dp.get("enabled", False))
-    state = str(dp.get("state") or ("listening" if enabled else "off")).strip().lower()
-    labels = {"off": "꺼짐", "idle": "대기", "listening": "흘려듣기", "responding": "응답 중", "device_missing": "장치 미설치"}
-    state_label = str(dp.get("state_label") or labels.get(state, state)).strip() or labels.get(state, state)
-    hint = str(dp.get("hint") or "").strip()
-    speak_device = str(dp.get("speak_device") or "").strip()
-    listen_device = str(dp.get("listen_device") or "").strip()
-    owner_names = [str(n) for n in (dp.get("owner_nicknames") or []) if str(n).strip()]
-    away_mode = bool(dp.get("away_mode", True))
-    if enabled and not hint and speak_device:
-        hint = f"송출: {speak_device}" + (f" · 듣기: {listen_device}" if listen_device else "")
-    extra = []
-    if owner_names:
-        extra.append("부르는 이름 " + "·".join(owner_names))
-    extra.append("자리비움 안내 " + ("ON" if away_mode else "OFF"))
-    if hint:
-        hint = hint + "\n" + " · ".join(extra)
-    else:
-        hint = " · ".join(extra)
-    return {
-        "enabled": enabled,
-        "state": state,
-        "state_label": state_label,
-        "hint": hint,
-        "toggle_text": "디코 대리 모드 ON" if enabled else "디코 대리 모드 OFF",
-        "speak_device": speak_device,
-        "listen_device": listen_device,
-        "device_missing": state == "device_missing",
-        "blocked_count": int(dp.get("blocked_count", 0) or 0),
-        "reply_count": int(dp.get("reply_count", 0) or 0),
-        "away_count": int(dp.get("away_count", 0) or 0),
-        "owner_nicknames": owner_names,
-        "away_mode": away_mode,
-        "away_reply": str(dp.get("away_reply") or ""),
-        "owner_wake_enabled": bool(dp.get("owner_wake_enabled", True)),
-    }
 
 
 def is_virtual_mic_device_name(name: Any) -> bool:
@@ -841,28 +797,9 @@ def build_hud_stylesheet() -> str:
     QPushButton#dangerButton:hover {
         background-color: rgba(225, 60, 90, 190);
     }
-    QPushButton#discordToggle {
-        color: #DDF6FA;
-        background-color: rgba(14, 44, 58, 150);
-        border: 1px solid rgba(92, 225, 230, 90);
-        border-radius: 13px;
-        padding: 8px 14px;
-        font-size: 12px;
-        font-weight: bold;
-    }
-    QPushButton#discordToggle:checked {
-        color: #07161E;
-        background-color: rgba(126, 231, 200, 225);
-        border: 1px solid rgba(255, 255, 255, 220);
-    }
     QFrame#hudPanel {
         background-color: rgba(9, 30, 42, 120);
         border: 1px solid rgba(92, 225, 230, 60);
-        border-radius: 14px;
-    }
-    QFrame#discordPanel {
-        background-color: rgba(20, 18, 48, 130);
-        border: 1px solid rgba(182, 146, 246, 110);
         border-radius: 14px;
     }
     QLabel#panelTitle {
@@ -1557,9 +1494,6 @@ def create_hud_window(
             self._normal_size = QSize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
             self._version_text = ""
             self._mic_devices: list[dict[str, Any]] = []
-            self._discord_view: dict[str, Any] = build_discord_proxy_view({})
-            self._discord_local_enabled = False
-            self._discord_devices_loaded = False
             self._pending_updates: list[Callable[[], None]] = []
             self.mic_muted = False
 
@@ -1796,71 +1730,6 @@ def create_hud_window(
                 self.chip_labels[key] = chip
                 chip_row.addWidget(chip, 1)
             lay.addLayout(chip_row)
-
-            # 디코 대리 모드 패널
-            discord_panel = self._panel_frame("discordPanel")
-            dp_lay = QVBoxLayout(discord_panel)
-            dp_lay.setContentsMargins(14, 10, 14, 10)
-            dp_lay.setSpacing(6)
-            dp_top = QHBoxLayout()
-            dp_top.setSpacing(8)
-            dp_title = QLabel("🎧 디코 대리 모드")
-            dp_title.setObjectName("panelTitle")
-            self.discord_state_label = QLabel("상태: 꺼짐")
-            self.discord_state_label.setObjectName("panelValue")
-            self.discord_toggle = QPushButton("디코 대리 모드 OFF")
-            self.discord_toggle.setObjectName("discordToggle")
-            self.discord_toggle.setCheckable(True)
-            self.discord_toggle.setChecked(False)
-            self.discord_toggle.setToolTip(
-                "디스코드 API·계정 토큰은 전혀 건드리지 않고, 오디오 입출력(루프백 듣기 + VB-Cable 송출)만 연결해요. "
-                "'아키야' 호출어가 들릴 때만 대화 전용 샌드박스로 응답해요."
-            )
-            self.discord_toggle.clicked.connect(self._on_discord_toggle_clicked)
-            # v1.20.0: 부르는 이름(닉네임)·자리비움 안내를 직접 설정하는 창을 연다.
-            self.discord_settings_button = QPushButton("⚙ 세부 설정")
-            self.discord_settings_button.setObjectName("hudButton")
-            self.discord_settings_button.setToolTip(
-                "디코 대리 모드 세부 설정 — 하연님을 부르는 이름(서버 닉네임)을 직접 추가·삭제하고, "
-                "자리비움 안내 문구와 연속 대화 시간을 바꿀 수 있어요."
-            )
-            self.discord_settings_button.clicked.connect(self._on_discord_settings_clicked)
-            dp_top.addWidget(dp_title)
-            dp_top.addWidget(self.discord_state_label)
-            dp_top.addStretch(1)
-            dp_top.addWidget(self.discord_settings_button)
-            dp_top.addWidget(self.discord_toggle)
-            dp_lay.addLayout(dp_top)
-
-            dp_dev_row = QHBoxLayout()
-            dp_dev_row.setSpacing(8)
-            lbl_listen = QLabel("듣기(디코 소리·루프백)")
-            lbl_listen.setObjectName("panelKey")
-            self.discord_listen_combo = QComboBox()
-            self.discord_listen_combo.setObjectName("hudCombo")
-            self.discord_listen_combo.setMinimumWidth(190)
-            self.discord_listen_combo.addItem("자동 (스테레오 믹스)", "")
-            self.discord_listen_combo.currentIndexChanged.connect(self._on_discord_device_changed)
-            lbl_speak = QLabel("송출(VB-Cable)")
-            lbl_speak.setObjectName("panelKey")
-            self.discord_speak_combo = QComboBox()
-            self.discord_speak_combo.setObjectName("hudCombo")
-            self.discord_speak_combo.setMinimumWidth(190)
-            self.discord_speak_combo.addItem("자동 (CABLE Input)", "")
-            self.discord_speak_combo.currentIndexChanged.connect(self._on_discord_device_changed)
-            dp_dev_row.addWidget(lbl_listen)
-            dp_dev_row.addWidget(self.discord_listen_combo, 1)
-            dp_dev_row.addWidget(lbl_speak)
-            dp_dev_row.addWidget(self.discord_speak_combo, 1)
-            dp_lay.addLayout(dp_dev_row)
-
-            self.discord_hint_label = QLabel(
-                "기본 OFF · '아키야'는 수다·조회, '희연아'처럼 하연님 이름을 부르면 자리비움 안내로 답해요(⚙ 세부 설정)."
-            )
-            self.discord_hint_label.setObjectName("hintLabel")
-            self.discord_hint_label.setWordWrap(True)
-            dp_lay.addWidget(self.discord_hint_label)
-            lay.addWidget(discord_panel)
 
             lay.addStretch(1)
             bottom_row = QHBoxLayout()
@@ -2334,7 +2203,7 @@ def create_hud_window(
                 label.setText(rows.get(key, "—"))
             self.footer_label.setText(build_footer_text(snap))
 
-            # 홈: 게이지 + 상태 칩 + 디코 대리 뷰
+            # 홈: 게이지 + 상태 칩
             for g in build_home_gauges(snap):
                 bar = self.gauges.get(g["key"])
                 if bar is not None:
@@ -2345,19 +2214,6 @@ def create_hud_window(
                     chip.setText(f"{label_text}\n{value}")
                     chip.setToolTip(f"{label_text}: {value}")
 
-            view = build_discord_proxy_view(snap)
-            if "discord_proxy" not in snap and self._discord_local_enabled:
-                view = dict(view)
-                view.update(
-                    {
-                        "enabled": True,
-                        "state": "listening",
-                        "state_label": "흘려듣기",
-                        "toggle_text": "디코 대리 모드 ON",
-                    }
-                )
-            self._apply_discord_view(view)
-            self._sync_discord_devices(snap)
             # v1.19.6: 마이크 수음 중지 상태를 항상 보이는 버튼에 반영
             self._sync_mic_state(snap)
 
@@ -2660,141 +2516,6 @@ def create_hud_window(
                     self.update_release_label.setText(norm.get("message") or "업데이트를 시작했어요.")
             if norm.get("message") and key not in ("perform_update",):
                 self.set_status_message(norm["message"])
-
-        # =====================================================================
-        # 홈: 디코 대리 모드
-        # =====================================================================
-        def _apply_discord_view(self, view: Mapping[str, Any]) -> None:
-            self._discord_view = dict(view)
-            enabled = bool(view.get("enabled", False))
-            state_label = str(view.get("state_label") or ("꺼짐" if not enabled else "대기"))
-            hint = str(view.get("hint") or "")
-            self._syncing = True
-            try:
-                self.discord_toggle.setChecked(enabled)
-                self.discord_toggle.setText(str(view.get("toggle_text") or ("디코 대리 모드 ON" if enabled else "디코 대리 모드 OFF")))
-            finally:
-                self._syncing = False
-            self.discord_state_label.setText(f"상태: {state_label}")
-            if enabled and view.get("device_missing"):
-                self.discord_hint_label.setObjectName("warnLabel")
-            else:
-                self.discord_hint_label.setObjectName("hintLabel")
-            if hint:
-                self.discord_hint_label.setText(hint)
-            elif enabled:
-                self.discord_hint_label.setText(
-                    f"아키야 호출어만 응답 · 대화 전용 샌드박스(파일·셸·파일럿·브라우저 도구 하드 차단) · 차단 {int(view.get('blocked_count', 0))}건"
-                )
-            else:
-                self.discord_hint_label.setText(
-                    "기본 OFF · 디스코드 계정·토큰은 건드리지 않고 오디오 입출력만 연결해요. '아키야' 호출어가 들릴 때만 응답해요."
-                )
-            style = self.discord_hint_label.style()
-            if style is not None:
-                style.unpolish(self.discord_hint_label)
-                style.polish(self.discord_hint_label)
-
-        def _on_discord_settings_clicked(self) -> None:
-            """v1.20.0: 디코 대리 모드 세부 설정 창 열기."""
-            self._invoke("open_discord_settings")
-
-        def _on_discord_toggle_clicked(self, checked: bool | None = None) -> None:
-            if self._syncing:
-                return
-            want = bool(self.discord_toggle.isChecked() if checked is None else checked)
-            res = self._invoke("discord_toggle", want, quiet=True)
-            if isinstance(res, Mapping):
-                status = dict(res)
-            elif res is not None:
-                status = {"enabled": want}
-            else:
-                self._discord_local_enabled = want
-                status = {"enabled": want}
-            enabled = bool(status.get("enabled", want))
-            self._discord_local_enabled = enabled
-            state = str(status.get("state") or ("listening" if enabled else "off")).lower()
-            labels = {"off": "꺼짐", "idle": "대기", "listening": "흘려듣기", "responding": "응답 중", "device_missing": "장치 미설치"}
-            self._apply_discord_view(
-                {
-                    "enabled": enabled,
-                    "state": state,
-                    "state_label": str(status.get("state_label") or labels.get(state, state)),
-                    "hint": str(status.get("hint") or ""),
-                    "device_missing": state == "device_missing",
-                    "toggle_text": "디코 대리 모드 ON" if enabled else "디코 대리 모드 OFF",
-                    "blocked_count": status.get("blocked_count", 0),
-                }
-            )
-            msg = f"디코 대리 모드 {'ON' if enabled else 'OFF'} · 상태: {labels.get(state, state)}"
-            if enabled and state == "device_missing":
-                self.set_status_message("디코 대리 모드: VB-Cable 장치를 찾지 못했어요 — 안내를 확인해 주세요.")
-            else:
-                self.set_status_message(msg)
-
-        def _sync_discord_devices(self, snap: Mapping[str, Any]) -> None:
-            devs = snap.get("discord_devices")
-            if not isinstance(devs, Mapping):
-                return
-            inputs = [d for d in devs.get("inputs", []) if isinstance(d, Mapping)]
-            outputs = [d for d in devs.get("outputs", []) if isinstance(d, Mapping)]
-            if not inputs and not outputs:
-                self._load_discord_devices_once()
-                return
-            self._discord_devices_loaded = True
-            self._syncing = True
-            try:
-                self.discord_listen_combo.clear()
-                self.discord_listen_combo.addItem("자동 (스테레오 믹스)", "")
-                for d in inputs:
-                    name = str(d.get("name") or "").strip()
-                    if not name:
-                        continue
-                    tag = " ⚠루프백" if d.get("is_loopback") else (" ⚠가상" if d.get("is_virtual") else "")
-                    self.discord_listen_combo.addItem(f"{name}{tag}", name)
-                self.discord_speak_combo.clear()
-                self.discord_speak_combo.addItem("자동 (CABLE Input)", "")
-                for d in outputs:
-                    name = str(d.get("name") or "").strip()
-                    if not name:
-                        continue
-                    tag = " ⭐VB-Cable" if d.get("is_vb_cable") else ""
-                    self.discord_speak_combo.addItem(f"{name}{tag}", name)
-                dp = snap.get("discord_proxy") if isinstance(snap.get("discord_proxy"), Mapping) else {}
-                want_listen = str(dp.get("listen_device") or "")
-                want_speak = str(dp.get("speak_device") or "")
-                idx = self.discord_listen_combo.findData(want_listen)
-                self.discord_listen_combo.setCurrentIndex(idx if idx >= 0 else 0)
-                idx = self.discord_speak_combo.findData(want_speak)
-                self.discord_speak_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            finally:
-                self._syncing = False
-
-        def _load_discord_devices_once(self) -> None:
-            """스냅샷에 장치 목록이 비어 있으면 콜백(메인 스레드)으로 한 번만 읽어 온다."""
-            if self._discord_devices_loaded:
-                return
-            fn = self._actions.get("discord_devices")
-            if not callable(fn):
-                self._discord_devices_loaded = True
-                return
-            try:
-                res = fn()
-            except Exception:  # noqa: BLE001
-                self._discord_devices_loaded = True
-                return
-            if isinstance(res, Mapping) and (res.get("inputs") or res.get("outputs")):
-                dp = self.last_snapshot.get("discord_proxy") if isinstance(self.last_snapshot.get("discord_proxy"), Mapping) else {}
-                self._sync_discord_devices({"discord_devices": res, "discord_proxy": dp})
-            else:
-                self._discord_devices_loaded = True
-
-        def _on_discord_device_changed(self, _index: int = 0) -> None:
-            if self._syncing:
-                return
-            listen = str(self.discord_listen_combo.currentData() or "")
-            speak = str(self.discord_speak_combo.currentData() or "")
-            self._invoke("set_discord_devices", listen_device=listen, speak_device=speak)
 
         # =====================================================================
         # 음성 탭

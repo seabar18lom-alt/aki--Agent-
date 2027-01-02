@@ -1,4 +1,4 @@
-/* aki-agent v1.21.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+/* aki-agent v1.22.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
  *
  * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
  * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
@@ -674,7 +674,7 @@ function toggleQuietMute() {
 }
 
 /* =========================================================================
-   상태(/api/status) — 에이전트 상태 · 모델 · 디코 · 승인 건수
+   상태(/api/status) — 에이전트 상태 · 모델 · 승인 건수
    ========================================================================= */
 function renderStatus(data) {
   state.status = data;
@@ -707,7 +707,6 @@ function renderStatus(data) {
   if ($("modelHint")) $("modelHint").textContent = curModel;
   if ($("modelMetaPill")) $("modelMetaPill").textContent = `🧠 ${curModel}`;
 
-  renderDiscordState(data.discord_proxy || {});
   renderMicState(data.mic || {});
   updateApprovalCounts(Number(data.approvals_count || 0));
 
@@ -717,20 +716,6 @@ function renderStatus(data) {
   if (data.tailscale_guide && $("tailscaleGuide")) {
     $("tailscaleGuide").textContent = data.tailscale_guide;
   }
-}
-
-function renderDiscordState(dp) {
-  const enabled = Boolean(dp && dp.enabled);
-  const label = (dp && dp.state_label) || (enabled ? "대기" : "꺼짐");
-  const btn = $("btnDiscordToggle");
-  if (btn) {
-    btn.classList.toggle("on", enabled);
-    btn.classList.toggle("off", !enabled);
-    btn.setAttribute("aria-pressed", String(enabled));
-  }
-  if ($("discordToggleText")) $("discordToggleText").textContent = `${enabled ? "ON" : "OFF"} · ${label}`;
-  if ($("discordHint")) $("discordHint").textContent = (dp && dp.hint) || "호출어 대화 전용 샌드박스";
-  if ($("discordMetaPill")) $("discordMetaPill").textContent = `🎧 디코 ${label}`;
 }
 
 function updateApprovalCounts(count) {
@@ -1349,7 +1334,7 @@ function toggleVoiceMic() {
 }
 
 /* =========================================================================
-   설정 — 모델 전환 · 디코 토글 · 버튼판 편집
+   설정 — 모델 전환 · 버튼판 편집
    ========================================================================= */
 /* =========================================================================
    설정 — 🔒 아키 목소리 크기 슬라이더 (v1.19.2)
@@ -1451,30 +1436,6 @@ async function switchModel(tier) {
   } catch (err) {
     if ($("toggleFeedback")) $("toggleFeedback").textContent = "전환 실패";
     if ($("modelHint")) $("modelHint").textContent = err.message;
-    showToast(`❌ ${err.message}`, 3200);
-  }
-}
-
-async function toggleDiscord() {
-  if (!state.token) {
-    openConnectionSettings();
-    return;
-  }
-  const currentlyOn = Boolean(state.status?.discord_proxy?.enabled);
-  const next = !currentlyOn;
-  if ($("toggleFeedback")) $("toggleFeedback").textContent = `디코 ${next ? "켜는 중" : "끄는 중"}...`;
-  try {
-    const res = await apiFetch("/api/discord/toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: next }),
-    });
-    renderDiscordState(res.discord_proxy || { enabled: next });
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = next ? "디코 ON" : "디코 OFF";
-    await fetchStatus();
-  } catch (err) {
-    if ($("toggleFeedback")) $("toggleFeedback").textContent = "토글 실패";
-    if ($("discordHint")) $("discordHint").textContent = err.message;
     showToast(`❌ ${err.message}`, 3200);
   }
 }
@@ -1741,7 +1702,6 @@ function bindEvents() {
   // 설정 탭
   $("btnModel7b").onclick = () => switchModel("7b");
   $("btnModel14b").onclick = () => switchModel("14b");
-  $("btnDiscordToggle").onclick = toggleDiscord;
   // v1.19.2: 🔊 아키 목소리 크기 슬라이더 — 드래그 중 디봐운스 저장 · 릴리스(change) 즉시 저장
   $("voiceVolumeSlider")?.addEventListener("input", onVoiceVolumeInput);
   $("voiceVolumeSlider")?.addEventListener("change", onVoiceVolumeChange);

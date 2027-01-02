@@ -64,7 +64,6 @@ hiddenimports = [
     "aki_agent.voice_id",
     "aki_agent.appearance_bridge",
     "aki_agent.hud_window",
-    "aki_agent.discord_proxy",
     "aki_agent.topmost",
     "aki_agent.mini_widget",
     "aki_agent.pilot_loop",

@@ -1,4 +1,18 @@
-r"""aki-agent v1.21.0 — 🌙 밤 조용 모드: 폰 리모컨 PC 데크에서 모니터 끄기/켜기 + 시스템 음소거.
+r"""aki-agent v1.22.0 — 🗑️ 디코 대리 모드(discord_proxy) 완전 제거.
+
+v1.22.0 (2027-01-02, 하연님 지시 "그냥 비코 대리 모드를 없애." → "어. 아예 없애."):
+1) `aki_agent/discord_proxy.py`·`aki_agent/audio_routing.py` 삭제 — 디코 음성 대리(흘려듣기·VB-Cable 송출·대화 전용 샌드박스·호출어 변형·
+   이름 호출어/자리비움 안내·연속 대화·라우팅 점검) 기능을 코드에서 완전히 제거.
+2) 설정 `discord_proxy` 섹션·검증·저장 헬퍼(`update_discord_proxy_config`) 제거 — 예전 `config/agent.json`에 남은 `discord_proxy` 키는
+   무시하고 정상 기동(설정 검증 오류 없음). `config/agent.example.json`에서도 삭제.
+3) 원격 API `POST /api/discord/toggle`·`/api/status.discord_proxy`·`aki_state`의 대리 모드 응답 분기 제거.
+4) HUD 홈 탭 디코 대리 패널(상태·토글·세부 설정·장치 선택) 제거. 트레이의 엔진·런타임·시작 자동 재개·HUD 액션 제거.
+   폰 리모컨(설정 탭 디코 토글·에이전트 탭 디코 메타 칩) 제거. Agent Factory의 디코 대리 스위치·CLI `--discord` 제거.
+5) 유지: 디코와 무관한 기능(마이크 수음 중지·호출어 언급 가드·조용 모드·유튜브 재생·화면 보기·공개 조회 도구 web.weather/fx/news/wiki 등)은 그대로.
+   `lookup_tools.py`의 공개 조회 도구는 일반 대화 도구로 계속 등록(`tools.web_lookup_enabled`, 기본 true).
+6) 버전 1.22.0 · `CHANGELOG_v1.22.0.md` · `tests/test_v1220_discord_proxy_removed.py`.
+
+aki-agent v1.21.0 — 🌙 밤 조용 모드: 폰 리모컨 PC 데크에서 모니터 끄기/켜기 + 시스템 음소거.
 
 v1.21.0 (2027-01-02, 하연님 통화 "아, 리모컨으로 할 수 있게 해주던가."):
 1) `aki_agent/quiet_mode.py` 신규 — 집 PC(Windows) 밤 조용 모드 실행기(`QuietController`).
@@ -602,4 +616,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"

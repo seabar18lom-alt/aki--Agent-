@@ -1,6 +1,14 @@
-# aki-agent v1.21.0
+# aki-agent v1.22.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 「PC 리모컨」 4탭 PWA·Android 리모컨(PC 데크 · 에이전트 탭 · 승인 · 설정, Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.22.0 핵심 변경 (🗑️ 디코 대리 모드 완전 제거 — 코드·설정·HUD·폰 리모컨·Agent Factory에서 삭제)
+- **요청**: 하연님 통화(2027-01-02 22:51) "그냥 비코 대리 모드를 없애." → "어. 아예 없애." — Razer Synapse 에코 문제로 디코 음성 대리를 끄고(`discord-off-20270102-2302`, `discord_proxy.enabled=false`·`state: off` 확인), 기능 자체를 aki-agent에서 완전히 제거했습니다.
+- **삭제한 모듈**: `aki_agent/discord_proxy.py`(디코 대리 엔진·대화 전용 샌드박스·호출어 변형·이름 호출어·자리비움 안내·연속 대화·TTS 송출) · `aki_agent/audio_routing.py`(VoiceMeeter·VB-Cable 라우팅 점검).
+- **설정**: `config/agent.example.json`의 `discord_proxy` 섹션과 검증·저장 헬퍼(`update_discord_proxy_config`)를 삭제했습니다. 예전 `config/agent.json`에 `discord_proxy` 키가 남아 있어도(값이 무엇이든) 검증 오류 없이 무시되고 정상 기동합니다.
+- **API·UI 제거**: `POST /api/discord/toggle`과 `/api/status.discord_proxy`(대리 모드용 `aki_state` 응답 분기) 제거. HUD 홈 탭 디코 대리 패널(상태·토글·⚙ 세부 설정·듣기/송출 장치 콤보) 제거. 트레이 엔진·런타임·시작 자동 재개(`resume_discord_proxy_on_startup`)·HUD 액션 제거. 폰 리모컨(설정 탭 디코 토글·에이전트 탭 디코 메타 칩) 제거. Agent Factory의 디코 대리 스위치·CLI `--discord` 제거.
+- **유지(무손상)**: 디코 대리와 무관한 기능은 그대로입니다 — 🎙 마이크 수음 중지(`micToggle`·`/api/mic`·`mention_guard`·`short_phrase_alone`·`detect_wake`), 🌙 밤 조용 모드(`quiet.status`·`quiet.set`·`/api/quiet`·`SC_MONITORPOWER`·`IAudioEndpointVolume`), `youtube.search_and_play`, `screen.look`, 공개 조회 도구(`web.weather`·`web.fx`·`web.news`·`web.wiki`), 가상 마이크 경고, HUD 설정 탭 `QScrollArea`·`hudButton` 최소 높이.
+- **검증**: 신규 `tests/test_v1220_discord_proxy_removed.py` — 삭제 모듈 부재·남은 참조 없음(코드·설정·웹·스펙)·옛 `discord_proxy` 설정 무시·옛 API 404·HUD/Factory/CLI 제거·기존 기능 유지 확인·전체 테스트 통과. PWA 서비스워커 캐시 `pc-remote-v1220`. 자세한 내용은 `CHANGELOG_v1.22.0.md`를 참고하세요.
 
 ## v1.21.0 핵심 변경 (🌙 밤 조용 모드 — 폰 리모컨 PC 데크에서 모니터 끄기/켜기 + 시스템 음소거)
 - **요청**: 하연님 통화(2027-01-02 21:48) "아, 리모컨으로 할 수 있게 해주던가." — 그동안은 PC 앞에서 화면을 꺼야 했거나 Drive 우체통 `shell.run` 한 줄 런처로만 실행했습니다.

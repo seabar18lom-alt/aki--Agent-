@@ -898,7 +898,6 @@ def cmd_factory(args: argparse.Namespace, cfg: AgentConfig | None = None) -> int
         ref_wav_path=str(getattr(args, "wav", "") or ""),
         ollama_model=str(getattr(args, "model", "qwen2.5:7b") or "qwen2.5:7b"),
         browser_backend=str(getattr(args, "browser", "auto") or "auto"),
-        discord_proxy_enabled=bool(getattr(args, "discord", False)),
         concise_mode=bool(getattr(args, "concise", False)),
         pilot_enabled=not bool(getattr(args, "no_pilot", False)),
         allow_remote_mailbox=bool(getattr(args, "remote_mailbox", False)),
@@ -1077,7 +1076,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_factory.add_argument("--wav", default="", help="GPT-SoVITS 참조 음성(.wav)")
     p_factory.add_argument("--model", default="qwen2.5:7b", choices=["qwen2.5:7b", "qwen2.5:14b-instruct-q4_K_M"])
     p_factory.add_argument("--browser", default="auto", choices=["auto", "obscura", "playwright", "stdlib"])
-    p_factory.add_argument("--discord", action="store_true", help="디코 대리 모드 켜기(기본 OFF)")
     p_factory.add_argument("--concise", action="store_true", help="간결 답변 모드 켜기")
     p_factory.add_argument("--no-pilot", action="store_true", help="파일럿 끄기(기본 켜짐)")
     p_factory.add_argument("--remote-mailbox", action="store_true", help="원격 우체통 허용(기본 OFF)")

@@ -1,6 +1,6 @@
 {
   "agent_name": "aki-agent",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "persona_tone": "default",
   "persona_tone_note": "v1.13.0 대화 분위기 프리셋: default(기본 비서 · 차분한 존댓말) / friendly(친근 · 반말·가벼운 장난) / night(야간 · 잔잔하고 짧게). HUD 설정 탭 또는 로비 상호작용 대사에 바로 반영됩니다.",
   "paths": {
@@ -324,7 +324,7 @@
     "max_output_tokens": 600,
     "temperature": 0.2,
     "monitor": 1,
-    "note": "v1.18.0 화면 보기(비전) 도구 screen.look 설정입니다. 아키가 말로 '화면에 뭐가 보여?'처럼 물을 때만 그 순간 주 모니터(기본 1) 화면을 한 번 캡처해(상시 캡처 없음) brain.fallback_api의 OpenAI 호환 chat/completions에 image_url(data URL)로 보내 한국어 설명을 받습니다. model은 vision.model(기본 gemini-3.5-flash-lite — gemini-2.5-flash는 신규 사용자에게 404로 종료됨), API 키는 코드/설정에 넣지 않고 Windows 환경 변수(기본 GEMINI_API_KEY)로만 지정하세요. 큰 화면은 max_width×max_height 안에 맞게 Pillow(없으면 Qt QImage)로 축소해 PNG로 인코딩하며, 그래도 max_image_bytes(50,000~8,000,000)를 넘으면 더 줄입니다. 캡처 이미지는 메모리에서만 다루고 디스크·로그·응답에 남기지 않습니다. fallback_api가 꺼져 있거나 키가 없으면 크래시 없이 '비전 모델을 쓸 수 없어요' 안내를 돌려줍니다. 디코 대리 모드 샌드박스에서는 screen.* 접두사가 하드 차단됩니다. enabled=false면 도구를 등록하지 않습니다."
+    "note": "v1.18.0 화면 보기(비전) 도구 screen.look 설정입니다. 아키가 말로 '화면에 뭐가 보여?'처럼 물을 때만 그 순간 주 모니터(기본 1) 화면을 한 번 캡처해(상시 캡처 없음) brain.fallback_api의 OpenAI 호환 chat/completions에 image_url(data URL)로 보내 한국어 설명을 받습니다. model은 vision.model(기본 gemini-3.5-flash-lite — gemini-2.5-flash는 신규 사용자에게 404로 종료됨), API 키는 코드/설정에 넣지 않고 Windows 환경 변수(기본 GEMINI_API_KEY)로만 지정하세요. 큰 화면은 max_width×max_height 안에 맞게 Pillow(없으면 Qt QImage)로 축소해 PNG로 인코딩하며, 그래도 max_image_bytes(50,000~8,000,000)를 넘으면 더 줄입니다. 캡처 이미지는 메모리에서만 다루고 디스크·로그·응답에 남기지 않습니다. fallback_api가 꺼져 있거나 키가 없으면 크래시 없이 '비전 모델을 쓸 수 없어요' 안내를 돌려줍니다. enabled=false면 도구를 등록하지 않습니다."
   },
   "comfyui": {
     "enabled": true,
@@ -358,31 +358,7 @@
     "avatar_path": "",
     "widget_anchor": "top_center",
     "theme": "najeon_dark",
-    "note": "v1.12.1: 화면 위 가운데 투명 미니 위젯과 최상단 오버레이 설정입니다(보이스 전용). mini_widget_enabled=true면 트레이 시작 시 주 모니터 화면 위 가운데(가로 중앙, 상단 12px)에 공식 아키 초상 원형 포트레이트(72px) + 상태 반응 글로우 링 + 반투명 다크 알약 AKI ● 배지 위젯을 표시합니다(클릭=HUD 상태창 토글, 우클릭=HUD 상태창/승인 대기/항상 위 유지/클릭 투과/위젯 숨기기). avatar_path는 선택 항목으로 외부 PNG 초상으로 바꿀 때만 경로를 적습니다(빈 문자열=번들 assets/aki_mini_avatar.png 공식 아키 초상, 없으면 모노그램 폴백). widget_x/widget_y는 드래그로 옮긴 위치를 기억합니다(null이면 기본 화면 위 가운데). position_version은 위치 규칙 버전으로 v1.12.1은 2이며, 예전(v1.11.x) 우하단 자동 좌표로 저장된 설정은 업데이트 후 처음 한 번만 위 가운데로 옮기고 사용자가 드래그한 좌표는 그대로 둡니다. always_on_top=true면 호출 팝업과 위젯을 Windows SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)로 포커스(게임 키보드 입력)를 빼앗지 않고 최상단에 올리고 topmost_refresh_ms(100~10000, 기본 1000)마다 재고정합니다. click_through=true면 게임 중 마우스 클릭이 위젯을 통과합니다(기본 false). 한계(솔직히): 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, 구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다. 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지). v1.13.0: HUD 창이 나전칠기(자개) 홀로그램 통합 HUD(프레임리스 반투명 딥 네이비-청록 옻칠 유리, 자개 무지개 그라데이션·전통 문양, 5탭 사이드 레일, 전신 상호작용 로비 모드, 디코 대리 모드 토글)로 바뀌었습니다. 미니 위젯 설정은 그대로입니다.v1.18.1: 아키 상태 표시는 화면 위 가운데 원형 오브(테두리 파동·슬림 진행 아크·진행 중에만 보이는 초소형 상태 캡슐) 하나로 통합하며 우하단 팝업·진행 카드는 쓰지 않습니다. v1.19.0: HUD·미니 위젯 설정은 그대로이며, 4탭 「PC 리모컨」(web/) 개편은 리모컨 UI에만 적용됩니다."
-  },
-  "discord_proxy": {
-    "enabled": false,
-    "wake_word": "아키야",
-    "wake_phrases": [],
-    "llm_model": "qwen2.5:7b",
-    "tts_profile": "v3",
-    "stt_backend": "auto",
-    "listen_device": "",
-    "speak_device": "",
-    "sample_rate": 16000,
-    "owner_wake_enabled": true,
-    "owner_nicknames": [
-      "하연",
-      "희연"
-    ],
-    "owner_display_name": "하연",
-    "away_mode": true,
-    "away_reply": "아, {owner}님은 지금 잠깐 자리를 비웠어요. 저 아키가 대신 듣고 있으니까 편하게 말 걸어 주세요!",
-    "away_cooldown_sec": 60,
-    "follow_up_sec": 20,
-    "follow_up_max": 3,
-    "max_reply_chars": 240,
-    "note": "v1.13.0 디코 대리 모드(Discord Proxy Mode): 디스코드 API·계정 토큰은 절대 건드리지 않고 오디오 입출력만 연결합니다. 듣기(listen_device, \"\"=자동 스테레오 믹스/루프백)로 디코에서 들리는 소리를 흘려듣고, \"아키야\" 호출어가 들릴 때만 STT → LLM(qwen2.5:7b) → TTS(v3)를 VB-Cable 가상 마이크(speak_device, \"\"=자동 CABLE Input)로 송출합니다. 호출어가 없는 평소 대화는 저장하지 않고 LLM에도 보내지 않습니다. 디코에서 들어온 요청은 대화 전용 샌드박스로 file.*·shell.*·pilot.*·approval.*·agent.*·browser.* 등 모든 고위험 도구가 하드 차단됩니다. 기본 OFF. VB-Cable 미설치 시 HUD에 친절한 설치 안내가 표시되고 \"장치 미설치\" 상태로 멈춥니다. v1.19.3: wake_phrases(선택, 빈 목록=자동)는 호출어 변형 목록입니다. 비어 있고 wake_word가 기본값(\"아키야\")이면 일반 마이크(wake_word.phrases)와 같은 유사 발음 변형(아키야·아키아·아기야·악기야·아키·aki, 대소문자·공백·문장부호 무시)을 호출어로 인식하고, 커스텀 에이전트의 다른 wake_word(예: \"별이야\")면 그 이름만 인식합니다(아키 변형을 끌어오지 않음). 긴 구문을 먼저 제거합니다(\"아키야 오늘 날씨\" → \"오늘 날씨\"). 호출어 없는 평소 대화 비저장·LLM 0회와 샌드박스 하드 차단은 그대로입니다. v1.19.4: 앱 시작 시 enabled=true면 HUD를 열지 않아도 오디오 장치 캐시를 갱신하고 VB-Cable 준비 상태를 확인해 흘려듣기 리스너를 자동 재개합니다(재시작 뒤 device_missing 방지). youtube.search_and_play도 하드 차단됩니다. v1.19.5: 디코 대리 모드 동작·설정 변경 없음 — v1.19.4의 자동 재개와 호출어 6종(아키야·아키아·아기야·악기야·아키·aki) 그대로 유지합니다. v1.20.0 슈퍼 대리 모드: ① 무해한 읽기 전용 조회 도구(web.weather·web.fx·web.news·web.wiki)만 샌드박스 허용 목록에 추가하고, memory.*·reminder.*(하연님 기억·일정)는 비공개 도구로 대리 모드에서 차단합니다. ② 호출어가 두 갈래입니다 — '아키야' 계열(wake_word·wake_phrases)은 수다·조회로 응답하고, 하연님을 부르는 이름(owner_nicknames, 기본 ['하연','희연'], HUD ⚙ 세부 설정에서 직접 추가·삭제)은 LLM 없이 자리비움 안내(away_reply, {owner} 치환)를 말합니다. 이름은 부르는 형태(희연아·하연님·김하연씨)로만 반응하고 3인칭 언급(희연이가)에는 반응하지 않습니다. owner_wake_enabled=false면 이름 호출어를 끄고, away_mode=false면 이름을 불러도 반응하지 않습니다. away_cooldown_sec(기본 60초)로 같은 안내가 연달아 나가지 않습니다. ③ 연속 대화: 방금 아키에게 말을 건 뒤 follow_up_sec(기본 20초) 안에 follow_up_max(기본 3회)까지 호출어 없이도 이어서 답합니다. ④ 응답은 sanitize_spoken_reply로 마크다운·URL·이모지를 지우고 max_reply_chars(기본 240자)로 줄여 TTS로 읽습니다. 디스코드 API·계정·클라이언트 설정 파일은 여전히 전혀 건드리지 않습니다."
+    "note": "v1.12.1: 화면 위 가운데 투명 미니 위젯과 최상단 오버레이 설정입니다(보이스 전용). mini_widget_enabled=true면 트레이 시작 시 주 모니터 화면 위 가운데(가로 중앙, 상단 12px)에 공식 아키 초상 원형 포트레이트(72px) + 상태 반응 글로우 링 + 반투명 다크 알약 AKI ● 배지 위젯을 표시합니다(클릭=HUD 상태창 토글, 우클릭=HUD 상태창/승인 대기/항상 위 유지/클릭 투과/위젯 숨기기). avatar_path는 선택 항목으로 외부 PNG 초상으로 바꿀 때만 경로를 적습니다(빈 문자열=번들 assets/aki_mini_avatar.png 공식 아키 초상, 없으면 모노그램 폴백). widget_x/widget_y는 드래그로 옮긴 위치를 기억합니다(null이면 기본 화면 위 가운데). position_version은 위치 규칙 버전으로 v1.12.1은 2이며, 예전(v1.11.x) 우하단 자동 좌표로 저장된 설정은 업데이트 후 처음 한 번만 위 가운데로 옮기고 사용자가 드래그한 좌표는 그대로 둡니다. always_on_top=true면 호출 팝업과 위젯을 Windows SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)로 포커스(게임 키보드 입력)를 빼앗지 않고 최상단에 올리고 topmost_refresh_ms(100~10000, 기본 1000)마다 재고정합니다. click_through=true면 게임 중 마우스 클릭이 위젯을 통과합니다(기본 false). 한계(솔직히): 창모드·테두리 없는 전체창모드(borderless fullscreen) 위에는 항상 최상단으로 뜨지만, 구형 독점 전체화면(exclusive fullscreen) 게임은 Windows OS/DirectX 제약으로 가려질 수 있습니다. 텍스트 입력칸·대화창은 없습니다(v1.2.0 보이스 전용 유지). v1.13.0: HUD 창이 나전칠기(자개) 홀로그램 통합 HUD(프레임리스 반투명 딥 네이비-청록 옻칠 유리, 자개 무지개 그라데이션·전통 문양, 5탭 사이드 레일, 전신 상호작용 로비 모드)로 바뀌었습니다. 미니 위젯 설정은 그대로입니다.v1.18.1: 아키 상태 표시는 화면 위 가운데 원형 오브(테두리 파동·슬림 진행 아크·진행 중에만 보이는 초소형 상태 캡슐) 하나로 통합하며 우하단 팝업·진행 카드는 쓰지 않습니다. v1.19.0: HUD·미니 위젯 설정은 그대로이며, 4탭 「PC 리모컨」(web/) 개편은 리모컨 UI에만 적용됩니다."
   },
   "tools": {
     "disabled": [],
@@ -397,7 +373,7 @@
     "youtube_enabled": true,
     "web_lookup_enabled": true,
     "web_default_place": "광주광역시",
-    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다. v1.12.0: browser_backend(auto 기본: obscura → playwright → stdlib)와 obscura_path(선택, 비어 있으면 tools/obscura/obscura.exe → PATH)를 추가했다. Obscura는 Apache-2.0 오픈소스 CLI(h4ckf0r0day/obscura v0.3.0)이며 73MB 바이너리는 압축에 번들하지 않는다. 사용자가 `aki-agent install-obscura`로 공식 릴리스 SHA-256 검증 후 tools/obscura에 설치하면 auto가 자동 탐지한다. browser.status로 활성 백엔드·경로·버전을 확인한다. v1.19.4: youtube_enabled=false면 youtube.search_and_play(YouTube 검색 결과 HTML의 ytInitialData에서 첫 영상을 찾아 watch URL로 바로 재생) 도구를 등록하지 않는다. YouTube Data API 키·Playwright 없이 동작하며 videoId 11자 정규식 검증을 통과한 watch URL만 연다. 디코 대리 모드 샌드박스에서는 youtube.*가 하드 차단된다. v1.20.0: web_lookup_enabled=false면 공개 읽기 전용 조회 도구(web.weather·web.fx·web.news·web.wiki)를 등록하지 않습니다. web_default_place는 날씨를 물을 때 지명이 없으면 쓰는 기본 지역입니다(기본 '광주광역시'). 이 네 도구는 고정된 공개 호스트(open-meteo·open.er-api/frankfurter·news.google.com·ko.wikipedia.org)만 GET으로 읽고, 파일·셸·결제·전송 능력은 없습니다. 디코 대리 모드 샌드박스에서는 이 네 개만 허용됩니다."
+    "note": "v1.9.0: 도구 레지스트리(ToolRegistry) 설정. disabled는 끌 도구 이름 목록이다. file_roots가 비어 있으면 사용자 홈(Path.home()) 전체를 file.search·file.read·shell.read의 허용 루트로 쓴다(예: ['C:/Users/이름/Documents', 'D:/']). 민감 파일(.env·id_rsa·*.pem·credentials*·token.json·agent.json·voice_profile.json·pending_actions.json·aki_memory.db 등)은 자동 차단된다. shell_enabled=false면 shell.read/shell.exec 도구를 등록하지 않으며, shell_timeout_sec는 1~60초(기본 15)다. shell.exec은 설정과 무관하게 항상 승인 게이트(ApprovalQueue)를 거친다. v1.9.0: browser_enabled=false면 browser.open/extract/links/screenshot/click/type 도구를 등록하지 않는다. browser_headless는 Playwright 브라우저 헤드리스 여부(기본 true), browser_timeout_sec는 페이지 동작 제한 시간(1~120초, 기본 20)이다. Playwright는 requirements.txt에 넣지 않는 선택적 어댑터(importlib)라 미설치 시에도 표준 라이브러리 읽기 전용 폴백(browser.open/extract/links)으로 동작하며, browser.click·browser.type은 언제나 승인 게이트를 거치고 비밀번호·민감 필드 입력은 승인으로도 차단된다. v1.12.0: browser_backend(auto 기본: obscura → playwright → stdlib)와 obscura_path(선택, 비어 있으면 tools/obscura/obscura.exe → PATH)를 추가했다. Obscura는 Apache-2.0 오픈소스 CLI(h4ckf0r0day/obscura v0.3.0)이며 73MB 바이너리는 압축에 번들하지 않는다. 사용자가 `aki-agent install-obscura`로 공식 릴리스 SHA-256 검증 후 tools/obscura에 설치하면 auto가 자동 탐지한다. browser.status로 활성 백엔드·경로·버전을 확인한다. v1.19.4: youtube_enabled=false면 youtube.search_and_play(YouTube 검색 결과 HTML의 ytInitialData에서 첫 영상을 찾아 watch URL로 바로 재생) 도구를 등록하지 않는다. YouTube Data API 키·Playwright 없이 동작하며 videoId 11자 정규식 검증을 통과한 watch URL만 연다. v1.20.0: web_lookup_enabled=false면 공개 읽기 전용 조회 도구(web.weather·web.fx·web.news·web.wiki)를 등록하지 않습니다. web_default_place는 날씨를 물을 때 지명이 없으면 쓰는 기본 지역입니다(기본 '광주광역시'). 이 네 도구는 고정된 공개 호스트(open-meteo·open.er-api/frankfurter·news.google.com·ko.wikipedia.org)만 GET으로 읽고, 파일·셸·결제·전송 능력은 없습니다."
   },
   "memory": {
     "enabled": true,

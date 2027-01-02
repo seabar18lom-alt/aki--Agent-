@@ -1,10 +1,9 @@
-"""aki-agent v1.21.0 테스트 — 유튜브 검색·바로 재생(youtube.search_and_play) · 복합 명령 가로채기/JSON 비노출 ·
-시작 시 디코 대리 모드 자동 재개 · 한국어 가드·screen.look 오탐 완화.
+"""aki-agent v1.22.0 테스트 — 유튜브 검색·바로 재생(youtube.search_and_play) · 복합 명령 가로채기/JSON 비노출 ·
+한국어 가드·screen.look 오탐 완화. (v1.22.0: 디코 대리 모드 자동 재개·디코 차단 테스트 삭제)
 
-1. 버전/문서/체인지로그/README/PWA 계약(1.21.0)
-2. youtube_tools: 검색 URL·최신 정렬 sp·ytInitialData 파싱·정규식 폴백·비정상 videoId 차단·검색 페이지 폴백·보안 경계·디코 차단
+1. 버전/문서/체인지로그/README/PWA 계약(1.22.0)
+2. youtube_tools: 검색 URL·최신 정렬 sp·ytInitialData 파싱·정규식 폴백·비정상 videoId 차단·검색 페이지 폴백·보안 경계
 3. skydive: 복합 명령 None 통과·단발 열기 유지·깨끗한 한국어 한 문장(JSON/기술 로그 비노출)
-4. tray_app: 시작 시 디코 대리 모드 자동 재개(enabled·비활성·장치 없음·예외·Qt 오프스크린 시그널 배선)
 5. 한국어 가드(재요청 role=user·도구 재호출 금지·원문 유지·기술 토큰 오탐 방지) & screen.look 잡담 금지 설명 보강
 """
 
@@ -46,30 +45,30 @@ class TestV1194Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertIs(example["tools"]["youtube_enabled"], True)
         self.assertIn("youtube.search_and_play", example["tools"]["note"])
 
-        changelog = (PKG_ROOT / "CHANGELOG_v1.21.0.md").read_text(encoding="utf-8")
+        changelog = (PKG_ROOT / "CHANGELOG_v1.22.0.md").read_text(encoding="utf-8")
         for token in ("youtube.search_and_play", "device_missing", "한국어 가드", "screen.look", "복합 명령"):
             self.assertIn(token, changelog, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
-        self.assertIn("v1.21.0 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.21.0.md", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
+        self.assertIn("v1.22.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.22.0.md", readme)
         self.assertIn("youtube.search_and_play", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.21.0", index)
-        self.assertIn(">v1.21.0<", index)
+        self.assertIn("aki-agent v1.22.0", index)
+        self.assertIn(">v1.22.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.21.0", manifest["description"])
+            self.assertIn("v1.22.0", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1210", sw)
+        self.assertIn("pc-remote-v1220", sw)
         self.assertNotIn("pc-remote-v1193", sw)
 
 
@@ -306,41 +305,6 @@ class TestYoutubeTools(unittest.TestCase):
         bad = reg.invoke(YOUTUBE_SEARCH_TOOL_NAME, {"query": "  "})
         self.assertFalse(bad.ok)
 
-    def test_discord_proxy_sandbox_hard_blocks_youtube_tools(self) -> None:
-        from aki_agent import discord_proxy as dp
-        from aki_agent.tool_registry import ToolRegistry
-
-        self.assertIn("youtube.", dp.HARD_BLOCKED_TOOL_PREFIXES)
-        self.assertIn("youtube.search_and_play", dp.HARD_BLOCKED_TOOL_NAMES)
-        self.assertNotIn("youtube.search_and_play", dp.SANDBOX_SAFE_TOOLS)
-        self.assertTrue(dp.is_tool_blocked_in_discord_proxy("youtube.search_and_play"))
-        self.assertFalse(dp.is_tool_allowed_in_discord_proxy("youtube.search_and_play"))
-        self.assertTrue(dp.discord_proxy_block_reason("youtube.search_and_play").strip())
-
-        called: list[str] = []
-        reg = ToolRegistry()
-        reg.register(name="time.now", handler=lambda **_: {"now": "12:00"}, description="시각")
-        reg.register(
-            name="youtube.search_and_play",
-            handler=lambda **_: called.append("youtube") or {"ok": True},
-            description="유튜브",
-        )
-        schemas = dp.filter_tool_schemas_for_discord_proxy(reg.tool_schemas())
-        self.assertEqual([s["function"]["name"] for s in schemas], ["time.now"])
-        blocked: list[str] = []
-        sandbox = dp.SandboxedToolRegistry(reg, on_block=lambda name, _reason: blocked.append(name))
-        res = sandbox.invoke("youtube.search_and_play", {"query": "페이커"})
-        self.assertFalse(res.ok)
-        self.assertEqual(res.status, "blocked")
-        self.assertEqual(called, [])
-        self.assertEqual(blocked, ["youtube.search_and_play"])
-
-        # 엔진 경유(handle_tool_call)도 차단
-        engine = dp.DiscordProxyEngine(dp.DiscordProxyConfig(enabled=True))
-        out = engine.handle_tool_call("youtube.search_and_play")
-        self.assertFalse(out["ok"])
-        self.assertTrue(out["blocked"])
-
 
 # ---------------------------------------------------------------------------
 # 3. skydive 복합 명령·기술 로그 비노출
@@ -475,191 +439,6 @@ class TestSkydiveCompoundAndCleanReply(unittest.TestCase):
             # brain._try_skydive: handler가 None이면 일반 경로로 넘어간다
             self.assertIsNone(brain._try_skydive("유튜브 켜 가지고 페이커 최신 영상 틀어 줘"))
             self.assertEqual(calls, ["유튜브 켜 가지고 페이커 최신 영상 틀어 줘"])
-
-
-# ---------------------------------------------------------------------------
-# 4. tray_app 시작 시 디코 대리 모드 자동 재개
-# ---------------------------------------------------------------------------
-_VB_DEVICES = {
-    "inputs": [
-        {"name": "Playback Mix (2- Razer Seiren V3 Chroma)"},
-        {"name": "CABLE Output (VB-Audio Virtual Cable)"},
-    ],
-    "outputs": [{"name": "스피커 (VB-Audio Virtual Cable)"}],
-    "error": "",
-}
-_NO_VB_DEVICES = {
-    "inputs": [{"name": "마이크 (Realtek(R) Audio)"}],
-    "outputs": [{"name": "스피커 (Realtek(R) Audio)"}],
-    "error": "",
-}
-
-
-class _FakeProxyController:
-    """TrayController의 디코 대리 모드 부분만 흉내 내는 최소 컨트롤러."""
-
-    def __init__(self, *, enabled: bool, devices: dict | None = None, refresh_exc: Exception | None = None):
-        self.cfg = SimpleNamespace(raw={"discord_proxy": {"enabled": enabled, "listen_device": "", "speak_device": ""}})
-        self._devices = devices if devices is not None else _VB_DEVICES
-        self._refresh_exc = refresh_exc
-        self.cache: dict = {"inputs": [], "outputs": [], "error": ""}
-        self.refresh_calls = 0
-        self._engine = None
-
-    def refresh_discord_devices(self):
-        self.refresh_calls += 1
-        if self._refresh_exc is not None:
-            raise self._refresh_exc
-        self.cache = dict(self._devices)
-        return dict(self.cache)
-
-    def discord_proxy_engine(self):
-        from aki_agent.discord_proxy import DiscordProxyConfig, DiscordProxyEngine, probe_vb_cable_devices
-
-        if self._engine is None:
-            pcfg = DiscordProxyConfig.from_agent(self.cfg)
-
-            def _probe():
-                return probe_vb_cable_devices(devices=self.cache)
-
-            self._engine = DiscordProxyEngine(pcfg, device_probe=_probe)
-        return self._engine
-
-
-class TestDiscordAutoResumeOnStartup(unittest.TestCase):
-    def test_enabled_with_vb_cable_refreshes_probes_and_starts_listener(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        controller = _FakeProxyController(enabled=True)
-        started: list[str] = []
-        result = resume_discord_proxy_on_startup(controller, lambda: started.append("start"))
-        self.assertTrue(result["enabled"])
-        self.assertTrue(result["refreshed"])
-        self.assertTrue(result["started"])
-        self.assertEqual(result["state"], "listening")
-        self.assertTrue(result["vb_cable_present"])
-        self.assertEqual(controller.refresh_calls, 1)
-        self.assertEqual(started, ["start"])
-        status = controller.discord_proxy_engine().status()
-        self.assertEqual(status["state"], "listening")
-        self.assertFalse(status["device_missing"])
-
-    def test_disabled_does_nothing(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        controller = _FakeProxyController(enabled=False)
-        started: list[str] = []
-        result = resume_discord_proxy_on_startup(controller, lambda: started.append("start"))
-        self.assertFalse(result["enabled"])
-        self.assertFalse(result["started"])
-        self.assertEqual(result["reason"], "disabled")
-        self.assertEqual(controller.refresh_calls, 0)
-        self.assertEqual(started, [])
-        self.assertEqual(controller.discord_proxy_engine().state, "off")
-
-    def test_missing_vb_cable_falls_back_to_device_missing(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        controller = _FakeProxyController(enabled=True, devices=_NO_VB_DEVICES)
-        started: list[str] = []
-        result = resume_discord_proxy_on_startup(controller, lambda: started.append("start"))
-        self.assertTrue(result["enabled"])
-        self.assertTrue(result["refreshed"])
-        self.assertFalse(result["started"])
-        self.assertEqual(result["state"], "device_missing")
-        self.assertEqual(result["reason"], "device_missing")
-        self.assertFalse(result["vb_cable_present"])
-        self.assertEqual(started, [])
-        self.assertEqual(controller.discord_proxy_engine().state, "device_missing")
-
-    def test_device_enumeration_exception_is_safe(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        controller = _FakeProxyController(enabled=True, refresh_exc=RuntimeError("QtMultimedia unavailable"))
-        started: list[str] = []
-        result = resume_discord_proxy_on_startup(controller, lambda: started.append("start"))
-        self.assertFalse(result["started"])
-        self.assertFalse(result["refreshed"])
-        self.assertEqual(result["state"], "device_missing")
-        self.assertEqual(result["reason"], "device_missing")
-        self.assertEqual(started, [])
-
-    def test_probe_exception_is_safe(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        class _BoomController(_FakeProxyController):
-            def discord_proxy_engine(self):
-                raise RuntimeError("probe failed")
-
-        controller = _BoomController(enabled=True)
-        started: list[str] = []
-        result = resume_discord_proxy_on_startup(controller, lambda: started.append("start"))
-        self.assertFalse(result["started"])
-        self.assertEqual(result["state"], "device_missing")
-        self.assertIn("probe_error", result["reason"])
-        self.assertEqual(started, [])
-
-    def test_start_exception_is_safe(self) -> None:
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        controller = _FakeProxyController(enabled=True)
-
-        def boom():
-            raise RuntimeError("listener failed")
-
-        result = resume_discord_proxy_on_startup(controller, boom)
-        self.assertFalse(result["started"])
-        self.assertIn("start_error", result["reason"])
-        self.assertEqual(result["state"], "listening")
-
-    def test_startup_wiring_in_tray_source(self) -> None:
-        src = (PKG_ROOT / "aki_agent" / "tray_app.py").read_text(encoding="utf-8")
-        self.assertIn("discord_startup = Signal()", src)
-        self.assertIn("bridge.discord_startup.connect", src)
-        self.assertIn("resume_discord_proxy_on_startup(controller, _start_discord_proxy_runtime)", src)
-        self.assertIn("bridge.discord_startup.emit()", src)
-        self.assertIn("def resume_discord_proxy_on_startup(", src)
-
-    def test_qt_offscreen_signal_runs_resume_on_main_thread(self) -> None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        try:
-            from PySide6.QtCore import QCoreApplication, QObject, Signal
-        except Exception as exc:  # noqa: BLE001
-            self.skipTest(f"PySide6 없음: {exc}")
-
-        from aki_agent.tray_app import resume_discord_proxy_on_startup
-
-        app = QCoreApplication.instance() or QCoreApplication([])
-
-        class _Bridge(QObject):
-            discord_startup = Signal()
-
-        controller = _FakeProxyController(enabled=True)
-        started: list[str] = []
-        bridge = _Bridge()
-        results: list[dict] = []
-        bridge.discord_startup.connect(
-            lambda: results.append(resume_discord_proxy_on_startup(controller, lambda: started.append("start")))
-        )
-        bridge.discord_startup.emit()
-        for _ in range(10):
-            app.processEvents()
-        self.assertEqual(started, ["start"])
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["state"], "listening")
-
-    def test_real_tray_controller_would_see_listening_state(self) -> None:
-        """TrayController.discord_proxy_engine의 프로브 콜백이 갱신된 캐시를 읽는지 최소 재현."""
-        from aki_agent.discord_proxy import DiscordProxyConfig, DiscordProxyEngine, probe_vb_cable_devices
-
-        cache = {"inputs": [], "outputs": [], "error": ""}
-        pcfg = DiscordProxyConfig(enabled=True)
-        engine = DiscordProxyEngine(pcfg, device_probe=lambda: probe_vb_cable_devices(devices=cache))
-        self.assertEqual(engine.state, "device_missing")  # HUD 열기 전(캐시 비어 있음)
-        cache.update(_VB_DEVICES)  # refresh_discord_devices()가 캐시를 채운 뒤
-        engine.probe_devices()  # resume_discord_proxy_on_startup의 probe 재실행
-        self.assertEqual(engine.state, "listening")
-        self.assertTrue(engine.status()["vb_cable_present"])
 
 
 # ---------------------------------------------------------------------------

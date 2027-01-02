@@ -1,8 +1,7 @@
-"""aki-agent v1.20.0 — 디코 대리 모드용 '간단한 조회' 읽기 전용 도구 (web.wiki · web.weather · web.fx · web.news).
+"""aki-agent v1.20.0 — '간단한 조회' 읽기 전용 도구 (web.wiki · web.weather · web.fx · web.news).
 
-하연님 요청(2027-01-01): "보통 이 사람들이 검색 용어로 쓰는 거라든가. 내가 자리비웠을 때 대신해 주는 거니까."
-디스코드 음성 통화에서 친구들이 날씨·환율·뉴스·위키 같은 걸 물으면, 아키가 말로 답할 수 있게
-공개 읽기 전용 HTTP API만 호출한다.
+하연님 요청(2027-01-01): "보통 이 사람들이 검색 용어로 쓰는 거라든가."
+날씨·환율·뉴스·위키 같은 걸 물으면, 아키가 말로 답할 수 있게 공개 읽기 전용 HTTP API만 호출한다.
 
 안전 경계
 - 쓰기·실행·전송·결제 능력이 전혀 없는 **읽기 전용 GET 요청**만 한다(`RISK_READ_ONLY`).
@@ -11,8 +10,6 @@
   - `geocoding-api.open-meteo.com` · `api.open-meteo.com` (날씨)
   - `open.er-api.com` · `api.frankfurter.app` (환율)
   - `news.google.com` (뉴스 RSS)
-- 디코 대리 모드 샌드박스(`discord_proxy.SANDBOX_SAFE_TOOLS`)에는 이 4개만 허용 목록으로 열려 있고,
-  `file.*`·`shell.*`·`browser.*`·`app.*`·`youtube.*` 등은 그대로 하드 차단이다.
 - 응답에는 출처(host)와 조회 시각만 담고, 사용자 PC 경로·계정·토큰 같은 정보는 넣지 않는다.
 """
 
@@ -583,7 +580,7 @@ def register_lookup_tools(
     default_place: str = DEFAULT_LOOKUP_PLACE,
     replace: bool = False,
 ) -> Any:
-    """v1.20.0: 읽기 전용 조회 도구 4종을 레지스트리에 등록한다(디코 대리 모드 허용 목록과 같은 이름)."""
+    """v1.20.0: 읽기 전용 조회 도구 4종을 레지스트리에 등록한다."""
     from aki_agent.tool_registry import RISK_READ_ONLY
 
     def _wiki(query: Any = "", **_: Any) -> dict[str, Any]:

@@ -9,7 +9,7 @@ v1.14.0 (2026-12-30, 하연님 확정):
   - `output_dir/{safe_slug}/assets/aki_mini_avatar.png` — 고른 초상(256×256 RGBA 중앙 크롭) 또는 모노그램 폴백
   - `output_dir/{safe_slug}/assets/voice/` — GPT-SoVITS 선택 시 `.pth`/`.ckpt`/`.wav` 복사
   - `output_dir/{safe_slug}/manifest.json` — 생성 시각·factory_version·블루프린트 요약·파일 SHA-256 목록
-  - `output_dir/{safe_slug}/README_START.md` — 비개발자용 3줄 실행 안내 + VB-Cable/Obscura 선택 안내
+  - `output_dir/{safe_slug}/README_START.md` — 비개발자용 3줄 실행 안내 + Obscura 선택 안내
   - `output_dir/{safe_slug}/run_agent.bat` — Windows UTF-8 안전 실행 스크립트(셸 인젝션 문자 제거)
   - 선택 시 `output_dir/{safe_slug}.zip` 자동 압축(경로 탈출·심볼릭 링크·중복 덮어쓰기 방지)
 
@@ -958,7 +958,6 @@ class AgentBlueprint:
     # 4) 기능 스위치
     ollama_model: str = "qwen2.5:7b"
     browser_backend: str = "auto"
-    discord_proxy_enabled: bool = False
     concise_mode: bool = False
     pilot_enabled: bool = True
     allow_remote_mailbox: bool = False
@@ -979,7 +978,6 @@ class AgentBlueprint:
         "ref_wav_path": 3,
         "ollama_model": 4,
         "browser_backend": 4,
-        "discord_proxy_enabled": 4,
         "concise_mode": 4,
         "pilot_enabled": 4,
         "allow_remote_mailbox": 4,
@@ -1004,7 +1002,6 @@ class AgentBlueprint:
             "ref_wav_path": _clean_text(self.ref_wav_path),
             "ollama_model": _clean_text(self.ollama_model),
             "browser_backend": _clean_text(self.browser_backend).lower(),
-            "discord_proxy_enabled": bool(self.discord_proxy_enabled),
             "concise_mode": bool(self.concise_mode),
             "pilot_enabled": bool(self.pilot_enabled),
             "allow_remote_mailbox": bool(self.allow_remote_mailbox),
@@ -1046,7 +1043,6 @@ class AgentBlueprint:
             "browser_backend",
         )
         bool_fields = (
-            "discord_proxy_enabled",
             "concise_mode",
             "pilot_enabled",
             "allow_remote_mailbox",
@@ -1180,7 +1176,6 @@ class AgentBlueprint:
             out.append(("browser_backend", "브라우저 백엔드는 auto / obscura / playwright / stdlib 중 하나여야 합니다."))
 
         for field_name, label in (
-            ("discord_proxy_enabled", "디코 대리 모드"),
             ("concise_mode", "간결 답변 모드"),
             ("pilot_enabled", "파일럿"),
             ("allow_remote_mailbox", "원격 우체통 허용"),
@@ -1364,14 +1359,6 @@ def render_agent_config(bp: AgentBlueprint, slug: str, template: dict[str, Any] 
     if isinstance(pilot, dict):
         pilot["enabled"] = bool(bp.pilot_enabled)
 
-    dp = cfg.setdefault("discord_proxy", {})
-    if isinstance(dp, dict):
-        dp["enabled"] = bool(bp.discord_proxy_enabled)
-        dp["wake_word"] = wake[:40]
-        dp["llm_model"] = model[:120]
-        if not str(dp.get("tts_profile") or "").strip():
-            dp["tts_profile"] = "v3"
-
     rj = cfg.setdefault("remote_jobs", {})
     if isinstance(rj, dict):
         rj["enabled"] = bool(bp.allow_remote_mailbox)
@@ -1395,7 +1382,6 @@ def render_agent_config(bp: AgentBlueprint, slug: str, template: dict[str, Any] 
         "tts_mode": tts,
         "ollama_model": model,
         "browser_backend": backend,
-        "discord_proxy_enabled": bool(bp.discord_proxy_enabled),
         "concise_mode": bool(bp.concise_mode),
         "pilot_enabled": bool(bp.pilot_enabled),
         "allow_remote_mailbox": bool(bp.allow_remote_mailbox),
@@ -1415,7 +1401,6 @@ def _render_readme_start(bp: AgentBlueprint, slug: str) -> str:
         )
     else:
         voice_line = "목소리: 기본 TTS(edge-tts) — 추가 가중치·GPU 없이 바로 말해요."
-    discord_line = "디코 대리 모드는 켜져 있어요(VB-Cable 가상 마이크 필요)." if bp.discord_proxy_enabled else "디코 대리 모드는 꺼져 있어요(기본 OFF)."
     theme_label = HUD_THEMES.get(_clean_text(bp.hud_theme).lower(), HUD_THEMES["najeon_dark"])["label_ko"]
     anchor_label = WIDGET_ANCHOR_LABELS_KO.get(_clean_text(bp.widget_anchor).lower(), WIDGET_ANCHOR_LABELS_KO["top_center"])
     return (
@@ -1439,8 +1424,6 @@ def _render_readme_start(bp: AgentBlueprint, slug: str) -> str:
         f"\n"
         f"## 목소리 · 선택 부품 안내\n"
         f"- {voice_line}\n"
-        f"- {discord_line}\n"
-        f"- **VB-Cable**(선택): 디코 대리 모드로 디스코드에 말을 보내려면 VB-Audio Virtual Cable을 설치하세요.\n"
         f"- **Obscura**(선택): 초경량 브라우저 백엔드. 73MB 바이너리는 aki-agent zip에 들어 있지 않아요. "
         f"필요하면 aki-agent 폴더에서 `aki-agent install-obscura`로 직접(수동) 설치하세요.\n"
         f"\n"
@@ -1818,7 +1801,6 @@ def blueprint_summary_rows(bp: AgentBlueprint) -> list[tuple[str, str]]:
         tts_label = "기본 TTS (edge-tts · 무료, 바로 사용)"
     model = _clean_text(bp.ollama_model) or "—"
     backend = _clean_text(bp.browser_backend).lower() or "auto"
-    discord = "ON (VB-Cable 필요)" if bp.discord_proxy_enabled else "OFF (안전 기본값)"
     concise = "ON" if bp.concise_mode else "OFF"
     pilot = "ON" if bp.pilot_enabled else "OFF"
     slug = safe_slug(name) if name != "—" else "—"
@@ -1833,7 +1815,6 @@ def blueprint_summary_rows(bp: AgentBlueprint) -> list[tuple[str, str]]:
         ("목소리", tts_label),
         ("Ollama 모델", model),
         ("브라우저", backend),
-        ("디코 대리 모드", discord),
         ("간결 답변 모드", concise),
         ("파일럿", pilot),
         ("원격 우체통", "허용" if bp.allow_remote_mailbox else "허용 안 함"),

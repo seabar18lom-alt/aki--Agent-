@@ -1,4 +1,4 @@
-"""aki-agent v1.21.0 테스트 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
+"""aki-agent v1.22.0 테스트 — 폰 아키 나전칠기 리모컨(Tailscale + PWA 홈화면 설치).
 
 검증 범위:
 1. 정적 PWA 자산(`/`, `/manifest.json`, `/manifest.webmanifest`, `/sw.js`, `/aki-avatar.png`, `/styles.css`, `/app.js`)
@@ -7,11 +7,10 @@
    악성 `Host` 헤더 403 차단, 교차 출처 `Origin`/`Sec-Fetch-Site` CSRF 403 차단,
    페어링 PIN 교환 및 실패 횟수 제한(429)
 3. 인증 후 모든 모바일 제어 엔드포인트 종단 검증:
-   - `GET /api/status` (아키 상태 `대기/작업/대화`, CPU·RAM·VRAM·GPU 게이지, 모델, 디코 대리, 승인 건수)
+   - `GET /api/status` (아키 상태 `대기/작업/대화`, CPU·RAM·VRAM·GPU 게이지, 모델, 승인 건수)
    - `GET /api/approvals` & `POST /api/approvals/decide` (실제 `ApprovalQueue` + `ApprovalRunner` 연동:
      정상 승인·거부 + 재앙급 명령 `format C:` 3중 차단 403)
    - `POST /api/model/switch` (`7b ↔ 14b` 스위치)
-   - `POST /api/discord/toggle` (디코 대리 모드 ON/OFF)
    - `POST /api/emergency-stop` (긴급 정지)
    - `POST /api/capture` + `GET /api/screenshot/latest` (화면 캡처 + 인증 이미지 스트리밍 + 경로 탈출 차단)
    - `POST /api/chat` (피클 미경유 아키 직결 명령 + 음성 응답)
@@ -116,7 +115,6 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
         queue = ApprovalQueue(root / "pending_actions.json")
         state_box: dict[str, Any] = {
             "model": MODEL_PRESET_7B,
-            "discord_enabled": False,
             "pilot_running": True,
             "stopped_reasons": [],
             "executed_safe": [],
@@ -175,19 +173,6 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
         def model_switcher(model_name: str) -> dict[str, Any]:
             state_box["model"] = model_name
             return {"ok": True, "model": model_name, "message": f"{model_name} 전환 완료"}
-
-        def discord_status() -> dict[str, Any]:
-            on = bool(state_box["discord_enabled"])
-            return {
-                "enabled": on,
-                "state": "listening" if on else "off",
-                "state_label": "흘려듣기" if on else "꺼짐",
-                "hint": "아키야 호출어 대기 중" if on else "디코 대리 모드가 꺼져 있어요.",
-            }
-
-        def discord_toggler(enabled: bool) -> dict[str, Any]:
-            state_box["discord_enabled"] = bool(enabled)
-            return discord_status()
 
         def emergency_stop(reason: str) -> dict[str, Any]:
             state_box["pilot_running"] = False
@@ -258,8 +243,6 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
             approval_decider=decide_approval,
             model_provider=lambda: state_box["model"],
             model_switcher=model_switcher,
-            discord_status_provider=discord_status,
-            discord_toggler=discord_toggler,
             emergency_stop_handler=emergency_stop,
             capture_handler=capture_screen,
             token=TEST_TOKEN,
@@ -331,7 +314,6 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
                     ("GET", "/api/screenshot/latest"),
                     ("POST", "/api/approvals/decide"),
                     ("POST", "/api/model/switch"),
-                    ("POST", "/api/discord/toggle"),
                     ("POST", "/api/emergency-stop"),
                     ("POST", "/api/capture"),
                     ("POST", "/api/chat"),
@@ -351,24 +333,24 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
 
                 # 교차 출처 Origin & Sec-Fetch-Site CSRF 403 차단
                 r_csrf_orig = requests.post(
-                    f"{base}/api/discord/toggle",
+                    f"{base}/api/model/switch",
                     headers={
                         "Authorization": f"Bearer {TEST_TOKEN}",
                         "Origin": "https://evil.example.com",
                     },
-                    json={"enabled": True},
+                    json={"target": "14b"},
                     timeout=5,
                 )
                 self.assertEqual(r_csrf_orig.status_code, 403)
                 self.assertEqual(r_csrf_orig.json()["error_code"], "csrf_origin_mismatch")
 
                 r_csrf_sfs = requests.post(
-                    f"{base}/api/discord/toggle",
+                    f"{base}/api/model/switch",
                     headers={
                         "Authorization": f"Bearer {TEST_TOKEN}",
                         "Sec-Fetch-Site": "cross-site",
                     },
-                    json={"enabled": True},
+                    json={"target": "14b"},
                     timeout=5,
                 )
                 self.assertEqual(r_csrf_sfs.status_code, 403)
@@ -405,7 +387,7 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
                 r_st = requests.get(f"{base}/api/status", headers=auth, timeout=5)
                 self.assertEqual(r_st.status_code, 200)
                 st = r_st.json()
-                self.assertEqual(st["version"], "1.21.0")
+                self.assertEqual(st["version"], "1.22.0")
                 self.assertEqual(st["aki_state"]["base"], "working")
                 self.assertEqual(st["aki_state"]["label"], "작업")
                 self.assertAlmostEqual(st["stats"]["cpu_percent"], 34.5)
@@ -451,7 +433,7 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
                 self.assertTrue(r_cat.json()["blocked"])
                 self.assertEqual(box["catastrophic_executed"], 0)
 
-                # 3) 카드 3: 7b ↔ 14b 모델 스위치 · 디코 대리 모드 ON/OFF · 긴급 정지
+                # 3) 카드 3: 7b ↔ 14b 모델 스위치 · 긴급 정지 (v1.22.0: 디코 대리 토글 제거)
                 r_m14 = requests.post(f"{base}/api/model/switch", headers=auth, json={"target": "14b"}, timeout=5)
                 self.assertEqual(r_m14.status_code, 200)
                 self.assertEqual(r_m14.json()["tier"], "14b")
@@ -462,13 +444,10 @@ class TestV1150MobilePwaAndEndpoints(unittest.TestCase):
                 self.assertEqual(r_m7.json()["tier"], "7b")
                 self.assertEqual(r_m7.json()["model"], MODEL_PRESET_7B)
 
-                r_dp_on = requests.post(f"{base}/api/discord/toggle", headers=auth, json={"enabled": True}, timeout=5)
-                self.assertEqual(r_dp_on.status_code, 200)
-                self.assertTrue(r_dp_on.json()["discord_proxy"]["enabled"])
-
-                r_dp_off = requests.post(f"{base}/api/discord/toggle", headers=auth, json={"enabled": False}, timeout=5)
-                self.assertEqual(r_dp_off.status_code, 200)
-                self.assertFalse(r_dp_off.json()["discord_proxy"]["enabled"])
+                # v1.22.0: 디코 대리 모드 제거 — 옛 토글 API·상태 필드는 더 이상 없다.
+                self.assertNotIn("discord_proxy", st)
+                r_dp = requests.post(f"{base}/api/discord/toggle", headers=auth, json={"enabled": True}, timeout=5)
+                self.assertEqual(r_dp.status_code, 404)
 
                 r_stop = requests.post(f"{base}/api/emergency-stop", headers=auth, json={}, timeout=5)
                 self.assertEqual(r_stop.status_code, 200)
@@ -545,15 +524,15 @@ class TestV1150TrayHudVoiceOnlyAndContract(unittest.TestCase):
         self.assertIn("TAILSCALE_GUIDE_KO", tray_src)
 
         # 버전 · 예시 설정 · README · CHANGELOG · 스펙 계약
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = json.loads((PKG_ROOT / "config" / "agent.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertEqual(example["remote_api"]["host"], "127.0.0.1")
         self.assertFalse(example["remote_api"]["allow_lan"])
         self.assertEqual(example["remote_api"]["pairing_pin_env"], "AKI_REMOTE_PIN")
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
         self.assertIn("나전칠기", readme)
         self.assertTrue((PKG_ROOT / "CHANGELOG_v1.15.0.md").is_file())
 

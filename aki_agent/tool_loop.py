@@ -1456,7 +1456,7 @@ def build_assistant_tool_registry(
     - 읽기 전용: `time.now`, `system.stats`, `ollama.list_models`, `list_directory`,
       `file.search`, `file.read`, `shell.read`, `memory.search`, `reminder.list`,
       `browser.open`, `browser.extract`, `browser.links`, `browser.screenshot`,
-      `screen.look`(v1.18.0 화면 보기 — 호출될 때만 캡처, 디코 대리 모드 하드 차단)
+      `screen.look`(v1.18.0 화면 보기 — 호출될 때만 캡처)
     - 로컬 쓰기: `ollama.switch_model`(주어졌을 때), `pilot.execute`(PilotEngine 연결 시),
       `memory.save`(기억 저장소 연결 시), `reminder.add`(리마인더 스케줄러 연결 시)
     - 승인 필요(high_risk): `memory.forget`, `reminder.cancel`, `shell.exec`, `browser.click`,
@@ -1567,7 +1567,7 @@ def build_assistant_tool_registry(
             register_youtube_tools(registry)
         except Exception as exc:  # noqa: BLE001 - 유튜브 도구 등록 실패가 다른 도구를 막지 않는다
             logger.warning("[도구] 유튜브 도구 등록 실패: %s", exc)
-    # v1.20.0: 공개 읽기 전용 조회 도구(web.weather·web.fx·web.news·web.wiki) — 디코 대리 모드 허용 목록과 같은 이름
+    # v1.20.0: 공개 읽기 전용 조회 도구(web.weather·web.fx·web.news·web.wiki)
     if bool(tools_cfg.get("web_lookup_enabled", True)):
         try:
             from aki_agent.lookup_tools import DEFAULT_LOOKUP_PLACE, register_lookup_tools
@@ -1578,7 +1578,7 @@ def build_assistant_tool_registry(
             )
         except Exception as exc:  # noqa: BLE001 - 조회 도구 등록 실패가 다른 도구를 막지 않는다
             logger.warning("[도구] 웹 조회 도구 등록 실패: %s", exc)
-    # v1.18.0: 화면 보기(비전) 도구 screen.look — 호출할 때만 캡처(상시 캡처 없음), 읽기 전용, 디코 대리 모드 하드 차단
+    # v1.18.0: 화면 보기(비전) 도구 screen.look — 호출할 때만 캡처(상시 캡처 없음), 읽기 전용
     vision_cfg = raw.get("vision") if isinstance(raw.get("vision"), Mapping) else {}
     if bool(vision_cfg.get("enabled", True)):
         try:

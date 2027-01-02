@@ -1,4 +1,4 @@
-"""aki-agent v1.21.0 테스트 — 🎚️ 아키 목소리 음량 슬라이더 UI (PC HUD 설정 탭 + 폰 리모컨 ⚙️ 설정 탭).
+"""aki-agent v1.22.0 테스트 — 🎚️ 아키 목소리 음량 슬라이더 UI (PC HUD 설정 탭 + 폰 리모컨 ⚙️ 설정 탭).
 
 1. 버전/문서/체인지로그/README/PWA 계약(1.19.2)
 2. `coerce_output_volume` · `output_volume_percent` — 경계·클램프·잘못된 타입
@@ -86,9 +86,9 @@ class _WavAdapter(TTSAdapter):
 # ---------------------------------------------------------------------------
 class TestV1192Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertEqual(example["voice"]["output_volume"], 1.0)
         self.assertIn("v1.19.2", example["voice"]["output_volume_note"])
 
@@ -109,20 +109,20 @@ class TestV1192Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
-        self.assertIn("v1.21.0 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
+        self.assertIn("v1.22.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.19.2.md", readme)
         self.assertIn("set_output_volume", readme)
         self.assertIn("/api/voice/volume", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.21.0", index)
-        self.assertIn(">v1.21.0<", index)
+        self.assertIn("aki-agent v1.22.0", index)
+        self.assertIn(">v1.22.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.21.0", manifest["description"])
+            self.assertIn("v1.22.0", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1210", sw)
+        self.assertIn("pc-remote-v1220", sw)
         self.assertNotIn("pc-remote-v1192", sw)
 
     def test_remote_web_ui_voice_volume_slider_contract(self) -> None:
@@ -722,7 +722,7 @@ class TestHudVoiceSliderQt(unittest.TestCase):
     def _make(self, *, actions: dict | None = None, vol: float = 1.0):
         from aki_agent.hud_window import create_hud_window
 
-        data = {"version": "1.21.0", "voice_output_volume": vol}
+        data = {"version": "1.22.0", "voice_output_volume": vol}
         win = create_hud_window(lambda: data, refresh_ms=600000, base_dir=PKG_ROOT, actions=actions)
         win.apply_snapshot(data)
         win.show_tab("settings")

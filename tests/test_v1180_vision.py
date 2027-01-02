@@ -1,4 +1,4 @@
-"""aki-agent v1.21.0 테스트 — 👁 화면 보기(비전) 도구 `screen.look` + Gemini 기본 모델 `gemini-3.5-flash-lite` 전환.
+"""aki-agent v1.22.0 테스트 — 👁 화면 보기(비전) 도구 `screen.look` + Gemini 기본 모델 `gemini-3.5-flash-lite` 전환.
 
 1. 버전/문서/예시 설정/README/PWA 계약(1.19.0) + `gemini-2.5-flash` → `gemini-3.5-flash-lite` 교체
 2. `vision` 설정 검증(타입·범위)과 `AgentConfig.vision`
@@ -9,7 +9,7 @@
 7. API 오류(404·연결 실패·빈 응답)·비한국어 응답 1회 재요청
 8. 이미지 축소(Pillow/Qt/원본 폴백)·max_image_bytes 추가 축소
 9. 캡처 폴백(Skydive 실패 → QScreen → ImageGrab)
-10. 디코 대리 모드 샌드박스 하드 차단 · 시스템 프롬프트 규칙 · tool-loop 종단
+10. 시스템 프롬프트 규칙 · tool-loop 종단 (v1.22.0: 디코 대리 샌드박스 테스트 삭제)
 """
 
 from __future__ import annotations
@@ -146,9 +146,9 @@ class TestV1180Contract(unittest.TestCase):
     def test_version_changelog_readme_web_and_example_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertEqual(example["brain"]["fallback_api"]["model"], NEW_MODEL)
         v = example["vision"]
         self.assertIs(v["enabled"], True)
@@ -167,37 +167,25 @@ class TestV1180Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
-        self.assertIn("v1.21.0 핵심 변경", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
+        self.assertIn("v1.22.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.18.0.md", readme)
         self.assertIn("screen.look", readme)
 
         index = (PKG_ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("aki-agent v1.21.0", index)
-        self.assertIn(">v1.21.0<", index)
+        self.assertIn("aki-agent v1.22.0", index)
+        self.assertIn(">v1.22.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads((PKG_ROOT / "web" / name).read_text(encoding="utf-8"))
-            self.assertIn("v1.21.0", manifest["description"])
+            self.assertIn("v1.22.0", manifest["description"])
         sw = (PKG_ROOT / "web" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("pc-remote-v1210", sw)
+        self.assertIn("pc-remote-v1220", sw)
 
     def test_gemini_default_model_replaced_everywhere(self) -> None:
         for rel in ("aki_agent/tray_app.py", "aki_agent/env_check.py"):
             src = (PKG_ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn(OLD_MODEL, src, rel)
             self.assertIn(NEW_MODEL, src, rel)
-
-    def test_discord_sandbox_blocks_screen_namespace(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        self.assertIn("screen.", dp.HARD_BLOCKED_TOOL_PREFIXES)
-        self.assertIn("screen.look", dp.HARD_BLOCKED_TOOL_NAMES)
-        self.assertNotIn("screen.look", dp.SANDBOX_SAFE_TOOLS)
-        self.assertTrue(dp.is_tool_blocked_in_discord_proxy("screen.look"))
-        self.assertTrue(dp.is_tool_blocked_in_discord_proxy(" Screen.Look "))
-        self.assertFalse(dp.is_tool_allowed_in_discord_proxy("screen.look"))
-        reason = dp.discord_proxy_block_reason("screen.look")
-        self.assertIn("하드 차단", reason)
 
 
 # ---------------------------------------------------------------------------
@@ -329,7 +317,7 @@ class TestVisionModelMigration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             user = _example()
-            user["version"] = "1.21.0"
+            user["version"] = "1.22.0"
             user["brain"]["fallback_api"]["model"] = OLD_MODEL
             _write_config(root, user)
             cfg = load_config(base_dir=root)
@@ -346,7 +334,7 @@ class TestVisionModelMigration(unittest.TestCase):
             _write_config(root, user)
             update_remote_jobs_config(base_dir=root, enabled=False)
             saved = json.loads((root / "config" / "agent.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["version"], "1.21.0")
+            self.assertEqual(saved["version"], "1.22.0")
             self.assertEqual(saved["brain"]["fallback_api"]["model"], NEW_MODEL)
 
 
@@ -406,24 +394,6 @@ class TestVisionToolRegistration(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertEqual(res.output["description"], "메모장 창이 보여요.")
         self.assertEqual(fake.calls, [{"question": "뭐가 보여?", "monitor": 2}])
-
-    def test_sandboxed_registry_hides_and_blocks_screen_look(self) -> None:
-        from aki_agent.discord_proxy import SandboxedToolRegistry
-        from aki_agent.tool_registry import ToolRegistry
-
-        called: list[str] = []
-        reg = ToolRegistry()
-        reg.register(name="time.now", handler=lambda: {"now": "12:00"}, description="현재 시각")
-        reg.register(name="screen.look", handler=lambda **_: called.append("screen.look") or {"ok": True}, description="화면 보기")
-        blocked: list[str] = []
-        sandbox = SandboxedToolRegistry(reg, on_block=lambda name, _reason: blocked.append(name))
-        self.assertEqual(sandbox.names(include_disabled=False), ["time.now"])
-        self.assertEqual([s["function"]["name"] for s in sandbox.tool_schemas()], ["time.now"])
-        res = sandbox.invoke("screen.look", {"question": "뭐 보여?"})
-        self.assertFalse(res.ok)
-        self.assertEqual(res.status, "blocked")
-        self.assertEqual(called, [])
-        self.assertEqual(blocked, ["screen.look"])
 
     def test_guidance_contains_screen_rule(self) -> None:
         from aki_agent.tool_loop import build_tool_loop_guidance_ko

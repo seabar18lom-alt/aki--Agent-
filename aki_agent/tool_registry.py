@@ -203,7 +203,7 @@ def _elapsed_ms(started: float) -> float:
 
 # v1.16.0: 승인 대기 항목 payload에 기록하는 요청 출처(origin) — 민감 값 마스킹·길이 제한.
 ORIGIN_USER_TEXT_MAX_CHARS = 200
-VALID_ORIGIN_CHANNELS = frozenset({"remote_chat", "pc_chat", "wake_chat", "tray", "hud", "remote_api", "discord"})
+VALID_ORIGIN_CHANNELS = frozenset({"remote_chat", "pc_chat", "wake_chat", "tray", "hud", "remote_api"})
 
 
 def sanitize_origin(origin: Mapping[str, Any] | None) -> dict[str, Any]:

@@ -1,7 +1,7 @@
 {
   "name": "PC 리모컨",
   "short_name": "PC 리모컨",
-  "description": "aki-agent v1.21.0 PC 리모컨 — PC 데크·에이전트·승인·설정 4탭 (Tailscale / 로컬 전용 PWA)",
+  "description": "aki-agent v1.22.0 PC 리모컨 — PC 데크·에이전트·승인·설정 4탭 (Tailscale / 로컬 전용 PWA)",
   "id": "/",
   "start_url": "/",
   "scope": "/",

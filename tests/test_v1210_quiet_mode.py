@@ -1,6 +1,6 @@
-"""aki-agent v1.21.0 테스트 — 🌙 밤 조용 모드(모니터 끄기/켜기 + 시스템 음소거).
+"""aki-agent v1.22.0 테스트 — 🌙 밤 조용 모드(모니터 끄기/켜기 + 시스템 음소거).
 
-1. 버전/문서/체인지로그/README/PWA 계약(1.21.0)
+1. 버전/문서/체인지로그/README/PWA 계약(1.22.0)
 2. 값 검증 — monitor(off/on/keep) · mute(true/false/keep) · volume(0~1) · 모르는 키 거부
 3. monitor_power — 주입 sender로 성공/4초 제한/예외/비-Windows
 4. apply_audio — 읽기→설정→재읽기 검증 · 폴백 · 실패 시 토글 금지(코드 검사)
@@ -24,7 +24,7 @@ from aki_agent import quiet_mode as qm
 from aki_agent.quiet_mode import QuietActionError, QuietController, QuietValueError, apply_audio, monitor_power
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
-TEST_TOKEN = "v1210-secret-token-0123456789abcdef"
+TEST_TOKEN = "v1220-secret-token-0123456789abcdef"
 TEST_PIN = "593817"
 
 
@@ -58,15 +58,15 @@ def _quiet_code_only() -> str:
 # ---------------------------------------------------------------------------
 class TestV1210Contract(unittest.TestCase):
     def test_version_and_example_keys(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertTrue(example["remote_api"]["deck_allow_quiet"])
         self.assertIn("quiet", example["remote_api"]["note"])
         self.assertIn("deck_allow_quiet", example["remote_api"]["note"])
 
     def test_changelog_and_readme_and_pwa(self) -> None:
-        changelog = PKG_ROOT / "CHANGELOG_v1.21.0.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.22.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -80,19 +80,19 @@ class TestV1210Contract(unittest.TestCase):
             "verified",
             "VK_VOLUME_MUTE",
             "deck_allow_quiet",
-            "pc-remote-v1210",
+            "pc-remote-v1220",
             "한계",
         ):
             self.assertIn(token, text, token)
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.21.0", readme)
+        self.assertIn("v1.22.0", readme)
         self.assertIn("quiet.status", readme)
         self.assertIn("/api/quiet", readme)
-        self.assertIn("CHANGELOG_v1.21.0.md", readme)
-        self.assertIn("1.21.0", _web("index.html"))
-        self.assertIn("1.21.0", _web("manifest.json"))
-        self.assertIn("1.21.0", _web("manifest.webmanifest"))
-        self.assertIn("pc-remote-v1210", _web("sw.js"))
+        self.assertIn("CHANGELOG_v1.22.0.md", readme)
+        self.assertIn("1.22.0", _web("index.html"))
+        self.assertIn("1.22.0", _web("manifest.json"))
+        self.assertIn("1.22.0", _web("manifest.webmanifest"))
+        self.assertIn("pc-remote-v1220", _web("sw.js"))
         self.assertNotIn("pc-remote-v1200", _web("sw.js"))
 
 
@@ -819,7 +819,7 @@ class TestPhoneRemoteQuietUi(unittest.TestCase):
             self.assertIn(token, css, token)
 
     def test_service_worker_cache(self) -> None:
-        self.assertIn("pc-remote-v1210", _web("sw.js"))
+        self.assertIn("pc-remote-v1220", _web("sw.js"))
 
 
 if __name__ == "__main__":

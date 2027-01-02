@@ -137,12 +137,6 @@ class AgentConfig:
         return val if isinstance(val, dict) else {}
 
     @property
-    def discord_proxy(self) -> dict[str, Any]:
-        """v1.13.0: 디코 대리 모드 설정(오디오 입출력만·기본 OFF). 없으면 빈 dict."""
-        val = self.raw.get("discord_proxy", {})
-        return val if isinstance(val, dict) else {}
-
-    @property
     def vision(self) -> dict[str, Any]:
         """v1.18.0: 화면 보기(비전) 도구 `screen.look` 설정. 없으면 빈 dict(기본 켜짐)."""
         val = self.raw.get("vision", {})
@@ -409,42 +403,11 @@ def validate_config(cfg: AgentConfig) -> list[str]:
             ):
                 errors.append("hud.theme는 najeon_dark/midnight_cyan/warm_hanji 중 하나여야 합니다.")
 
-    # v1.13.0: 대화 분위기 프리셋(persona_tone) + 디코 대리 모드(discord_proxy.*) 설정 검증
+    # v1.13.0: 대화 분위기 프리셋(persona_tone) 설정 검증
     if "persona_tone" in cfg.raw:
         raw_tone = cfg.raw.get("persona_tone")
         if not isinstance(raw_tone, str) or raw_tone.strip().lower() not in ("default", "friendly", "night"):
             errors.append("persona_tone은 default/friendly/night 중 하나여야 합니다.")
-    dp_cfg = cfg.raw.get("discord_proxy")
-    if isinstance(dp_cfg, dict) and dp_cfg:
-        if "enabled" in dp_cfg and not isinstance(dp_cfg.get("enabled"), bool):
-            errors.append("discord_proxy.enabled는 true/false여야 합니다.")
-        for key, max_chars in (("wake_word", 40), ("llm_model", 120), ("tts_profile", 40)):
-            if key in dp_cfg:
-                val = dp_cfg.get(key)
-                if not isinstance(val, str) or not val.strip():
-                    errors.append(f"discord_proxy.{key}는 비어 있지 않은 문자열이어야 합니다.")
-                elif len(val) > max_chars:
-                    errors.append(f"discord_proxy.{key}는 {max_chars}자 이하여야 합니다.")
-        if "stt_backend" in dp_cfg:
-            raw_sb = dp_cfg.get("stt_backend")
-            if not isinstance(raw_sb, str) or raw_sb.strip().lower().replace("-", "_") not in (
-                "auto",
-                "speech_recognition",
-                "faster_whisper",
-            ):
-                errors.append("discord_proxy.stt_backend는 auto/speech_recognition/faster_whisper 중 하나여야 합니다.")
-        for key in ("listen_device", "speak_device"):
-            if key in dp_cfg and not isinstance(dp_cfg.get(key), str):
-                errors.append(f"discord_proxy.{key}는 문자열이어야 합니다.")
-        if "sample_rate" in dp_cfg:
-            raw_sr = dp_cfg.get("sample_rate")
-            try:
-                if isinstance(raw_sr, bool) or not isinstance(raw_sr, int):
-                    raise ValueError
-                if not (8000 <= int(raw_sr) <= 48000):
-                    errors.append("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
-            except (TypeError, ValueError):
-                errors.append("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
 
     # v1.18.0: 화면 보기(비전) 도구(screen.look) 설정 검증
     vision_cfg = cfg.raw.get("vision")
@@ -1148,147 +1111,6 @@ def update_persona_tone(
         data["version"] = new_version
     _write_json_atomic(target, data)
     return clean
-
-
-def update_discord_proxy_config(
-    base_dir: str | Path | None = None,
-    *,
-    config_path: str | Path | None = None,
-    enabled: bool | None = None,
-    wake_word: str | None = None,
-    wake_phrases: list[str] | tuple[str, ...] | str | None = None,
-    llm_model: str | None = None,
-    stt_backend: str | None = None,
-    listen_device: str | None = None,
-    speak_device: str | None = None,
-    sample_rate: int | None = None,
-    owner_wake_enabled: bool | None = None,
-    owner_nicknames: list[str] | tuple[str, ...] | str | None = None,
-    owner_display_name: str | None = None,
-    away_mode: bool | None = None,
-    away_reply: str | None = None,
-    away_cooldown_sec: int | None = None,
-    follow_up_sec: int | None = None,
-    follow_up_max: int | None = None,
-    max_reply_chars: int | None = None,
-) -> dict[str, Any]:
-    """v1.13.0: `config/agent.json`의 `discord_proxy` 섹션만 안전하게 바꿔 저장한다(다른 키 보존)."""
-    target, data, example_data = _edit_json_target(base_dir, config_path)
-    dp = data.get("discord_proxy")
-    if not isinstance(dp, dict):
-        dp = {}
-        data["discord_proxy"] = dp
-    changes: dict[str, Any] = {}
-    if enabled is not None:
-        dp["enabled"] = bool(enabled)
-        changes["enabled"] = bool(enabled)
-    if wake_word is not None:
-        val = str(wake_word).strip()[:40]
-        if not val:
-            raise ConfigError("discord_proxy.wake_word는 비어 있을 수 없습니다.")
-        dp["wake_word"] = val
-        changes["wake_word"] = val
-    if wake_phrases is not None:
-        # v1.19.3: 선택적 호출어 변형 목록. 빈 목록이면 기본값(기본 호출어일 때만 변형 6개)으로 되돌린다.
-        if isinstance(wake_phrases, str):
-            raw_items: list[Any] = wake_phrases.replace("\n", ",").split(",")
-        elif isinstance(wake_phrases, (list, tuple)):
-            raw_items = list(wake_phrases)
-        else:
-            raise ConfigError("discord_proxy.wake_phrases는 문자열 목록이어야 합니다.")
-        cleaned: list[str] = []
-        seen: set[str] = set()
-        for item in raw_items:
-            if isinstance(item, str):
-                text = item.strip()[:40]
-                key = "".join(text.split()).lower()
-                if text and key not in seen:
-                    seen.add(key)
-                    cleaned.append(text)
-        dp["wake_phrases"] = cleaned[:24]
-        changes["wake_phrases"] = list(dp["wake_phrases"])
-    if llm_model is not None:
-        val = str(llm_model).strip()[:120] or "qwen2.5:7b"
-        dp["llm_model"] = val
-        changes["llm_model"] = val
-    if stt_backend is not None:
-        sb = str(stt_backend).strip().lower().replace("-", "_")
-        if sb not in ("auto", "speech_recognition", "faster_whisper"):
-            raise ConfigError("discord_proxy.stt_backend는 auto/speech_recognition/faster_whisper 중 하나여야 합니다.")
-        dp["stt_backend"] = sb
-        changes["stt_backend"] = sb
-    if listen_device is not None:
-        val = str(listen_device).strip()[:200]
-        dp["listen_device"] = val
-        changes["listen_device"] = val
-    if speak_device is not None:
-        val = str(speak_device).strip()[:200]
-        dp["speak_device"] = val
-        changes["speak_device"] = val
-    if sample_rate is not None:
-        try:
-            sr = int(sample_rate)
-        except (TypeError, ValueError) as exc:
-            raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.") from exc
-        if not (8000 <= sr <= 48000):
-            raise ConfigError("discord_proxy.sample_rate는 8000~48000 사이 정수여야 합니다.")
-        dp["sample_rate"] = sr
-        changes["sample_rate"] = sr
-    # v1.20.0: 슈퍼 대리 모드 — 이름 호출어(닉네임)·자리비움 안내·연속 대화
-    if owner_wake_enabled is not None:
-        dp["owner_wake_enabled"] = bool(owner_wake_enabled)
-        changes["owner_wake_enabled"] = bool(owner_wake_enabled)
-    if owner_nicknames is not None:
-        from aki_agent.discord_proxy import normalize_nicknames
-
-        cleaned = normalize_nicknames(owner_nicknames)
-        dp["owner_nicknames"] = cleaned
-        changes["owner_nicknames"] = list(cleaned)
-    if owner_display_name is not None:
-        val = str(owner_display_name).strip()[:16]
-        if not val:
-            raise ConfigError("discord_proxy.owner_display_name은 비어 있을 수 없습니다.")
-        dp["owner_display_name"] = val
-        changes["owner_display_name"] = val
-    if away_mode is not None:
-        dp["away_mode"] = bool(away_mode)
-        changes["away_mode"] = bool(away_mode)
-    if away_reply is not None:
-        val = str(away_reply).strip()[:200]
-        if not val:
-            raise ConfigError("discord_proxy.away_reply는 비어 있을 수 없습니다.")
-        dp["away_reply"] = val
-        changes["away_reply"] = val
-    for key, lo, hi in (
-        ("away_cooldown_sec", 0, 600),
-        ("follow_up_sec", 0, 120),
-        ("follow_up_max", 0, 10),
-        ("max_reply_chars", 60, 600),
-    ):
-        raw_val = {
-            "away_cooldown_sec": away_cooldown_sec,
-            "follow_up_sec": follow_up_sec,
-            "follow_up_max": follow_up_max,
-            "max_reply_chars": max_reply_chars,
-        }[key]
-        if raw_val is None:
-            continue
-        try:
-            num = int(raw_val)
-        except (TypeError, ValueError) as exc:
-            raise ConfigError(f"discord_proxy.{key}는 {lo}~{hi} 사이 정수여야 합니다.") from exc
-        if not (lo <= num <= hi):
-            raise ConfigError(f"discord_proxy.{key}는 {lo}~{hi} 사이 정수여야 합니다.")
-        dp[key] = num
-        changes[key] = num
-    _migrate_v1154_rounds_on_save(data, example_data)
-    _migrate_v1160_roots_on_save(data)
-    _migrate_v1180_models_on_save(data, example_data)
-    new_version = str(example_data.get("version") or "").strip()
-    if new_version:
-        data["version"] = new_version
-    _write_json_atomic(target, data)
-    return changes
 
 
 def update_agent_preferences(

@@ -118,9 +118,9 @@ def _wake_cfg(**overrides) -> WakeWordConfig:
 
 class TestV071VersionAndConfig(unittest.TestCase):
     def test_version_example_input_device_and_changelog(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         cfg = load_config(base_dir=PKG_ROOT, config_path=PKG_ROOT / "config" / "agent.example.json")
-        self.assertEqual(cfg.version, "1.21.0")
+        self.assertEqual(cfg.version, "1.22.0")
         wake = cfg.raw["wake_word"]
         self.assertIn("input_device", wake)
         self.assertEqual(wake["input_device"], "")

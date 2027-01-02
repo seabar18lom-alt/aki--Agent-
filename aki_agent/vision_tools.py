@@ -14,7 +14,6 @@
   결과가 `vision.max_image_bytes`를 넘으면 더 줄입니다. 둘 다 없으면 원본 그대로 보냅니다.
 - `brain.fallback_api`가 꺼져 있거나 API 키 환경 변수(기본 `GEMINI_API_KEY`)가 없으면 크래시 없이
   "비전 모델을 쓸 수 없어요"라는 한국어 안내를 돌려줍니다.
-- 디코 대리 모드 샌드박스에서는 `screen.` 접두사 하드 차단(대화 전용) — `discord_proxy.py` 참고.
 - 읽기 전용(`risk_level=read_only`)이라 승인 게이트 없이 기존 RiskPolicy 규칙을 따릅니다.
 """
 

@@ -1,12 +1,10 @@
-"""aki-agent v1.13.0 테스트 — 나전칠기(자개) 홀로그램 통합 HUD · 전신 로비 모드 · 디코 대리 모드.
+"""aki-agent v1.13.0 테스트 — 나전칠기(자개) 홀로그램 통합 HUD · 전신 로비 모드.
 
-1. 버전/문서/예시 설정/스펙 계약(1.13.0) + v1.2.0 보이스 전용 회귀 없음
-2. `persona_tone` · `discord_proxy.*` 설정 검증과 저장 헬퍼 라운드트립
-3. 순수 함수: 나전 팔레트·게이지·상태 칩·디코 뷰·로비 히트존·분위기 프리셋 대사·모델 선택
-4. `aki_agent/discord_proxy.py`: 상태 머신 · 호출어 게이트(비포함 문장 LLM 0회·저장 0건) ·
-   대화 전용 샌드박스(모든 고위험/파일/셸/파일럿/승인/업데이트/브라우저 도구 하드 차단) · 장치 탐지
-5. PySide6 오프스크린: 5개 탭 전환 · 보이스 전용(텍스트 입력 위젯 0개) · 로비 진입/복귀(Esc·↩ 복귀 버튼) ·
-   건전한 4개 히트존 & 3개 분위기 프리셋 반응 · 설정/업데이트/로그·승인/음성 탭 액션 · 디코 토글 ·
+1. 버전/문서/예시 설정/스펙 계약 + v1.2.0 보이스 전용 회귀 없음
+2. `persona_tone` 설정 검증과 저장 헬퍼 라운드트립 (v1.22.0: 옛 `discord_proxy` 키는 무시)
+3. 순수 함수: 나전 팔레트·게이지·상태 칩·로비 히트존·분위기 프리셋 대사·모델 선택
+4. PySide6 오프스크린: 5개 탭 전환 · 보이스 전용(텍스트 입력 위젯 0개) · 로비 진입/복귀(Esc·↩ 복귀 버튼) ·
+   건전한 4개 히트존 & 3개 분위기 프리셋 반응 · 설정/업데이트/로그·승인/음성 탭 액션 ·
    나전칠기·전통 문양 페인팅 무오류 렌더링(`QWidget.grab().save(...)`)
 """
 
@@ -50,16 +48,11 @@ class TestV1130Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.21.0")
+        self.assertEqual(aki_agent.__version__, "1.22.0")
         example = _example()
-        self.assertEqual(example["version"], "1.21.0")
+        self.assertEqual(example["version"], "1.22.0")
         self.assertEqual(example["persona_tone"], "default")
-        dp = example["discord_proxy"]
-        self.assertIs(dp["enabled"], False)
-        self.assertEqual(dp["wake_word"], "아키야")
-        self.assertEqual(dp["llm_model"], "qwen2.5:7b")
-        self.assertEqual(dp["tts_profile"], "v3")
-        self.assertIn("note", dp)
+        self.assertNotIn("discord_proxy", example)
         self.assertIn("나전칠기", example["hud"]["note"])
 
         changelog = PKG_ROOT / "CHANGELOG_v1.13.0.md"
@@ -91,7 +84,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("# aki-agent v1.22.0", readme)
         self.assertIn("v1.13.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다(기존 계약 테스트).
@@ -101,7 +94,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, readme, token)
 
         spec_text = (PKG_ROOT / "AkiAgent.spec").read_text(encoding="utf-8")
-        self.assertIn("aki_agent.discord_proxy", spec_text)
+        self.assertNotIn("aki_agent.discord_proxy", spec_text)
         self.assertIn("aki_agent.hud_window", spec_text)
 
     def test_voice_only_regression_guard(self) -> None:
@@ -120,13 +113,10 @@ class TestV1130Contract(unittest.TestCase):
             self.assertNotIn(banned, tray_src, banned)
         for token in (
             "_hud_actions",
-            "discord_toggle",
-            "_start_discord_proxy_runtime",
-            "_proxy_chat",
-            "_proxy_speak",
             "_open_voice_enroll_dialog",
-            "set_discord_proxy_enabled",
-            "SandboxedToolRegistry",
+            "set_persona_tone",
+            "set_concise_mode",
+            "set_voice_output_volume",
         ):
             self.assertIn(token, tray_src, token)
 
@@ -155,51 +145,25 @@ class TestConfigV1130(unittest.TestCase):
                 load_config(base_dir=root)
             self.assertIn("persona_tone", str(ctx.exception))
 
-    def test_discord_proxy_validation(self) -> None:
-        from aki_agent.config import ConfigError, load_config
+    def test_legacy_discord_proxy_config_is_ignored(self) -> None:
+        """v1.22.0: 예전 config/agent.json에 남은 discord_proxy 키(어떤 값이든)는 무시되고 정상 로드된다."""
+        from aki_agent.config import load_config, validate_config
 
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            _copy_config_tree(
-                root,
-                agent_json={
-                    "version": "1.12.1",
-                    "discord_proxy": {
-                        "enabled": True,
-                        "wake_word": "아키야",
-                        "llm_model": "qwen2.5:7b",
-                        "stt_backend": "auto",
-                        "listen_device": "스테레오 믹스 (Realtek)",
-                        "speak_device": "CABLE Input (VB-Audio Virtual Cable)",
-                        "sample_rate": 16000,
-                    },
-                },
-            )
-            cfg = load_config(base_dir=root)
-            self.assertTrue(cfg.discord_proxy["enabled"])
-            self.assertEqual(cfg.discord_proxy["sample_rate"], 16000)
-
-        bad_cases = (
-            {"enabled": "yes"},
-            {"wake_word": ""},
-            {"llm_model": 123},
-            {"stt_backend": "whisper_magic"},
-            {"listen_device": 5},
-            {"sample_rate": 100},
-            {"sample_rate": True},
-        )
-        for bad in bad_cases:
+        for legacy in (
+            {"enabled": True, "wake_word": "아키야", "sample_rate": 16000},
+            {"enabled": "yes", "sample_rate": 100, "stt_backend": "whisper_magic"},
+        ):
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                _copy_config_tree(root, agent_json={"version": "1.12.1", "discord_proxy": bad})
-                with self.assertRaises(ConfigError, msg=str(bad)):
-                    load_config(base_dir=root)
+                _copy_config_tree(root, agent_json={"version": "1.12.1", "discord_proxy": legacy})
+                cfg = load_config(base_dir=root)
+                self.assertFalse(hasattr(cfg, "discord_proxy"))
+                self.assertNotIn("discord_proxy", validate_config(cfg))
 
     def test_update_helpers_roundtrip_preserve_other_keys(self) -> None:
         from aki_agent.config import (
             load_config,
             update_agent_preferences,
-            update_discord_proxy_config,
             update_persona_tone,
         )
 
@@ -207,35 +171,25 @@ class TestConfigV1130(unittest.TestCase):
             root = Path(td)
             _copy_config_tree(root, agent_json={"version": "1.12.1", "user_custom": "keep-me"})
             self.assertEqual(update_persona_tone(root, tone="night"), "night")
-            changes = update_discord_proxy_config(
-                root,
-                enabled=True,
-                speak_device="CABLE Input (VB-Audio Virtual Cable)",
-                listen_device="스테레오 믹스",
-                sample_rate=16000,
-            )
-            self.assertTrue(changes["enabled"])
             pref = update_agent_preferences(root, concise_mode=True, browser_backend="playwright")
             self.assertEqual(pref["browser_backend"], "playwright")
 
             data = json.loads((root / "config" / "agent.json").read_text(encoding="utf-8"))
             self.assertEqual(data["user_custom"], "keep-me")
             self.assertEqual(data["persona_tone"], "night")
-            self.assertEqual(data["discord_proxy"]["speak_device"], "CABLE Input (VB-Audio Virtual Cable)")
-            self.assertEqual(data["discord_proxy"]["listen_device"], "스테레오 믹스")
+            self.assertNotIn("discord_proxy", data)
             self.assertTrue(data["brain"]["concise_mode"])
             self.assertEqual(data["tools"]["browser_backend"], "playwright")
 
             cfg = load_config(base_dir=root)
             self.assertEqual(cfg.persona_tone, "night")
-            self.assertTrue(cfg.discord_proxy["enabled"])
 
             with self.assertRaises(Exception):
                 update_persona_tone(root, tone="weird")
             with self.assertRaises(Exception):
                 update_agent_preferences(root, browser_backend="explorer")
 
-    def test_controller_discord_proxy_and_preferences(self) -> None:
+    def test_controller_preferences(self) -> None:
         from aki_agent.config import load_config
         from aki_agent.tray_app import TrayController
 
@@ -245,19 +199,9 @@ class TestConfigV1130(unittest.TestCase):
             cfg = load_config(base_dir=root)
             controller = TrayController(base_dir=root, cfg=cfg)
             try:
-                # 기본 OFF
-                self.assertFalse(controller.discord_proxy_status()["enabled"])
-                self.assertEqual(controller.discord_proxy_status()["state"], "off")
-
-                controller.refresh_discord_devices()
-                # 이 환경에는 VB-Cable이 없다 → 켜도 '장치 미설치'로 안전하게 멈춘다
-                status = controller.set_discord_proxy_enabled(True)
-                self.assertTrue(status["enabled"])
-                self.assertIn(status["state"], ("device_missing", "listening"))
-                if status["state"] == "device_missing":
-                    self.assertIn("VB-Cable", status["hint"])
-                off = controller.set_discord_proxy_enabled(False)
-                self.assertEqual(off["state"], "off")
+                # v1.22.0: 디코 대리 모드 제거 — 컨트롤러에 관련 메서드·상태가 없다.
+                self.assertFalse(hasattr(controller, "discord_proxy_status"))
+                self.assertFalse(hasattr(controller, "set_discord_proxy_enabled"))
 
                 tone = controller.set_persona_tone("friendly")
                 self.assertEqual(tone["tone"], "friendly")
@@ -284,8 +228,6 @@ class TestConfigV1130(unittest.TestCase):
                     "pilot",
                     "browser",
                     "browser_backend",
-                    "discord_proxy",
-                    "discord_devices",
                     "persona_tone",
                     "concise_mode",
                     "approvals",
@@ -293,8 +235,10 @@ class TestConfigV1130(unittest.TestCase):
                     "version",
                 ):
                     self.assertIn(key, snap, key)
+                self.assertNotIn("discord_proxy", snap)
+                self.assertNotIn("discord_devices", snap)
                 self.assertEqual(snap["persona_tone"], "friendly")
-                self.assertEqual(snap["version"], "1.21.0")
+                self.assertEqual(snap["version"], "1.22.0")
                 self.assertIn("is_virtual_mic", snap["wake"])
                 self.assertIn("mic_warning", snap["wake"])
             finally:
@@ -338,7 +282,6 @@ class TestHudPureV1130(unittest.TestCase):
             "voice_id": {"enabled": True, "profile_registered": True, "threshold": 0.7},
             "pilot": {"state": "idle"},
             "browser": {"ok": True, "configured_backend": "auto", "active_backend": "playwright"},
-            "discord_proxy": {"enabled": True, "state": "listening", "state_label": "흘려듣기"},
         }
 
     def test_najeon_palette_and_halo_colors(self) -> None:
@@ -391,24 +334,6 @@ class TestHudPureV1130(unittest.TestCase):
         # 브라우저 스냅샷이 없으면 root browser_backend로 폴백
         chips2 = dict((k, v) for k, _, v in hw.build_status_chips({"browser_backend": "obscura"}))
         self.assertEqual(chips2["browser"], "obscura")
-
-    def test_discord_proxy_view(self) -> None:
-        from aki_agent import hud_window as hw
-
-        view = hw.build_discord_proxy_view({"discord_proxy": {"enabled": False, "state": "off"}})
-        self.assertFalse(view["enabled"])
-        self.assertEqual(view["state_label"], "꺼짐")
-        self.assertEqual(view["toggle_text"], "디코 대리 모드 OFF")
-        view2 = hw.build_discord_proxy_view(
-            {"discord_proxy": {"enabled": True, "state": "device_missing", "hint": "VB-Cable을 설치하세요"}}
-        )
-        self.assertTrue(view2["enabled"])
-        self.assertTrue(view2["device_missing"])
-        self.assertEqual(view2["state_label"], "장치 미설치")
-        self.assertIn("VB-Cable", view2["hint"])
-        self.assertEqual(view2["toggle_text"], "디코 대리 모드 ON")
-        # None 안전
-        self.assertFalse(hw.build_discord_proxy_view(None)["enabled"])
 
     def test_lobby_hitheons_and_reactions(self) -> None:
         from aki_agent import hud_window as hw
@@ -487,475 +412,7 @@ class TestHudPureV1130(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 4. 디코 대리 모드 (Discord Proxy Mode) — 순수 엔진·샌드박스
-# ---------------------------------------------------------------------------
-
-
-class TestDiscordProxySandbox(unittest.TestCase):
-    HARD_BLOCKED_SAMPLES = (
-        "file.read",
-        "file.search",
-        "file.write",
-        "shell.exec",
-        "shell.read",
-        "pilot.execute",
-        "pilot.hotkey",
-        "pilot.status",
-        "approval.list",
-        "approval.decide",
-        "agent.update",
-        "agent.task",
-        "agent.say",
-        "browser.open",
-        "browser.click",
-        "browser.type",
-        "browser.extract",
-        "browser.links",
-        "browser.screenshot",
-        "browser.status",
-        "app.launch",
-        "comfy.generate",
-        "skydive.task",
-        "unknown.tool",
-        "",
-        None,
-    )
-
-    def test_hard_blocked_tools(self) -> None:
-        from aki_agent.discord_proxy import (
-            discord_proxy_block_reason,
-            is_tool_allowed_in_discord_proxy,
-            is_tool_blocked_in_discord_proxy,
-        )
-
-        for name in self.HARD_BLOCKED_SAMPLES:
-            self.assertTrue(is_tool_blocked_in_discord_proxy(name), repr(name))
-            self.assertFalse(is_tool_allowed_in_discord_proxy(name), repr(name))
-            self.assertTrue(discord_proxy_block_reason(name).strip())
-        # 대소문자·공백 변형도 차단
-        self.assertTrue(is_tool_blocked_in_discord_proxy(" File.Read "))
-        self.assertTrue(is_tool_blocked_in_discord_proxy("SHELL.EXEC"))
-        # 대화 보조 읽기 전용 allowlist만 허용
-        # v1.21.0: 무해한 공개 조회 도구(web.*) 4종이 추가되고, 하연님 기억·일정 도구(memory.*·reminder.*)는 비공개로 전환
-        for safe in (
-            "time.now",
-            "system.stats",
-            "ollama.list_models",
-            "wake.status",
-            "web.weather",
-            "web.fx",
-            "web.news",
-            "web.wiki",
-        ):
-            self.assertFalse(is_tool_blocked_in_discord_proxy(safe), safe)
-        for private in ("memory.search", "memory.save", "reminder.list", "reminder.status", "reminder.add"):
-            self.assertTrue(is_tool_blocked_in_discord_proxy(private), private)
-            self.assertTrue(discord_proxy_block_reason(private).strip())
-        self.assertIn("사적인", discord_proxy_block_reason("memory.search"))
-
-    def test_filter_schemas_and_sandboxed_registry(self) -> None:
-        from aki_agent.discord_proxy import SandboxedToolRegistry, filter_tool_schemas_for_discord_proxy
-        from aki_agent.tool_registry import ToolRegistry
-
-        schemas = [
-            {"type": "function", "function": {"name": "time.now", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "file.read", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "shell.exec", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "pilot.execute", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "agent.update", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "browser.open", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "approval.decide", "parameters": {"type": "object"}}},
-            {"type": "function", "function": {"name": "mystery.tool", "parameters": {"type": "object"}}},
-        ]
-        kept = filter_tool_schemas_for_discord_proxy(schemas)
-        self.assertEqual([s["function"]["name"] for s in kept], ["time.now"])
-        self.assertEqual(filter_tool_schemas_for_discord_proxy("bad"), [])
-
-        calls: list[str] = []
-
-        def _mk_registry() -> ToolRegistry:
-            reg = ToolRegistry()
-            reg.register(name="time.now", handler=lambda: {"now": "12:00"}, description="현재 시각")
-            for name in ("file.read", "shell.exec", "pilot.execute", "agent.update", "browser.open", "approval.decide"):
-                reg.register(
-                    name=name,
-                    handler=lambda _n=name: calls.append(_n) or {"ran": _n},
-                    description=name,
-                    risk_level="read_only",
-                )
-            return reg
-
-        blocked_seen: list[str] = []
-        inner = _mk_registry()
-        sandbox = SandboxedToolRegistry(inner, on_block=lambda name, _reason: blocked_seen.append(name))
-        self.assertEqual(sandbox.names(include_disabled=False), ["time.now"])
-        self.assertEqual([s.name for s in sandbox.list_tools()], ["time.now"])
-        self.assertEqual([s["function"]["name"] for s in sandbox.tool_schemas()], ["time.now"])
-        self.assertIsNone(sandbox.get("file.read"))
-        self.assertIsNotNone(sandbox.get("time.now"))
-
-        # 차단 도구 invoke → 내부 핸들러 절대 호출 안 됨
-        for name in ("file.read", "shell.exec", "pilot.execute", "agent.update", "browser.open", "approval.decide", "nope.unknown"):
-            res = sandbox.invoke(name, {})
-            self.assertFalse(res.ok)
-            self.assertEqual(res.status, "blocked")
-        self.assertEqual(calls, [])
-        self.assertEqual(len(blocked_seen), 7)
-        # 허용 도구는 정상 실행
-        ok = sandbox.invoke("time.now", {})
-        self.assertTrue(ok.ok)
-        self.assertEqual(ok.output, {"now": "12:00"})
-
-    def test_device_detection_helpers(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        self.assertTrue(dp.is_vb_cable_device_name("CABLE Input (VB-Audio Virtual Cable)"))
-        self.assertTrue(dp.is_vb_cable_speak_device("CABLE Input (VB-Audio Virtual Cable)"))
-        self.assertFalse(dp.is_vb_cable_speak_device("CABLE Output (VB-Audio Virtual Cable)"))
-        self.assertTrue(dp.is_loopback_listen_device("스테레오 믹스 (Realtek(R) Audio)"))
-        self.assertTrue(dp.is_loopback_listen_device("Stereo Mix (Realtek)"))
-        self.assertFalse(dp.is_loopback_listen_device("USB Condenser Mic"))
-        self.assertEqual(
-            dp.pick_speak_device(["스피커 (Realtek)", "CABLE Input (VB-Audio Virtual Cable)"]),
-            "CABLE Input (VB-Audio Virtual Cable)",
-        )
-        self.assertEqual(dp.pick_speak_device(["스피커 (Realtek)"]), "")
-        self.assertEqual(
-            dp.pick_listen_device(["마이크 (Realtek)", "스테레오 믹스 (Realtek)"]), "스테레오 믹스 (Realtek)"
-        )
-        # 장치 없음 → 장치 미설치 + 친절한 안내
-        probe_missing = dp.probe_vb_cable_devices(
-            devices={"inputs": [{"name": "마이크(Realtek)"}], "outputs": [{"name": "스피커(Realtek)"}]}
-        )
-        self.assertFalse(probe_missing["vb_cable_present"])
-        self.assertFalse(probe_missing["ready"])
-        self.assertIn("VB-Cable", probe_missing["hint"])
-        # VB-Cable 있음 → 준비 완료
-        probe_ok = dp.probe_vb_cable_devices(
-            devices={
-                "inputs": [{"name": "스테레오 믹스 (Realtek)"}],
-                "outputs": [{"name": "CABLE Input (VB-Audio Virtual Cable)"}],
-            }
-        )
-        self.assertTrue(probe_ok["vb_cable_present"])
-        self.assertTrue(probe_ok["ready"])
-        self.assertEqual(probe_ok["speak_device"], "CABLE Input (VB-Audio Virtual Cable)")
-        self.assertEqual(probe_ok["listen_device"], "스테레오 믹스 (Realtek)")
-        self.assertEqual(probe_ok["hint"], "")
-
-    def test_wake_word_extraction(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        self.assertTrue(dp.contains_wake_word("아키야 오늘 날씨 어때?"))
-        self.assertTrue(dp.contains_wake_word("어 아키야,"))
-        self.assertTrue(dp.contains_wake_word("아키 야 뭐해"))
-        self.assertFalse(dp.contains_wake_word("오늘 날씨 어때?"))
-        self.assertEqual(dp.strip_wake_word("아키야 오늘 날씨 어때?")[1], "오늘 날씨 어때?")
-        self.assertEqual(dp.strip_wake_word("아키야, 뭐해?")[1], "뭐해?")
-        self.assertEqual(dp.strip_wake_word("아키야")[1], "")
-        self.assertFalse(dp.strip_wake_word("그냥 대화")[0])
-        self.assertTrue(dp.strip_wake_word("아키 야 뭐해")[0])
-        self.assertEqual(dp.strip_wake_word("아키 야 뭐해")[1], "뭐해")
-
-
-class TestDiscordProxyEngine(unittest.TestCase):
-    def _engine(self, *, probe=None, chat=None, speak=None, stt=None, enabled=False):
-        from aki_agent.discord_proxy import DiscordProxyEngine
-
-        return DiscordProxyEngine(
-            {"enabled": enabled, "wake_word": "아키야", "llm_model": "qwen2.5:7b", "tts_profile": "v3"},
-            chat_fn=chat,
-            speak_fn=speak,
-            stt_fn=stt,
-            device_probe=probe,
-        )
-
-    @staticmethod
-    def _ready_probe() -> dict:
-        return {
-            "ready": True,
-            "vb_cable_present": True,
-            "speak_device": "CABLE Input (VB-Audio Virtual Cable)",
-            "listen_device": "스테레오 믹스 (Realtek)",
-            "missing": [],
-            "hint": "",
-        }
-
-    def test_default_off_and_state_machine(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        chat_calls: list[str] = []
-        engine = self._engine(chat=lambda p: chat_calls.append(p) or "답", speak=lambda t: True, probe=self._ready_probe)
-        self.assertFalse(engine.enabled)
-        self.assertEqual(engine.state, dp.STATE_OFF)
-        self.assertEqual(engine.state_label(), "꺼짐")
-        # 꺼져 있으면 발화가 와도 아무 것도 하지 않는다
-        res = engine.handle_transcript("아키야 오늘 뭐 해?")
-        self.assertFalse(res["handled"])
-        self.assertEqual(res["action"], "disabled")
-        self.assertEqual(chat_calls, [])
-        self.assertEqual(engine.stats["saved"], 0)
-
-        status = engine.set_enabled(True)
-        self.assertTrue(status["enabled"])
-        self.assertEqual(status["state"], dp.STATE_LISTENING)
-        self.assertEqual(status["state_label"], "흘려듣기")
-        self.assertEqual(status["llm_model"], "qwen2.5:7b")
-        self.assertEqual(status["tts_profile"], "v3")
-        self.assertEqual(status["speak_device"], "CABLE Input (VB-Audio Virtual Cable)")
-        self.assertTrue(status["vb_cable_present"])
-        self.assertEqual(status["saved_transcripts"], 0)
-
-        off = engine.toggle()
-        self.assertFalse(off["enabled"])
-        self.assertEqual(off["state"], dp.STATE_OFF)
-
-    def test_device_missing_state_and_hint(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        missing_probe = {
-            "ready": False,
-            "vb_cable_present": False,
-            "speak_device": "",
-            "listen_device": "",
-            "missing": ["vb_cable"],
-            "hint": "",
-        }
-        engine = self._engine(probe=lambda: missing_probe, chat=lambda p: "x", speak=lambda t: True)
-        status = engine.set_enabled(True)
-        self.assertTrue(status["enabled"])
-        self.assertEqual(status["state"], dp.STATE_DEVICE_MISSING)
-        self.assertEqual(status["state_label"], "장치 미설치")
-        self.assertTrue(status["device_missing"])
-        self.assertIn("VB-Cable", status["hint"])  # 빈 hint여도 안전한 기본 안내를 채운다
-        # 장치 미설치 상태에서는 응답 파이프라인이 돌지 않는다
-        res = engine.handle_transcript("아키야 뭐해")
-        self.assertFalse(res["handled"])
-        self.assertEqual(res["action"], "device_missing")
-
-        # probe 예외도 장치 미설치로 안전 처리
-        def boom():
-            raise RuntimeError("audio boom")
-
-        engine2 = self._engine(probe=boom)
-        st2 = engine2.set_enabled(True)
-        self.assertEqual(st2["state"], dp.STATE_DEVICE_MISSING)
-        self.assertIn("확인하지 못했어요", st2["hint"])
-
-    def test_no_wake_word_ignored_no_llm_no_save(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        chat_calls: list[str] = []
-        speak_calls: list[str] = []
-        engine = self._engine(
-            chat=lambda p: chat_calls.append(p) or "답",
-            speak=lambda t: speak_calls.append(t) or True,
-            probe=self._ready_probe,
-        )
-        engine.set_enabled(True)
-        for line in ("오늘 날씨 어때?", "하하하 그렇구나", "", "   "):
-            res = engine.handle_transcript(line)
-            self.assertFalse(res["handled"], line)
-            self.assertEqual(res["action"], "ignored")
-            self.assertFalse(res["llm_called"])
-            self.assertFalse(res["saved"])
-        self.assertEqual(chat_calls, [])
-        self.assertEqual(speak_calls, [])
-        self.assertEqual(engine.stats["llm_calls"], 0)
-        self.assertEqual(engine.stats["saved"], 0)
-        self.assertEqual(engine.stats["ignored"], 4)
-        status = engine.status()
-        self.assertEqual(status["saved_transcripts"], 0)
-        self.assertEqual(status["ignored_count"], 4)
-        self.assertEqual(status["llm_calls"], 0)
-        # 흘려듣기 상태 유지
-        self.assertEqual(engine.state, dp.STATE_LISTENING)
-
-    def test_wake_word_triggers_llm_and_tts(self) -> None:
-        from aki_agent import discord_proxy as dp
-
-        chat_calls: list[str] = []
-        speak_calls: list[str] = []
-        seen_states: list[str] = []
-        engine = self._engine(
-            chat=lambda p: chat_calls.append(p) or "오늘은 맑아요!",
-            speak=lambda t: speak_calls.append(t) or True,
-            probe=self._ready_probe,
-        )
-        engine._on_state_change = seen_states.append
-        engine.set_enabled(True)
-        res = engine.handle_transcript("아키야, 오늘 날씨 어때?")
-        self.assertTrue(res["handled"])
-        self.assertEqual(res["action"], "responded")
-        self.assertTrue(res["llm_called"])
-        self.assertFalse(res["saved"])
-        self.assertTrue(res["spoken"])
-        self.assertEqual(res["prompt"], "오늘 날씨 어때?")
-        # v1.21.0: LLM에는 최근 대화·대리 모드 지침이 붙은 프롬프트로 전달된다(발화는 그대로 포함).
-        self.assertEqual(len(chat_calls), 1)
-        self.assertIn("오늘 날씨 어때?", chat_calls[0])
-        self.assertIn("디스코드 대리 모드", chat_calls[0])
-        self.assertEqual(speak_calls, ["오늘은 맑아요!"])
-        self.assertIn(dp.STATE_RESPONDING, seen_states)
-        # 응답 후 다시 흘려듣기
-        self.assertEqual(engine.state, dp.STATE_LISTENING)
-        self.assertEqual(engine.stats["llm_calls"], 1)
-        self.assertEqual(engine.stats["tts_calls"], 1)
-        self.assertEqual(engine.stats["replies"], 1)
-        self.assertEqual(engine.stats["saved"], 0)
-        self.assertEqual(engine.status()["last_reply"], "오늘은 맑아요!")
-
-        # 호출어만 부르면 LLM 없이 짧은 대답
-        res2 = engine.handle_transcript("아키야")
-        self.assertTrue(res2["handled"])
-        self.assertEqual(res2["action"], "called")
-        self.assertFalse(res2["llm_called"])
-        self.assertEqual(res2["reply"], dp.DEFAULT_CALL_REPLY)
-        self.assertEqual(len(chat_calls), 1)
-        # 평소 대화는 여전히 무시
-        # v1.21.0: 방금 대화 직후에는 '연속 대화'로 이어받으므로, 무시 검증은 연속 대화를 끈 엔진으로 확인한다.
-        quiet = self._engine(
-            chat=lambda p: chat_calls.append(p) or "네",
-            speak=lambda t: True,
-            probe=self._ready_probe,
-        )
-        quiet.update_config(follow_up_sec=0)
-        quiet.set_enabled(True)
-        quiet.handle_transcript("아키야 뭐 해")
-        before = len(chat_calls)
-        quiet.handle_transcript("그냥 수다")
-        self.assertEqual(len(chat_calls), before)
-
-    def test_audio_gate_skips_stt_when_disabled(self) -> None:
-        stt_calls: list[bytes] = []
-        engine = self._engine(
-            chat=lambda p: "응답",
-            speak=lambda t: True,
-            stt=lambda pcm: stt_calls.append(pcm) or "아키야 뭐 해?",
-            probe=self._ready_probe,
-        )
-        # 꺼짐: STT도 하지 않는다
-        res = engine.handle_audio(b"\x00\x01" * 10)
-        self.assertFalse(res["handled"])
-        self.assertEqual(stt_calls, [])
-        # 켜짐: STT → 호출어 포함 → 응답
-        engine.set_enabled(True)
-        res2 = engine.handle_audio(b"\x00\x01" * 10)
-        self.assertTrue(res2["handled"])
-        self.assertEqual(res2["action"], "responded")
-        self.assertEqual(len(stt_calls), 1)
-        self.assertEqual(engine.stats["stt_calls"], 1)
-
-    def test_all_high_risk_tools_hard_blocked_in_engine(self) -> None:
-        invoker_calls: list[tuple] = []
-
-        def invoker(name, args):
-            invoker_calls.append((name, args))
-            return {"ran": name}
-
-        engine = self._engine(chat=lambda p: "응", speak=lambda t: True, probe=self._ready_probe)
-        engine._tool_invoker = invoker
-        engine.set_enabled(True)
-
-        blocked_names = (
-            "file.read",
-            "file.search",
-            "shell.exec",
-            "shell.read",
-            "pilot.execute",
-            "pilot.hotkey",
-            "pilot.status",
-            "approval.list",
-            "approval.decide",
-            "agent.update",
-            "agent.task",
-            "browser.open",
-            "browser.click",
-            "browser.type",
-            "browser.extract",
-            "browser.links",
-            "browser.screenshot",
-            "mystery.unknown",
-        )
-        for name in blocked_names:
-            res = engine.handle_tool_call(name, {"cmd": "rm -rf /"})
-            self.assertFalse(res["ok"], name)
-            self.assertTrue(res["blocked"], name)
-            self.assertEqual(res["result"], None)
-        self.assertEqual(invoker_calls, [])
-        self.assertEqual(engine.stats["blocked_tools"], len(blocked_names))
-        self.assertEqual(engine.status()["blocked_count"], len(blocked_names))
-        self.assertEqual(len(engine.recent_blocked(50)), len(blocked_names))
-
-        # 허용 도구는 invoker로 실행
-        ok = engine.handle_tool_call("time.now", {})
-        self.assertTrue(ok["ok"])
-        self.assertFalse(ok["blocked"])
-        self.assertEqual(invoker_calls[-1][0], "time.now")
-
-    def test_tool_calls_returned_by_chat_are_filtered(self) -> None:
-        """chat_fn이 dict로 tool_calls를 돌려줘도 차단 도구는 절대 실행되지 않는다(이중 방어)."""
-        invoker_calls: list[str] = []
-        engine = self._engine(
-            chat=lambda p: {
-                "reply": "파일은 못 지워요.",
-                "tool_calls": [
-                    {"name": "file.delete", "arguments": {"path": "C:/Windows"}},
-                    {"name": "shell.exec", "arguments": {"cmd": "del /f /s"}},
-                ],
-            },
-            speak=lambda t: True,
-            probe=self._ready_probe,
-        )
-        engine._tool_invoker = lambda name, args: invoker_calls.append(name)
-        engine.set_enabled(True)
-        res = engine.handle_transcript("아키야 내 파일 다 지워줘")
-        self.assertTrue(res["handled"])
-        self.assertEqual(res["blocked_tools"], ["file.delete", "shell.exec"])
-        self.assertEqual(invoker_calls, [])
-        self.assertGreaterEqual(engine.stats["blocked_tools"], 2)
-        self.assertEqual(engine.state, "listening")
-
-    def test_engine_config_update_and_snapshot(self) -> None:
-        engine = self._engine(probe=self._ready_probe)
-        st = engine.update_config(enabled=True, speak_device="CABLE Input (VB-Audio Virtual Cable)")
-        self.assertTrue(st["enabled"])
-        self.assertEqual(st["state"], "listening")
-        self.assertEqual(engine.config.speak_device, "CABLE Input (VB-Audio Virtual Cable)")
-        # 알 수 없는 키는 무시
-        engine.update_config(evil_key="x")
-        self.assertFalse(hasattr(engine.config, "evil_key"))
-        # config에서 DiscordProxyConfig 생성
-        from aki_agent.discord_proxy import DiscordProxyConfig
-
-        cfg = DiscordProxyConfig.from_mapping({"enabled": "true", "wake_word": " ", "sample_rate": 99999})
-        self.assertTrue(cfg.enabled)
-        self.assertEqual(cfg.wake_word, "아키야")  # 빈 값은 기본값
-        self.assertEqual(cfg.sample_rate, 16000)  # 범위 밖은 기본값
-
-    def test_build_proxy_wake_config(self) -> None:
-        from aki_agent.discord_proxy import build_discord_proxy_wake_config
-        from aki_agent.wake_word import WakeWordConfig
-
-        base = WakeWordConfig(enabled=True, phrases=["아키야", "헤이 아키"], input_device="USB Mic")
-        wcfg = build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
-        self.assertTrue(wcfg.enabled)
-        # v1.19.5: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
-        # v1.21.0: 기본 호출어일 때는 하연님을 부르는 이름(기본 하연·희연)도 리스너 호출어에 함께 넣는다.
-        self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
-        self.assertEqual(wcfg.phrases[6:], ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"])
-        self.assertEqual(wcfg.ack_phrases, [])
-        self.assertEqual(wcfg.input_device, "스테레오 믹스")
-        # 커스텀 호출어에는 아키 변형을 끌어오지 않는다.
-        wcfg_custom = build_discord_proxy_wake_config(base, {"wake_word": "별이야"})
-        self.assertEqual(wcfg_custom.phrases, ["별이야"])
-        # 원본은 바뀌지 않는다
-        self.assertEqual(base.input_device, "USB Mic")
-        self.assertEqual(base.phrases, ["아키야", "헤이 아키"])
-
-
-# ---------------------------------------------------------------------------
-# 5. PySide6 오프스크린 — 나전칠기 HUD · 로비 · 디스코드 토글
+# 5. PySide6 오프스크린 — 나전칠기 HUD · 로비
 # ---------------------------------------------------------------------------
 
 
@@ -994,17 +451,6 @@ def _full_snapshot() -> dict:
         "pilot": {"state": "idle"},
         "browser": {"ok": True, "configured_backend": "auto", "active_backend": "playwright"},
         "browser_backend": "auto",
-        "discord_proxy": {"enabled": False, "state": "off", "state_label": "꺼짐"},
-        "discord_devices": {
-            "inputs": [
-                {"name": "스테레오 믹스 (Realtek)", "is_loopback": True, "is_virtual": False},
-                {"name": "마이크 (Realtek)", "is_loopback": False, "is_virtual": False},
-            ],
-            "outputs": [
-                {"name": "CABLE Input (VB-Audio Virtual Cable)", "is_vb_cable": True, "is_virtual": True},
-                {"name": "스피커 (Realtek)", "is_vb_cable": False, "is_virtual": False},
-            ],
-        },
         "persona_tone": "default",
         "concise_mode": False,
         "approvals": [
@@ -1059,13 +505,12 @@ class TestNajeonHudQt(unittest.TestCase):
             # 창 제목줄 대신 자체 − / × 버튼
             self.assertEqual(win.min_button.text(), "−")
             self.assertEqual(win.close_button.text(), "×")
-            # 홈: 게이지 4개 + 상태 칩 5개 + 긴급 정지 + 디코 토글
+            # 홈: 게이지 4개 + 상태 칩 5개 + 긴급 정지 (v1.22.0: 디코 대리 패널 제거)
             self.assertEqual(list(win.gauges), ["CPU", "RAM", "VRAM", "GPU"])
             self.assertEqual(list(win.chip_labels), ["ollama", "wake", "voice_id", "pilot", "browser"])
             self.assertIn("긴급 정지", win.stop_button.text())
-            self.assertEqual(win.discord_toggle.objectName(), "discordToggle")
-            self.assertFalse(win.discord_toggle.isChecked())
-            self.assertEqual(win.discord_toggle.text(), "디코 대리 모드 OFF")
+            self.assertFalse(hasattr(win, "discord_toggle"))
+            self.assertFalse(hasattr(win, "discord_listen_combo"))
             # 배경/초상 페인트 무오류 + 오프스크린 grab 저장
             win.show()
             self.app.processEvents()
@@ -1366,99 +811,6 @@ class TestNajeonHudQt(unittest.TestCase):
             self.assertEqual(len(win.approval_buttons), 0)
             self.assertIn("0건", win.approvals_count_label.text())
             self.assertFalse(win.approvals_empty_label.isHidden())
-            win.close()
-            self.app.processEvents()
-        finally:
-            win.dispose()
-            self.app.processEvents()
-
-    def test_home_discord_toggle_and_devices(self) -> None:
-        toggle_calls: list[bool] = []
-
-        def _toggle(enabled: bool) -> dict:
-            toggle_calls.append(enabled)
-            if enabled:
-                return {"enabled": True, "state": "listening", "state_label": "흘려듣기", "speak_device": "CABLE Input", "listen_device": "스테레오 믹스"}
-            return {"enabled": False, "state": "off", "state_label": "꺼짐"}
-
-        dev_calls: list[tuple] = []
-        win = self._make(
-            actions={
-                "discord_toggle": _toggle,
-                "set_discord_devices": lambda **kw: dev_calls.append(kw) or {"ok": True, "message": "장치 저장"},
-            }
-        )
-        try:
-            # show()를 부르면 백그라운드 스냅샷이 다시 들어와 상태가 되돌아갈 수 있으므로 보이지 않은 채로 버튼을 조작한다.
-            self.app.processEvents()
-            # 스냅샷의 장치 목록으로 콤보가 채워진다 (자동 + 2개씩)
-            self.assertEqual(win.discord_listen_combo.count(), 3)
-            self.assertEqual(win.discord_speak_combo.count(), 3)
-            self.assertTrue(any("VB-Cable" in win.discord_speak_combo.itemText(i) for i in range(3)))
-            # 토글 ON 클릭 → 액션 호출 + 상태 표시 갱신
-            win.discord_toggle.click()
-            self.app.processEvents()
-            self.assertEqual(toggle_calls, [True])
-            self.assertTrue(win.discord_toggle.isChecked())
-            self.assertEqual(win.discord_toggle.text(), "디코 대리 모드 ON")
-            self.assertIn("흘려듣기", win.discord_state_label.text())
-            self.assertIn("샌드박스", win.discord_hint_label.text())
-            # 토글 OFF
-            win.discord_toggle.click()
-            self.app.processEvents()
-            self.assertEqual(toggle_calls, [True, False])
-            self.assertFalse(win.discord_toggle.isChecked())
-            self.assertEqual(win.discord_toggle.text(), "디코 대리 모드 OFF")
-            self.assertIn("꺼짐", win.discord_state_label.text())
-            # 장치 변경 → set_discord_devices 호출
-            idx = win.discord_speak_combo.findData("CABLE Input (VB-Audio Virtual Cable)")
-            self.assertGreaterEqual(idx, 0)
-            win.discord_speak_combo.setCurrentIndex(idx)
-            self.app.processEvents()
-            self.assertTrue(any(c.get("speak_device") == "CABLE Input (VB-Audio Virtual Cable)" for c in dev_calls))
-
-            # 장치 미설치 상태 스냅샷 → 안내 문구 표시
-            snap_missing = _full_snapshot()
-            snap_missing["discord_proxy"] = {
-                "enabled": True,
-                "state": "device_missing",
-                "state_label": "장치 미설치",
-                "hint": "VB-Cable 가상 마이크를 설치해 주세요.",
-            }
-            win.apply_snapshot(snap_missing)
-            self.app.processEvents()
-            self.assertTrue(win.discord_toggle.isChecked())
-            self.assertIn("장치 미설치", win.discord_state_label.text())
-            self.assertIn("VB-Cable", win.discord_hint_label.text())
-            win.close()
-            self.app.processEvents()
-        finally:
-            win.dispose()
-            self.app.processEvents()
-
-    def test_discord_devices_loaded_via_callback_when_snapshot_empty(self) -> None:
-        snap = _full_snapshot()
-        snap["discord_devices"] = {"inputs": [], "outputs": []}
-        dev_calls: list[int] = []
-
-        def _devices():
-            dev_calls.append(1)
-            return {
-                "inputs": [{"name": "스테레오 믹스 (Realtek)", "is_loopback": True}],
-                "outputs": [{"name": "CABLE Input (VB-Audio Virtual Cable)", "is_vb_cable": True}],
-            }
-
-        win = self._make(snap=snap, actions={"discord_devices": _devices})
-        try:
-            win.apply_snapshot(snap)
-            self.app.processEvents()
-            self.assertEqual(len(dev_calls), 1)
-            self.assertEqual(win.discord_listen_combo.count(), 2)
-            self.assertEqual(win.discord_speak_combo.count(), 2)
-            # 다음 스냅샷(여전히 빈 목록)에서도 다시 호출하지 않는다
-            win.apply_snapshot(snap)
-            self.app.processEvents()
-            self.assertEqual(len(dev_calls), 1)
             win.close()
             self.app.processEvents()
         finally:

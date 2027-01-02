@@ -489,7 +489,7 @@ def _normalize_mobile_stats(raw_stats: Mapping[str, Any] | None) -> dict[str, An
     }
 
 
-def _resolve_aki_state(extra: Mapping[str, Any], pilot: Mapping[str, Any], discord_proxy: Mapping[str, Any]) -> dict[str, str]:
+def _resolve_aki_state(extra: Mapping[str, Any], pilot: Mapping[str, Any]) -> dict[str, str]:
     """아키 상태 배지(`대기` / `작업` / `대화`)를 결정한다."""
     app_state = extra.get("appearance") if isinstance(extra.get("appearance"), Mapping) else {}
     raw_base = str(app_state.get("base") or "").strip().lower()
@@ -498,8 +498,6 @@ def _resolve_aki_state(extra: Mapping[str, Any], pilot: Mapping[str, Any], disco
         return {"base": raw_base, "label": _AKI_STATE_LABELS_KO[raw_base], "emotion": emotion}
     if bool(pilot.get("running")):
         return {"base": "working", "label": "작업", "emotion": emotion}
-    if str(discord_proxy.get("state") or "").strip().lower() == "responding":
-        return {"base": "talking", "label": "대화", "emotion": emotion}
     return {"base": "idle", "label": "대기", "emotion": emotion}
 
 
@@ -533,8 +531,6 @@ class RemoteAPIServer:
         approval_decider: Callable[[str, str], dict[str, Any]] | None = None,
         model_provider: Callable[[], str] | None = None,
         model_switcher: Callable[[str], dict[str, Any]] | None = None,
-        discord_status_provider: Callable[[], dict[str, Any]] | None = None,
-        discord_toggler: Callable[[bool], dict[str, Any]] | None = None,
         emergency_stop_handler: Callable[[str], dict[str, Any]] | None = None,
         capture_handler: Callable[[], dict[str, Any]] | None = None,
         approval_audio_handler: Callable[[str], Any] | None = None,
@@ -596,8 +592,6 @@ class RemoteAPIServer:
         self._approval_decider = approval_decider
         self._model_provider = model_provider
         self._model_switcher = model_switcher
-        self._discord_status_provider = discord_status_provider
-        self._discord_toggler = discord_toggler
         self._emergency_stop_handler = emergency_stop_handler
         self._capture_handler = capture_handler
         self._approval_audio_handler = approval_audio_handler
@@ -1106,23 +1100,6 @@ class RemoteAPIServer:
             "preset_14b": MODEL_PRESET_14B,
         }
 
-    def _discord_status(self, extra: Mapping[str, Any]) -> dict[str, Any]:
-        if callable(self._discord_status_provider):
-            try:
-                dp = self._discord_status_provider()
-                if isinstance(dp, Mapping):
-                    return dict(dp)
-            except Exception:
-                pass
-        if isinstance(extra.get("discord_proxy"), Mapping):
-            return dict(extra["discord_proxy"])
-        return {
-            "enabled": False,
-            "state": "off",
-            "state_label": "꺼짐",
-            "hint": "디코 대리 모드가 꺼져 있어요.",
-        }
-
     def _pilot_status(self, extra: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(extra.get("pilot"), Mapping):
             return dict(extra["pilot"])
@@ -1140,11 +1117,10 @@ class RemoteAPIServer:
         extra_raw = self._status_provider() if self._status_provider else {}
         extra = extra_raw if isinstance(extra_raw, dict) else {}
         pilot = self._pilot_status(extra)
-        discord = self._discord_status(extra)
         stats = self._collect_stats(extra)
         model_info = self._current_model_info(extra)
         approvals = self._list_approvals()
-        aki_state = _resolve_aki_state(extra, pilot, discord)
+        aki_state = _resolve_aki_state(extra, pilot)
 
         payload: dict[str, Any] = {
             "ok": True,
@@ -1165,7 +1141,6 @@ class RemoteAPIServer:
             "aki_state": aki_state,
             "stats": stats,
             "model": model_info,
-            "discord_proxy": discord,
             "pilot": pilot,
             # v1.19.6: 마이크 수음 상태(폰 리모컨이 15초 폴링으로 동기화)
             "mic": self._build_mic_payload(),
@@ -2191,35 +2166,6 @@ class RemoteAPIServer:
                             "model": actual_model,
                             "tier": _infer_model_tier(actual_model),
                             "message": msg,
-                        },
-                    )
-                    return
-
-                if path == "/api/discord/toggle":
-                    if not callable(api_server._discord_toggler):
-                        self._send_json(
-                            HTTPStatus.SERVICE_UNAVAILABLE,
-                            {"ok": False, "error": "디코 대리 모드 핸들러가 연결되어 있지 않습니다."},
-                        )
-                        return
-                    if "enabled" in body and body.get("enabled") is not None:
-                        desired = bool(body.get("enabled"))
-                    else:
-                        cur = api_server._discord_status({})
-                        desired = not bool(cur.get("enabled", False))
-                    try:
-                        dp = api_server._discord_toggler(desired)
-                    except Exception as exc:
-                        self._send_json(
-                            HTTPStatus.INTERNAL_SERVER_ERROR,
-                            {"ok": False, "error": f"디코 대리 모드 전환 실패: {exc}"},
-                        )
-                        return
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "discord_proxy": dict(dp) if isinstance(dp, Mapping) else {"enabled": desired},
                         },
                     )
                     return
