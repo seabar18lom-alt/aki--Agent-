@@ -50,6 +50,8 @@ hiddenimports = [
     # v1.19.0: 「PC 리모컨」 PC 데크(볼륨·미디어·잠금·절전·버튼판) + 에이전트 블루프린트 로더
     "aki_agent.pc_deck",
     "aki_agent.remote_blueprint",
+    # v1.21.0: 🌙 밤 조용 모드(모니터 끄기/켜기 + 시스템 음소거)
+    "aki_agent.quiet_mode",
     "aki_agent.wake_word",
     "aki_agent.wake_popup",
     "aki_agent.skydive",

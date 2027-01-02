@@ -1,6 +1,6 @@
-"""aki-agent v1.20.0 테스트 — 🦸 디코 대리 모드 → 슈퍼 대리 모드.
+"""aki-agent v1.21.0 테스트 — 🦸 디코 대리 모드 → 슈퍼 대리 모드.
 
-1. 버전·문서 계약(1.20.0) · agent.example.json 새 키 · CHANGELOG/README/PWA 표기
+1. 버전·문서 계약(1.21.0) · agent.example.json 새 키 · CHANGELOG/README/PWA 표기
 2. 읽기 전용 조회 도구(`lookup_tools.py`) — 위키·날씨·환율·뉴스 (주입한 가짜 fetcher로 네트워크 없이 검증)
 3. 이름 호출어(하연·희연) 분류 — 부르는 형태만, 3인칭 언급 무시, 커스텀 에이전트에 이름 비오염
 4. 자리비움 안내 — LLM 없이 즉시, 문구 `{owner}` 치환, 쿨다운, away_mode OFF
@@ -67,9 +67,9 @@ class _FakeClock:
 # ---------------------------------------------------------------------------
 class TestV1200Contract(unittest.TestCase):
     def test_version_and_example_keys(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.20.0")
+        self.assertEqual(aki_agent.__version__, "1.21.0")
         example = _example()
-        self.assertEqual(example["version"], "1.20.0")
+        self.assertEqual(example["version"], "1.21.0")
         dp_cfg = example["discord_proxy"]
         self.assertTrue(dp_cfg["owner_wake_enabled"])
         self.assertEqual(dp_cfg["owner_nicknames"], ["하연", "희연"])
@@ -81,7 +81,7 @@ class TestV1200Contract(unittest.TestCase):
         self.assertEqual(example["tools"]["web_default_place"], "광주광역시")
 
     def test_changelog_and_readme_and_pwa(self) -> None:
-        changelog = PKG_ROOT / "CHANGELOG_v1.20.0.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.21.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -100,10 +100,10 @@ class TestV1200Contract(unittest.TestCase):
         ):
             self.assertIn(token, text)
         readme = _read("README.md")
-        self.assertIn("v1.20.0", readme)
-        self.assertIn("1.20.0", _read("web/index.html"))
-        self.assertIn("1.20.0", _read("web/manifest.json"))
-        self.assertIn("pc-remote-v1200", _read("web/sw.js"))
+        self.assertIn("v1.21.0", readme)
+        self.assertIn("1.21.0", _read("web/index.html"))
+        self.assertIn("1.21.0", _read("web/manifest.json"))
+        self.assertIn("pc-remote-v1210", _read("web/sw.js"))
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +596,7 @@ class TestConfigSaveV1200(unittest.TestCase):
 
     def _user_agent(self) -> dict:
         return {
-            "version": "1.20.0",
+            "version": "1.21.0",
             "brain": {"concise_mode": False},
             "discord_proxy": {"enabled": True, "wake_word": "아키야"},
             "user_custom": {"keep": [1, 2, 3]},

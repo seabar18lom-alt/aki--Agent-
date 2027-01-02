@@ -1,4 +1,4 @@
-/* aki-agent v1.20.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
+/* aki-agent v1.21.0 — 「PC 리모컨」 4탭 웹/PWA 리모컨 (PC 데크 · 에이전트 · 승인 · 설정)
  *
  * - 에이전트 이름·초상·강조색·탭 구성은 서버 블루프린트(GET /api/blueprint)로 주입받는다.
  * - PC 데크(볼륨·미디어·잠금·절전·버튼판·시스템 요약)는 에이전트와 독립적으로 동작한다.
@@ -69,6 +69,10 @@ const state = {
   // v1.20.0: 🎙 PC 마이크 수음(음소거) 상태
   mic: { muted: false, enabled: true, label: "" },
   micBusy: false,
+  // v1.21.0: 🌙 밤 조용 모드(모니터 끄기/켜기 · 시스템 음소거) — GET/POST /api/quiet
+  quiet: { supported: true, enabled: true, verified: false, muted: null, volume: null, quiet_on: false, last_monitor: null, errors: [] },
+  quietBusy: false,
+  quietError: "",
 };
 
 // Android APK WebView 안에서 실행 중이면 우하단 플로팅 칩과 겹치지 않도록 아래 여백을 늘린다.
@@ -167,7 +171,10 @@ function switchTab(tab, { push = true, fromPop = false } = {}) {
   else syncLiveCapture();
 
   if (state.token) {
-    if (target === "deck") fetchSystem();
+    if (target === "deck") {
+      fetchSystem();
+      fetchQuiet();
+    }
     if (target === "approvals") fetchApprovals();
     if (target === "settings") {
       fetchDeck();
@@ -506,6 +513,164 @@ async function requestPowerAction(action) {
   });
   if (!ok) return;
   await deckAction({ action, confirm: true }, isLock ? "화면을 잠그는 중..." : "절전 모드로 전환 중...");
+}
+
+/* =========================================================================
+   v1.21.0 🌙 밤 조용 모드 — PC 데크(모니터 끄기/켜기 · 시스템 음소거)
+   ========================================================================= */
+function quietPercent(vol) {
+  const n = Number(vol);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n * 100)));
+}
+
+function renderQuietState(q) {
+  const data = q && typeof q === "object" ? q : {};
+  const enabled = data.enabled !== false;
+  const supported = data.supported !== false;
+  const verified = Boolean(data.verified) && data.ok !== false;
+  const muted = verified && typeof data.muted === "boolean" ? data.muted : null;
+  const volume = verified && typeof data.volume === "number" ? data.volume : null;
+  const lastMonitor = data.last_monitor && typeof data.last_monitor === "object" ? data.last_monitor : null;
+  state.quiet = {
+    enabled,
+    supported,
+    verified,
+    muted,
+    volume,
+    quiet_on: Boolean(data.quiet_on),
+    last_monitor: lastMonitor,
+    errors: Array.isArray(data.errors) ? data.errors : [],
+  };
+
+  const tag = $("quietStateTag");
+  if (tag) {
+    if (!supported) tag.textContent = "지원 안 함";
+    else if (!enabled) tag.textContent = "설정에서 꺼짐";
+    else if (!verified) tag.textContent = "확인 불가";
+    else if (state.quiet.quiet_on) tag.textContent = "🌙 켜짐";
+    else if (muted === true) tag.textContent = "🔇 음소거됨";
+    else tag.textContent = "꺼짐";
+  }
+  if ($("quietMuteChip")) {
+    $("quietMuteChip").textContent = muted === true ? "🔇 음소거됨" : muted === false ? "🔊 소리 켜짐" : "🔇 상태 확인 불가";
+  }
+  if ($("quietVolumeChip")) {
+    const pct = quietPercent(volume);
+    $("quietVolumeChip").textContent = pct !== null ? `🔉 볼륨 ${pct}%` : "🔉 볼륨 —";
+  }
+  if ($("quietMonitorChip")) {
+    if (lastMonitor && lastMonitor.action) {
+      const word = lastMonitor.action === "off" ? "끄기" : "켜기";
+      $("quietMonitorChip").textContent = `🖥️ 화면 ${word} 요청함(확인 불가)`;
+    } else {
+      $("quietMonitorChip").textContent = "🖥️ 화면 요청 기록 없음";
+    }
+  }
+  const muteBtn = $("btnQuietMuteToggle");
+  if (muteBtn) {
+    const on = muted === true;
+    muteBtn.classList.toggle("on", on);
+    muteBtn.classList.toggle("muted", on);
+    muteBtn.classList.toggle("off", !on);
+    muteBtn.setAttribute("aria-pressed", String(on));
+    muteBtn.disabled = state.quietBusy || !enabled || !supported;
+  }
+  if ($("quietMuteToggleText")) {
+    $("quietMuteToggleText").textContent = muted === true ? "음소거 켜짐" : muted === false ? "소리 켜짐" : "음소거";
+  }
+  if ($("quietMuteHint")) {
+    if (!supported) $("quietMuteHint").textContent = "Windows PC에서만 동작해요";
+    else if (!enabled) $("quietMuteHint").textContent = "설정에서 원격 제어가 꺼져 있어요";
+    else if (!verified) $("quietMuteHint").textContent = "PC 소리 상태를 읽지 못했어요";
+    else if (muted === true) $("quietMuteHint").textContent = "PC 소리 꺼짐 · 눌러서 켜기";
+    else $("quietMuteHint").textContent = "PC 소리 켜짐 · 눌러서 음소거";
+  }
+  ["btnQuietOn", "btnQuietOff", "btnMonitorOff", "btnMonitorOn"].forEach((id) => {
+    const b = $(id);
+    if (b) b.disabled = state.quietBusy || !enabled || !supported;
+  });
+  if ($("quietHint")) {
+    const errs = state.quiet.errors.filter(Boolean);
+    if (state.quietError) {
+      $("quietHint").textContent = `❌ ${state.quietError}`;
+    } else if (!enabled) {
+      $("quietHint").textContent = "설정(remote_api.deck_allow_quiet=false)에서 조용 모드 원격 제어가 꺼져 있어요.";
+    } else if (!supported) {
+      $("quietHint").textContent = "밤 조용 모드는 Windows PC에서만 동작해요.";
+    } else if (!verified && errs.length) {
+      $("quietHint").textContent = `소리 상태를 읽지 못했어요: ${errs.join("; ")}`;
+    } else if (data.note) {
+      $("quietHint").textContent = String(data.note);
+    } else {
+      $("quietHint").textContent = "화면이 실제로 꺼졌는지는 원격에서 확인할 수 없어요 — 마지막 요청 결과만 보여 줍니다.";
+    }
+  }
+}
+
+function setQuietButtonsDisabled(disabled) {
+  ["btnQuietOn", "btnQuietOff", "btnMonitorOff", "btnMonitorOn", "btnQuietMuteToggle"].forEach((id) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  });
+}
+
+async function fetchQuiet() {
+  if (!state.token) return;
+  try {
+    const data = await apiFetch("/api/quiet");
+    renderQuietState(data);
+  } catch (err) {
+    if (err && err.status !== 401) {
+      if ($("quietStateTag")) $("quietStateTag").textContent = "연결 오류";
+      if ($("quietHint")) $("quietHint").textContent = `조용 모드 상태를 읽지 못했어요: ${err.message}`;
+    }
+  }
+}
+
+async function quietAction(body, pendingMsg = "조용 모드 적용 중...") {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  if (state.quietBusy) return;
+  state.quietBusy = true;
+  state.quietError = "";
+  setQuietButtonsDisabled(true);
+  if ($("quietHint")) $("quietHint").textContent = pendingMsg;
+  try {
+    const res = await apiFetch("/api/quiet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    state.quietBusy = false;
+    state.quietError = "";
+    renderQuietState(res);
+    showToast(res.message || "조용 모드 적용됨", 2800);
+  } catch (err) {
+    state.quietBusy = false;
+    // 실패 이유는 상태를 다시 읽은 뒤에도 카드 힌트에 남긴다(다음 성공 때 지워진다).
+    state.quietError = err.message || "알 수 없는 오류";
+    setQuietButtonsDisabled(!state.quiet.enabled || !state.quiet.supported);
+    if ($("quietHint")) $("quietHint").textContent = `❌ ${state.quietError}`;
+    showToast(`❌ ${state.quietError}`, 3400);
+    fetchQuiet();
+  }
+}
+
+function toggleQuietMute() {
+  if (!state.token) {
+    openConnectionSettings();
+    return;
+  }
+  // 상태를 모르는 토글은 하지 않는다 — 현재 음소거 상태를 읽은 뒤에만 반대값을 명시적으로 보낸다.
+  if (state.quiet.muted === null || state.quiet.muted === undefined) {
+    showToast("PC 소리 상태를 아직 알 수 없어요 — 잠시 뒤 다시 눌러 주세요.", 2600);
+    return;
+  }
+  const next = !state.quiet.muted;
+  quietAction({ monitor: "keep", mute: next }, next ? "음소거하는 중..." : "음소거 해제 중...");
 }
 
 /* =========================================================================
@@ -1503,6 +1668,7 @@ async function refreshAll() {
   await loadBlueprint();
   await fetchDeck();
   await fetchSystem();
+  await fetchQuiet();
   await fetchApprovals();
   await fetchVoiceVolume();
 }
@@ -1540,6 +1706,12 @@ function bindEvents() {
   // PC 데크 — 전원(확인창)
   $("btnLockPc").onclick = () => requestPowerAction("lock");
   $("btnSleepPc").onclick = () => requestPowerAction("sleep");
+  // PC 데크 — v1.21.0 🌙 밤 조용 모드(모니터 끄기/켜기 + 시스템 음소거)
+  $("btnQuietOn").onclick = () => quietAction({ monitor: "off", mute: true }, "조용 모드 켜는 중...");
+  $("btnQuietOff").onclick = () => quietAction({ monitor: "on", mute: false }, "조용 모드 끄는 중...");
+  $("btnMonitorOff").onclick = () => quietAction({ monitor: "off", mute: "keep" }, "모니터 끄는 중...");
+  $("btnMonitorOn").onclick = () => quietAction({ monitor: "on", mute: "keep" }, "모니터 켜는 중...");
+  $("btnQuietMuteToggle").onclick = toggleQuietMute;
 
   // 에이전트 탭
   $("btnCapture").onclick = () => captureScreen();
@@ -1647,8 +1819,9 @@ setInterval(() => {
   if (state.activeTab === "approvals") fetchApprovals();
 }, 5000);
 
-// 15초마다: 에이전트 상태·모델·승인 건수
+// 15초마다: 에이전트 상태·모델·승인 건수 (+ PC 데크에선 조용 모드 음소거 상태)
 setInterval(() => {
   if (!state.token || document.hidden) return;
   fetchStatus();
+  if (state.activeTab === "deck") fetchQuiet();
 }, 15000);

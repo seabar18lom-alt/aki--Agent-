@@ -1,6 +1,6 @@
-"""aki-agent v1.20.0 테스트 — 🎙 마이크 수음 중지 버튼(항상 보임) + 호출어 오탐(대화 중 언급) 완화.
+"""aki-agent v1.21.0 테스트 — 🎙 마이크 수음 중지 버튼(항상 보임) + 호출어 오탐(대화 중 언급) 완화.
 
-1. 버전/문서/체인지로그/README/PWA 계약(1.20.0)
+1. 버전/문서/체인지로그/README/PWA 계약(1.21.0)
 2. `detect_wake` 판정 표 — 호출(문장 맨 앞) vs 언급(문장 중간·짧은 호출어 나열) · 옵션을 끄면 예전 동작
 3. `WakeWordConfig` — `mention_guard`·`short_phrase_alone` 기본값 켜짐 · from_dict/to_dict 왕복
 4. `WakeWordListener.mute()/unmute()` — 마이크 실제 닫힘(장치 close) · mute 중 STT 0건 · unmute 후 복귀 ·
@@ -150,13 +150,13 @@ def _cfg(**overrides: Any) -> WakeWordConfig:
 # ---------------------------------------------------------------------------
 class TestV1196Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.20.0")
+        self.assertEqual(aki_agent.__version__, "1.21.0")
         example = _example()
-        self.assertEqual(example["version"], "1.20.0")
+        self.assertEqual(example["version"], "1.21.0")
         # 새 옵션은 코드 기본값(켜짐)으로 동작한다 — 기존 agent.json을 고치지 않아도 된다.
         self.assertNotIn("mention_guard", example["wake_word"])
 
-        changelog = PKG_ROOT / "CHANGELOG_v1.20.0.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.21.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -171,7 +171,7 @@ class TestV1196Contract(unittest.TestCase):
             "short_needs_alone",
             "mention_ignored",
             "/api/mic",
-            "pc-remote-v1200",
+            "pc-remote-v1210",
             "오브",
             "트레이",
             "한계",
@@ -179,22 +179,22 @@ class TestV1196Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.20.0", readme)
-        self.assertIn("v1.20.0 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.20.0.md", readme)
+        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("v1.21.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.21.0.md", readme)
         self.assertIn("CHANGELOG_v1.19.5.md", readme)
         self.assertIn("mention_guard", readme)
         self.assertIn("/api/mic", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.20.0", index)
-        self.assertIn(">v1.20.0<", index)
+        self.assertIn("aki-agent v1.21.0", index)
+        self.assertIn(">v1.21.0<", index)
         self.assertIn("btnMicToggle", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.20.0", manifest["description"])
+            self.assertIn("v1.21.0", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1200", sw)
+        self.assertIn("pc-remote-v1210", sw)
         self.assertNotIn("pc-remote-v1195", sw)
 
 
@@ -833,7 +833,7 @@ class TestPhoneRemoteMicUi(unittest.TestCase):
             self.assertIn(token, css, token)
 
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1200", sw)
+        self.assertIn("pc-remote-v1210", sw)
 
 
 if __name__ == "__main__":

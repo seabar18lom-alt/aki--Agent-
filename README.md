@@ -1,6 +1,14 @@
-# aki-agent v1.20.0
+# aki-agent v1.21.0
 
 Windows 11 Pro PC에서 **콘솔 창 없이 시스템 트레이에 상주하며 '아키야' 호출어로 미니 팝업을 띄우고 연속 음성 대화, 작업표시줄 시계 위 투명 미니 위젯(공식 아키 초상 원형 포트레이트)·부르면 최상단 오버레이(게임·전체창 위), GPT-SoVITS 서버 자동 기동, 현재 시각 기반 한국어 대화, Windows Skydive(PC 제어·Pilot 안전 화면 제어), LLM tool-call 루프로 스스로 도구를 골라 쓰는 두뇌, Playwright·Obscura 초경량 브라우저 자동화(`browser.*` — 읽기 전용 폴백 포함), 파일 검색·읽기와 안전한 CMD/PowerShell, 트레이 승인 대기 UI·원격 승인(`approval.list`·`approval.decide`), 장기 기억(사실·선호·메모)과 리마인더·스케줄러, 실제 측정 기반 진행률 표시, 자동 업데이트 핸드오버(앱 종료 → 임시 업데이터가 교체·재실행), 그리고 Android 폰 브라우저 홈 화면에 설치해 쓰는 나전칠기 홀로그램 「PC 리모컨」 4탭 PWA·Android 리모컨(PC 데크 · 에이전트 탭 · 승인 · 설정, Tailscale + 토큰/PIN 인증)**을 지원하는 아키 개인용 작업 에이전트입니다.
+
+## v1.21.0 핵심 변경 (🌙 밤 조용 모드 — 폰 리모컨 PC 데크에서 모니터 끄기/켜기 + 시스템 음소거)
+- **요청**: 하연님 통화(2027-01-02 21:48) "아, 리모컨으로 할 수 있게 해주던가." — 그동안은 PC 앞에서 화면을 꺼야 했거나 Drive 우체통 `shell.run` 한 줄 런처로만 실행했습니다.
+- **① `aki_agent/quiet_mode.py` (신규, 표준 라이브러리만)**: `work/pc-quiet-mode/pc_quiet.py`에서 실기기로 검증된 동작을 그대로 옮겼습니다. 모니터 끄기/켜기는 `SendMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2/-1)`을 데몬 스레드에서 **4초 제한**으로 보내 `ok_sent`·`completed`를 기록합니다. 시스템 음소거는 pycaw(있으면) → ctypes COM `IAudioEndpointVolume` 순으로 **읽기(mute_before) → 설정 → 다시 읽기(mute_after)** 검증이며, 읽지도 못하면 토글(`VK_VOLUME_MUTE`) 같은 대체 수단은 쓰지 않습니다(상태를 모르는 토글은 되레 소리를 켤 수 있어서). 종료·재부팅·절전·Tapo는 절대 건드리지 않습니다 — 종료는 기존 `system.shutdown`만.
+- **② 원격 API 액션 2종**: 화이트리스트에 `quiet.status`(읽기 전용 — 음소거 여부·볼륨)와 `quiet.set`(`monitor`: `off`/`on`/`keep`, `mute`: `true`/`false`/`keep`, `volume`: 0~1)을 추가했습니다. 허용 키는 이 셋뿐이고, 실패는 `quiet_failed`·`invalid_quiet_payload`·`unsupported_platform` 사유로 failed에 남습니다.
+- **③ 폰 리모컨 API**: `GET /api/quiet`(음소거 여부·볼륨·마지막 모니터 요청·`quiet_on`) · `POST /api/quiet`(검증 후 실행). 기존 Bearer/세션 토큰 인증 + POST CSRF 검사 그대로이고, 무인증 401·잘못된 값 400·실행 실패 500으로 이유를 돌려줍니다. 설정 `remote_api.deck_allow_quiet`(기본 true)가 false면 실행은 403 `quiet_disabled`, 상태 읽기는 허용입니다.
+- **④ 폰 리모컨 `PC 데크` 탭 `🌙 밤 조용 모드` 카드**: **조용 모드 켜기**(화면 끄기+음소거) · **조용 모드 끄기**(화면 켜기+소리 복원) · **모니터만 끄기/켜기** · **시스템 음소거 토글**(상태를 읽은 뒤에만 반대값을 명시 전송 — 모르는 상태의 토글 금지). 켜짐 상태 태그(🌙 켜짐/🔇 음소거됨/꺼짐/확인 불가)와 음소거·볼륨·마지막 화면 요청 칩을 보여 주고, 실패하면 토스트와 힌트에 이유를 표시합니다. 화면이 실제로 꺼졌는지는 원격에서 읽을 수 없어 "마지막 요청 결과(확인 불가)"로 정직하게 표시합니다.
+- **⑤ 검증**: 신규 `tests/test_v1210_quiet_mode.py` — 값 검증·4초 타임아웃·읽기→설정→재읽기 검증·실패 시 폴백 금지·`QuietController`(모니터/음소거/볼륨/부분 실패)·JobWatcher `quiet.status`/`quiet.set`·`/api/quiet` GET/POST(401·CSRF·400·403·500·501)·PWA 계약. **한계(솔직히)**: 이 환경(Linux)에는 Windows 모니터·오디오 장치가 없어 실제 화면 꺼짐·음소거 체감은 실기기 확인이 필요합니다(공개된 `SendMessageW`·COM 경로는 `pc_quiet.py`로 이미 2027-01-02 07:48 실기기 검증됨). 자세한 내용은 `CHANGELOG_v1.21.0.md`를 참고하세요.
 
 ## v1.20.0 핵심 변경 (🦸 디코 대리 모드 → 슈퍼 대리 모드 — 간단한 조회 · 이름으로 부르면 자리비움 안내 · 재미있는 수다)
 - **읽기 전용 조회 도구 4종 (`aki_agent/lookup_tools.py` 신규)**: `web.weather`(Open-Meteo — 지금 기온·체감·날씨·오늘 최고/최저·강수 확률, 주요 40개 한국 도시 좌표 표로 정확도 보정) · `web.fx`(환율, `달러`·`엔` 별칭, open.er-api → frankfurter 폴백) · `web.news`(구글뉴스 RSS) · `web.wiki`(한국어 위키 요약). 모두 `RISK_READ_ONLY`이고 고정 호스트만 GET으로 읽습니다. `tools.web_lookup_enabled`(기본 true)·`tools.web_default_place`(기본 광주광역시).

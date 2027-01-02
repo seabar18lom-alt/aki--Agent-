@@ -1,4 +1,21 @@
-r"""aki-agent v1.20.0 — 🦸 디코 대리 모드 → 슈퍼 대리 모드: 간단한 조회(날씨·환율·뉴스·위키) · 이름으로 부르면 자리비움 안내 · 재미있는 수다(연속 대화).
+r"""aki-agent v1.21.0 — 🌙 밤 조용 모드: 폰 리모컨 PC 데크에서 모니터 끄기/켜기 + 시스템 음소거.
+
+v1.21.0 (2027-01-02, 하연님 통화 "아, 리모컨으로 할 수 있게 해주던가."):
+1) `aki_agent/quiet_mode.py` 신규 — 집 PC(Windows) 밤 조용 모드 실행기(`QuietController`).
+   - 모니터 끄기/켜기: `SendMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2/-1)` 데몬 스레드 **4초 제한**.
+     화면이 실제로 꺼졌는지는 원격으로 확인할 수 없다 — "끄기 브로드캐스트를 보내고 호출이 정상 반환됨"까지가 결과다.
+   - 시스템 음소거: pycaw(있으면) → ctypes COM `IAudioEndpointVolume` — 반드시 **읽기→설정→재읽기**로 `verified` 검증.
+     읽지도 못하면 토글(VK_VOLUME_MUTE)은 쓰지 않는다(상태를 모르는 토글은 되레 소리를 켤 수 있음).
+   - 종료·재부팅·절전·Tapo/SmartThings는 절대 건드리지 않는다(종료는 기존 `system.shutdown`만).
+2) 원격 액션 2종을 화이트리스트에 추가 — `quiet.status`(음소거 여부·볼륨 읽기 전용), `quiet.set`(monitor off/on/keep·mute true/false/keep·volume 0~1).
+   실패 시 `quiet_failed`·`invalid_quiet_payload`·`unsupported_platform`으로 사유를 남긴다.
+3) 폰 리모컨 API — `GET /api/quiet`(상태: 음소거·볼륨·마지막 모니터 요청·quiet_on), `POST /api/quiet`(검증 후 실행).
+   기존 Bearer/세션 토큰 인증 + POST CSRF 검사 그대로. 설정 `remote_api.deck_allow_quiet`(기본 true)로 끌 수 있다.
+4) 폰 리모컨 `PC 데크` 탭에 **🌙 밤 조용 모드** 카드 — 조용 모드 켜기(화면 끄기+음소거)/끄기(화면 켜기+소리 복원),
+   모니터만 끄기/켜기, 시스템 음소거 토글, 음소거·볼륨·마지막 화면 요청 상태 표시. 실패 시 이유를 토스트·힌트에 보여 준다.
+5) 버전 1.21.0 · `CHANGELOG_v1.21.0.md` · `tests/test_v1210_quiet_mode.py`. v1.20.0 슈퍼 대리 모드·v1.19.6 마이크 수음 버튼 등 기존 기능 그대로.
+
+aki-agent v1.20.0 — 🦸 디코 대리 모드 → 슈퍼 대리 모드: 간단한 조회(날씨·환율·뉴스·위키) · 이름으로 부르면 자리비움 안내 · 재미있는 수다(연속 대화).
 
 v1.20.0 (2027-01-01, 하연님 아침 통화 결정 "차라리 그냥 실행되는 모드를 업그레이드해야겠다" → "슈퍼 대리 모드"):
 1) `aki_agent/lookup_tools.py` 신규 — 디코 대리 모드용 **읽기 전용 조회 도구 4종**(`web.weather`·`web.fx`·`web.news`·`web.wiki`).
@@ -585,4 +602,4 @@ v1.4.0:
 4) v1.2.0 보이스 전용 규칙 유지 — 텍스트 대화창·`대화창 열기` 버튼은 부활시키지 않는다.
 """
 
-__version__ = "1.20.0"
+__version__ = "1.21.0"

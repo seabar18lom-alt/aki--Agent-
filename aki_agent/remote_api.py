@@ -53,6 +53,7 @@ from aki_agent.cancel import (
 )
 from aki_agent.job_watcher import ALLOWED_ACTIONS, JobWatcher
 from aki_agent.pc_deck import DeckActionError, DeckController
+from aki_agent.quiet_mode import QuietActionError, QuietController, QuietValueError, parse_quiet_set
 from aki_agent.remote_blueprint import RemoteBlueprint, load_remote_blueprint
 from aki_agent.voice import (
     OUTPUT_VOLUME_DEFAULT,
@@ -549,6 +550,8 @@ class RemoteAPIServer:
         # v1.19.6: 마이크 수음(음소거) 상태·전환 — 폰 리모컨에서도 끄고 켤 수 있다.
         mic_state_provider: Callable[[], dict[str, Any]] | None = None,
         mic_muted_setter: Callable[[bool], dict[str, Any]] | None = None,
+        # v1.21.0: 🌙 밤 조용 모드(모니터 끄기/켜기·시스템 음소거) — 주입 없으면 JobWatcher와 같은 실행기를 쓴다.
+        quiet_controller: QuietController | None = None,
     ) -> None:
         cfg = dict(api_cfg or {})
         self.cfg = cfg
@@ -580,6 +583,10 @@ class RemoteAPIServer:
         self._explicit_pairing_pin = pairing_pin
 
         self.job_watcher = job_watcher or JobWatcher({}, base_dir=self.base_dir)
+        # v1.21.0: 밤 조용 모드 — 우체통/원격 액션(JobWatcher)과 같은 실행기를 공유해 마지막 모니터 요청도 함께 본다.
+        self.quiet = quiet_controller or getattr(self.job_watcher, "quiet_controller", None) or QuietController()
+        # v1.21.0: 설정 remote_api.deck_allow_quiet=false면 폰에서의 조용 모드 실행을 거부한다(읽기 상태는 허용).
+        self._quiet_api_enabled = bool(cfg.get("deck_allow_quiet", True))
         self._status_provider = status_provider
         self._stats_provider = stats_provider
         self._chat_handler = chat_handler
@@ -1305,6 +1312,22 @@ class RemoteAPIServer:
 
         return update_voice_output_volume(base_dir=self.base_dir, value=vol)
 
+    # ------------------------------------------------------------------
+    # v1.21.0 🌙 밤 조용 모드 — 폰 PC 데크의 모니터 끄기/켜기 + 시스템 음소거
+    # ------------------------------------------------------------------
+    def _build_quiet_payload(self) -> dict[str, Any]:
+        """`GET /api/quiet` — 읽기 전용 현재 음소거 상태·볼륨 + 마지막 모니터 요청 기록."""
+        payload = dict(self.quiet.status())
+        payload["enabled"] = bool(self._quiet_api_enabled)
+        return payload
+
+    def _quiet_set(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """`POST /api/quiet` — monitor(off/on/keep)·mute(true/false/keep)·volume(0~1) 검증 후 실행."""
+        args = parse_quiet_set(body)
+        res = self.quiet.set(monitor=args["monitor"], mute=args["mute"], volume=args["volume"])
+        res["enabled"] = bool(self._quiet_api_enabled)
+        return res
+
     def _build_mic_payload(self) -> dict[str, Any]:
         """v1.19.6: 마이크 수음 상태(폰 리모컨 ⚙️ 설정·API 공용).
 
@@ -1744,6 +1767,13 @@ class RemoteAPIServer:
                     self._send_json(HTTPStatus.OK, api_server._build_mic_payload())
                     return
 
+                if path == "/api/quiet":
+                    # v1.21.0: 🌙 밤 조용 모드 상태 조회(음소거 여부·볼륨·마지막 모니터 요청) — 읽기 전용.
+                    if not self._require_auth():
+                        return
+                    self._send_json(HTTPStatus.OK, api_server._build_quiet_payload())
+                    return
+
                 if path == "/api/approvals":
                     if not self._require_auth():
                         return
@@ -1987,6 +2017,39 @@ class RemoteAPIServer:
                         HTTPStatus.OK,
                         {"ok": True, "board": saved, "count": len(saved), "message": "버튼판을 저장했어요."},
                     )
+                    return
+
+                # v1.21.0: 🌙 밤 조용 모드 — 모니터 끄기/켜기 + 시스템 음소거 (읽기→설정→재읽기 검증)
+                if path == "/api/quiet":
+                    if not api_server._quiet_api_enabled:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {
+                                "ok": False,
+                                "error_code": "quiet_disabled",
+                                "error": "설정(remote_api.deck_allow_quiet=false)에서 조용 모드 원격 제어가 꺼져 있어요.",
+                            },
+                        )
+                        return
+                    try:
+                        payload = api_server._quiet_set(body)
+                    except QuietValueError as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error_code": "invalid_quiet_request", "error": str(exc)},
+                        )
+                        return
+                    except QuietActionError as exc:
+                        self._send_json(exc.status_code, exc.to_dict())
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[RemoteAPI] 조용 모드 실행 실패")
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error_code": "quiet_failed", "error": f"조용 모드 실행 오류: {exc}"},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, payload)
                     return
 
                 if path == "/api/chat":

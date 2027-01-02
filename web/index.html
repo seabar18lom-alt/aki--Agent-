@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="PC 리모컨" />
-  <title>PC 리모컨 · aki-agent v1.20.0</title>
+  <title>PC 리모컨 · aki-agent v1.21.0</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/aki-avatar.png" type="image/png" />
   <link rel="apple-touch-icon" href="/aki-avatar.png" />
@@ -29,7 +29,7 @@
         <span class="brand-glyph" aria-hidden="true">◈</span>
         <div class="brand-copy">
           <span id="appTitle" class="brand-title">PC 리모컨</span>
-          <span id="verBadge" class="ver-pill">v1.20.0</span>
+          <span id="verBadge" class="ver-pill">v1.21.0</span>
         </div>
       </div>
       <div class="top-actions">
@@ -132,6 +132,52 @@
             <span class="deck-ico">⏹️</span><span class="deck-lbl">정지</span>
           </button>
         </div>
+      </section>
+
+      <section class="najeon-card" id="cardQuiet" aria-label="밤 조용 모드">
+        <span class="corner tl" aria-hidden="true"></span>
+        <span class="corner tr" aria-hidden="true"></span>
+        <span class="corner bl" aria-hidden="true"></span>
+        <span class="corner br" aria-hidden="true"></span>
+
+        <div class="card-head">
+          <h2>🌙 밤 조용 모드</h2>
+          <span id="quietStateTag" class="card-tag">확인 중</span>
+        </div>
+        <div class="quiet-chips" aria-live="polite">
+          <span id="quietMuteChip" class="quiet-chip">🔇 소리 상태 확인 중</span>
+          <span id="quietVolumeChip" class="quiet-chip">🔉 볼륨 —</span>
+          <span id="quietMonitorChip" class="quiet-chip">🖥️ 화면 —</span>
+        </div>
+        <div class="deck-grid deck-grid-2">
+          <button id="btnQuietOn" class="deck-btn primary" type="button" aria-label="밤 조용 모드 켜기 — 모니터 끄고 음소거">
+            <span class="deck-ico">🌙</span><span class="deck-lbl">조용 모드 켜기</span>
+            <span class="deck-sub">화면 끄기 + 음소거</span>
+          </button>
+          <button id="btnQuietOff" class="deck-btn" type="button" aria-label="밤 조용 모드 끄기 — 모니터 켜고 음소거 해제">
+            <span class="deck-ico">☀️</span><span class="deck-lbl">조용 모드 끄기</span>
+            <span class="deck-sub">화면 켜기 + 소리 복원</span>
+          </button>
+        </div>
+        <div class="deck-grid deck-grid-2 quiet-sub-actions">
+          <button id="btnMonitorOff" class="deck-btn" type="button" aria-label="모니터만 끄기">
+            <span class="deck-ico">🖥️</span><span class="deck-lbl">모니터만 끄기</span>
+          </button>
+          <button id="btnMonitorOn" class="deck-btn" type="button" aria-label="모니터만 켜기">
+            <span class="deck-ico">💡</span><span class="deck-lbl">모니터만 켜기</span>
+          </button>
+        </div>
+        <div class="quiet-mute-row">
+          <div class="quiet-mute-copy">
+            <strong class="quiet-mute-title">🔇 시스템 음소거</strong>
+            <span id="quietMuteHint" class="quiet-mute-sub">PC 전체 소리를 끄고 켜요</span>
+          </div>
+          <button id="btnQuietMuteToggle" class="toggle-pill off" type="button" aria-pressed="false">
+            <span class="pill-dot"></span>
+            <span id="quietMuteToggleText">소리 켜짐</span>
+          </button>
+        </div>
+        <p id="quietHint" class="hint-line">화면이 실제로 꺼졌는지는 원격에서 확인할 수 없어요 — 마지막 요청 결과만 보여 줍니다.</p>
       </section>
 
       <section class="najeon-card" id="cardBoard" aria-label="자주 쓰는 앱과 URL 버튼판">

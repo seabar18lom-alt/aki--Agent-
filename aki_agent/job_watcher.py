@@ -58,6 +58,7 @@ import requests
 from aki_agent import __version__ as PACKAGE_VERSION
 from aki_agent import updater as _updater
 from aki_agent.progress import get_progress_tracker
+from aki_agent.quiet_mode import QuietActionError, QuietController, QuietValueError, parse_quiet_set
 from aki_agent.remote_task import (
     DEFAULT_MAX_ARTIFACT_BYTES,
     DEFAULT_MAX_PROMPT_CHARS,
@@ -96,6 +97,10 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "approval.decide",
         "remote.pair_card",
         "remote.enable",
+        # v1.21.0: 밤 조용 모드 — 현재 음소거 상태·볼륨 읽기(quiet.status) · 모니터 끄기/켜기·음소거(quiet.set).
+        # 종료는 system.shutdown만 쓰고, 이 두 액션은 종료·Tapo를 절대 건드리지 않는다.
+        "quiet.status",
+        "quiet.set",
         # v1.17.0: Drive 원격 우체통 출처에서만 하연님이 직접 적은 PC 명령을 결정적으로 실행한다.
         # (LLM agent.task 경로의 셸 차단은 그대로 유지 — 프롬프트 주입으로 명령을 실행하는 구멍은 열지 않는다.)
         "shell.run",
@@ -536,6 +541,7 @@ class JobWatcher:
         pair_card_provider: Callable[[], dict[str, Any]] | None = None,
         remote_enable_provider: Callable[[], dict[str, Any]] | None = None,
         shell_executor: Any | None = None,
+        quiet_controller: QuietController | None = None,
     ) -> None:
         cfg = dict(jobs_cfg or {})
         self.cfg = cfg
@@ -612,6 +618,9 @@ class JobWatcher:
 
         # v1.17.0: 우체통 명령 실행(shell.run)용 셸 실행기 — 테스트 주입 가능, 없으면 지연 생성
         self._shell_executor = shell_executor
+
+        # v1.21.0: 밤 조용 모드(quiet.status·quiet.set) 실행기 — 폰 리모컨(RemoteAPIServer)과 같은 인스턴스를 공유한다.
+        self.quiet_controller = quiet_controller or QuietController()
 
         # 원격 API 단독 실행 시에도 job 감사 로그/중복 방지를 유지하기 위한 기본 저장 경로
         effective_root = self.jobs_dir or (self.base_dir / "outputs" / "remote_jobs")
@@ -1306,6 +1315,22 @@ class JobWatcher:
         except (TypeError, ValueError) as exc:
             raise JobWatcherError("delay_sec는 5~300 사이 정수여야 합니다.") from exc
         return self._shutdown_runner(delay_sec)
+
+    # --- v1.21.0: 밤 조용 모드(quiet.status · quiet.set) -------------------------
+    def _handle_quiet_status(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """읽기 전용 — 아무것도 바꾸지 않고 현재 시스템 음소거 상태·볼륨만 돌려준다."""
+        del payload
+        out = dict(self.quiet_controller.status())
+        out["action"] = "quiet.status"
+        return out
+
+    def _handle_quiet_set(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """모니터 끄기/켜기·음소거 켜기/끄기·볼륨 설정. 실패는 QuietActionError(error_code)로 실패 기록이 된다."""
+        try:
+            args = parse_quiet_set(payload)
+        except QuietValueError as exc:
+            raise QuietActionError("invalid_quiet_payload", str(exc), status_code=400) from exc
+        return self.quiet_controller.set(monitor=args["monitor"], mute=args["mute"], volume=args["volume"])
 
     def _handle_agent_say(self, payload: dict[str, Any]) -> dict[str, Any]:
         text = str(payload.get("text") or "").strip()
@@ -2598,6 +2623,10 @@ class JobWatcher:
                 out = self._handle_approval_list(payload)
             elif action == "approval.decide":
                 out = self._handle_approval_decide(payload)
+            elif action == "quiet.status":
+                out = self._handle_quiet_status(payload)
+            elif action == "quiet.set":
+                out = self._handle_quiet_set(payload)
             elif action == "remote.pair_card":
                 result_dict = self._handle_remote_pair_card(request_id, payload, source)
                 ok = str(result_dict.get("status") or "").strip().lower() == "ok"

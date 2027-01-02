@@ -1,6 +1,6 @@
-"""aki-agent v1.20.0 테스트 — 🖥️ HUD 설정 탭 버튼 글자 소실(빈 박스) 수정.
+"""aki-agent v1.21.0 테스트 — 🖥️ HUD 설정 탭 버튼 글자 소실(빈 박스) 수정.
 
-1. 버전/문서/체인지로그/README/PWA 계약(1.20.0)
+1. 버전/문서/체인지로그/README/PWA 계약(1.21.0)
 2. QSS 계약 — QPushButton#hudButton min-height: 14px, QScrollArea#hudScroll 투명 배경·슬림 스크롤바
 3. 설정 페이지 구조 — _build_settings_page가 QScrollArea(widgetResizable, 가로 스크롤바 끔, settingsPage 포함)를 반환
 4. 오프스크린 Qt 회귀 — 기본 창 860×600에서 5개 버튼(📍 위젯 위치 초기화·간결 답변 모드·기본 비서·친근·야간) 높이 ≥ 24px,
@@ -33,14 +33,14 @@ def _web(name: str) -> str:
 # ---------------------------------------------------------------------------
 class TestV1195Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.20.0")
+        self.assertEqual(aki_agent.__version__, "1.21.0")
         example = _example()
-        self.assertEqual(example["version"], "1.20.0")
+        self.assertEqual(example["version"], "1.21.0")
         # 기존 설정 키는 그대로 유지된다
         self.assertIn("voice", example)
         self.assertTrue(example["tools"]["youtube_enabled"])
 
-        changelog = PKG_ROOT / "CHANGELOG_v1.20.0.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.21.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -53,7 +53,7 @@ class TestV1195Contract(unittest.TestCase):
             "대화 분위기 프리셋",
             "한계",
             # 기존 기능 보존 확인용 토큰(이전 테스트가 최신 체인지로그를 계속 검증)
-            "pc-remote-v1200",
+            "pc-remote-v1210",
             "youtube.search_and_play",
             "device_missing",
             "한국어 가드",
@@ -74,19 +74,19 @@ class TestV1195Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.20.0", readme)
-        self.assertIn("v1.20.0 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.20.0.md", readme)
+        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("v1.21.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.21.0.md", readme)
         self.assertIn("CHANGELOG_v1.19.4.md", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.20.0", index)
-        self.assertIn(">v1.20.0<", index)
+        self.assertIn("aki-agent v1.21.0", index)
+        self.assertIn(">v1.21.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.20.0", manifest["description"])
+            self.assertIn("v1.21.0", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1200", sw)
+        self.assertIn("pc-remote-v1210", sw)
         self.assertNotIn("pc-remote-v1194", sw)
 
 
@@ -137,7 +137,7 @@ class TestHudSettingsScrollQt(unittest.TestCase):
     def _make(self, *, size: tuple[int, int] = (860, 600), actions: dict | None = None):
         from aki_agent.hud_window import create_hud_window
 
-        data = {"version": "1.20.0", "voice_output_volume": 1.0, "persona_tone": "default"}
+        data = {"version": "1.21.0", "voice_output_volume": 1.0, "persona_tone": "default"}
         win = create_hud_window(lambda: data, refresh_ms=600000, base_dir=PKG_ROOT, actions=actions)
         win.resize(*size)
         win.show()

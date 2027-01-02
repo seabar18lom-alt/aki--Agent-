@@ -1,6 +1,6 @@
-"""aki-agent v1.20.0 테스트 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식.
+"""aki-agent v1.21.0 테스트 — 🎙️ 디코 대리 모드 호출어 유사 발음 변형 인식.
 
-1. 버전/문서/체인지로그/README/예시 설정/PWA 계약(1.20.0)
+1. 버전/문서/체인지로그/README/예시 설정/PWA 계약(1.21.0)
 2. 변형 6개(아키야·아키아·아기야·악기야·아키·aki) 인식 — 대소문자·공백·문장부호 무시 + 긴 구문 우선 strip
 3. 무관한 단어 거부(아키텍처·making) · 조사 결합(아키가)
 4. 커스텀 wake_word 비오염(별이야) · 선택적 wake_phrases
@@ -39,18 +39,18 @@ def _web(name: str) -> str:
 # ---------------------------------------------------------------------------
 class TestV1193Contract(unittest.TestCase):
     def test_version_example_changelog_readme_web_contract(self) -> None:
-        self.assertEqual(aki_agent.__version__, "1.20.0")
+        self.assertEqual(aki_agent.__version__, "1.21.0")
         example = _example()
-        self.assertEqual(example["version"], "1.20.0")
+        self.assertEqual(example["version"], "1.21.0")
         dp_ex = example["discord_proxy"]
         self.assertEqual(dp_ex["wake_word"], "아키야")
         self.assertEqual(dp_ex["wake_phrases"], [])
-        # v1.20.0: 디코 대리 모드 자체는 바뀌지 않았다 — 예시 설정의 discord_proxy.note는 v1.19.5 문구 그대로다.
+        # v1.21.0: 디코 대리 모드 자체는 바뀌지 않았다 — 예시 설정의 discord_proxy.note는 v1.19.5 문구 그대로다.
         self.assertIn("v1.19.5", dp_ex["note"])
         for token in ("wake_phrases", "아키아", "악기야", "aki", "별이야", "샌드박스"):
             self.assertIn(token, dp_ex["note"], token)
 
-        changelog = PKG_ROOT / "CHANGELOG_v1.20.0.md"
+        changelog = PKG_ROOT / "CHANGELOG_v1.21.0.md"
         self.assertTrue(changelog.is_file(), changelog)
         text = changelog.read_text(encoding="utf-8")
         for token in (
@@ -65,15 +65,15 @@ class TestV1193Contract(unittest.TestCase):
             "별이야",
             "saved_transcripts",
             "샌드박스",
-            "pc-remote-v1200",
+            "pc-remote-v1210",
             "한계",
         ):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.20.0", readme)
-        self.assertIn("v1.20.0 핵심 변경", readme)
-        self.assertIn("CHANGELOG_v1.20.0.md", readme)
+        self.assertIn("# aki-agent v1.21.0", readme)
+        self.assertIn("v1.21.0 핵심 변경", readme)
+        self.assertIn("CHANGELOG_v1.21.0.md", readme)
         self.assertIn("wake_phrases", readme)
         self.assertIn("아키아", readme)
         # 이전 버전 기록은 그대로 남아 있어야 한다.
@@ -81,13 +81,13 @@ class TestV1193Contract(unittest.TestCase):
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
 
         index = _web("index.html")
-        self.assertIn("aki-agent v1.20.0", index)
-        self.assertIn(">v1.20.0<", index)
+        self.assertIn("aki-agent v1.21.0", index)
+        self.assertIn(">v1.21.0<", index)
         for name in ("manifest.json", "manifest.webmanifest"):
             manifest = json.loads(_web(name))
-            self.assertIn("v1.20.0", manifest["description"])
+            self.assertIn("v1.21.0", manifest["description"])
         sw = _web("sw.js")
-        self.assertIn("pc-remote-v1200", sw)
+        self.assertIn("pc-remote-v1210", sw)
         self.assertNotIn("pc-remote-v1192", sw)
 
     def test_default_variant_list_matches_normal_mic(self) -> None:
@@ -264,11 +264,11 @@ class TestDiscordProxyEngineV1193(unittest.TestCase):
                 self.assertEqual(res["action"], "responded")
                 self.assertTrue(res["llm_called"])
                 self.assertEqual(res["prompt"], expected_prompt)
-                # v1.20.0: chat_fn에는 지침·최근 대화가 붙은 프롬프트가 간다(발화는 그대로 포함).
+                # v1.21.0: chat_fn에는 지침·최근 대화가 붙은 프롬프트가 간다(발화는 그대로 포함).
                 self.assertIn(expected_prompt, chat_calls[-1])
                 self.assertFalse(res["saved"])
                 self.assertTrue(res["spoken"])
-        # v1.20.0: 지침·최근 대화가 붙은 프롬프트가 가므로 발화 포함 여부로 확인한다.
+        # v1.21.0: 지침·최근 대화가 붙은 프롬프트가 가므로 발화 포함 여부로 확인한다.
         self.assertEqual(len(chat_calls), 6)
         for call, expected in zip(chat_calls, ["오늘 날씨 어때?"] * 5 + ["what time is it?"]):
             self.assertIn(expected, call)
@@ -533,7 +533,7 @@ class TestBuildProxyWakeConfigV1193(unittest.TestCase):
 
         base = WakeWordConfig(enabled=True, phrases=["아키야", "헤이 아키"], input_device="USB Mic")
         wcfg = dp.build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
-        # v1.20.0: 기본 호출어 뒤에 하연님을 부르는 이름(기본 하연·희연)이 이어진다.
+        # v1.21.0: 기본 호출어 뒤에 하연님을 부르는 이름(기본 하연·희연)이 이어진다.
         self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
         self.assertEqual(wcfg.phrases[6:], ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"])
         self.assertEqual(base.phrases, ["아키야", "헤이 아키"])  # 원본 불변

@@ -50,9 +50,9 @@ class TestV1130Contract(unittest.TestCase):
     def test_version_example_changelog_readme_contract(self) -> None:
         import aki_agent
 
-        self.assertEqual(aki_agent.__version__, "1.20.0")
+        self.assertEqual(aki_agent.__version__, "1.21.0")
         example = _example()
-        self.assertEqual(example["version"], "1.20.0")
+        self.assertEqual(example["version"], "1.21.0")
         self.assertEqual(example["persona_tone"], "default")
         dp = example["discord_proxy"]
         self.assertIs(dp["enabled"], False)
@@ -91,7 +91,7 @@ class TestV1130Contract(unittest.TestCase):
             self.assertIn(token, text, token)
 
         readme = (PKG_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# aki-agent v1.20.0", readme)
+        self.assertIn("# aki-agent v1.21.0", readme)
         self.assertIn("v1.13.0 핵심 변경", readme)
         self.assertIn("CHANGELOG_v1.13.0.md", readme)
         # 이전 버전 기록은 README에 그대로 남아 있어야 한다(기존 계약 테스트).
@@ -294,7 +294,7 @@ class TestConfigV1130(unittest.TestCase):
                 ):
                     self.assertIn(key, snap, key)
                 self.assertEqual(snap["persona_tone"], "friendly")
-                self.assertEqual(snap["version"], "1.20.0")
+                self.assertEqual(snap["version"], "1.21.0")
                 self.assertIn("is_virtual_mic", snap["wake"])
                 self.assertIn("mic_warning", snap["wake"])
             finally:
@@ -536,7 +536,7 @@ class TestDiscordProxySandbox(unittest.TestCase):
         self.assertTrue(is_tool_blocked_in_discord_proxy(" File.Read "))
         self.assertTrue(is_tool_blocked_in_discord_proxy("SHELL.EXEC"))
         # 대화 보조 읽기 전용 allowlist만 허용
-        # v1.20.0: 무해한 공개 조회 도구(web.*) 4종이 추가되고, 하연님 기억·일정 도구(memory.*·reminder.*)는 비공개로 전환
+        # v1.21.0: 무해한 공개 조회 도구(web.*) 4종이 추가되고, 하연님 기억·일정 도구(memory.*·reminder.*)는 비공개로 전환
         for safe in (
             "time.now",
             "system.stats",
@@ -791,7 +791,7 @@ class TestDiscordProxyEngine(unittest.TestCase):
         self.assertFalse(res["saved"])
         self.assertTrue(res["spoken"])
         self.assertEqual(res["prompt"], "오늘 날씨 어때?")
-        # v1.20.0: LLM에는 최근 대화·대리 모드 지침이 붙은 프롬프트로 전달된다(발화는 그대로 포함).
+        # v1.21.0: LLM에는 최근 대화·대리 모드 지침이 붙은 프롬프트로 전달된다(발화는 그대로 포함).
         self.assertEqual(len(chat_calls), 1)
         self.assertIn("오늘 날씨 어때?", chat_calls[0])
         self.assertIn("디스코드 대리 모드", chat_calls[0])
@@ -813,7 +813,7 @@ class TestDiscordProxyEngine(unittest.TestCase):
         self.assertEqual(res2["reply"], dp.DEFAULT_CALL_REPLY)
         self.assertEqual(len(chat_calls), 1)
         # 평소 대화는 여전히 무시
-        # v1.20.0: 방금 대화 직후에는 '연속 대화'로 이어받으므로, 무시 검증은 연속 대화를 끈 엔진으로 확인한다.
+        # v1.21.0: 방금 대화 직후에는 '연속 대화'로 이어받으므로, 무시 검증은 연속 대화를 끈 엔진으로 확인한다.
         quiet = self._engine(
             chat=lambda p: chat_calls.append(p) or "네",
             speak=lambda t: True,
@@ -941,7 +941,7 @@ class TestDiscordProxyEngine(unittest.TestCase):
         wcfg = build_discord_proxy_wake_config(base, {"wake_word": "아키야"}, listen_device="스테레오 믹스")
         self.assertTrue(wcfg.enabled)
         # v1.19.5: 기본 호출어는 일반 마이크와 같은 유사 발음 변형까지 인식한다.
-        # v1.20.0: 기본 호출어일 때는 하연님을 부르는 이름(기본 하연·희연)도 리스너 호출어에 함께 넣는다.
+        # v1.21.0: 기본 호출어일 때는 하연님을 부르는 이름(기본 하연·희연)도 리스너 호출어에 함께 넣는다.
         self.assertEqual(wcfg.phrases[:6], ["아키야", "아키아", "아기야", "악기야", "아키", "aki"])
         self.assertEqual(wcfg.phrases[6:], ["하연", "하연아", "하연야", "하연님", "하연씨", "희연", "희연아", "희연야", "희연님", "희연씨"])
         self.assertEqual(wcfg.ack_phrases, [])
